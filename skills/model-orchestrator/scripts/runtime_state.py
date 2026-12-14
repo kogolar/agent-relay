@@ -75,14 +75,14 @@ def session_settings(provider: str, session: str | None) -> dict[str, Any]:
     return data
 
 
-def prepare_tree(cwd: Path, name: str | bool, dry_run: bool) -> Path:
+def prepare_tree(cwd: Path, name: str | bool, dry_run: bool, *, commit: str = "HEAD") -> Path:
     label = "job" if name is True or name == "__AUTO__" else name
     if not isinstance(label, str) or not re.fullmatch(r"[a-zA-Z0-9_-][a-zA-Z0-9_.-]{0,80}", label):
         raise ValueError("Use a short worktree name without directory separators.")
     path = get_cache_dir() / "worktrees" / f"{label}-{uuid4().hex[:12]}"
     if not dry_run:
         path.parent.mkdir(parents=True, exist_ok=True)
-        proc = subprocess.run(["git", "worktree", "add", "--detach", str(path), "HEAD"],
+        proc = subprocess.run(["git", "worktree", "add", "--detach", str(path), commit],
                               cwd=cwd, capture_output=True, text=True, timeout=120)
         if proc.returncode:
             raise RuntimeError(f"Cannot create worktree at {path}: {proc.stderr.strip()}")

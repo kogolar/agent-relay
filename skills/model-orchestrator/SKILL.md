@@ -19,18 +19,20 @@ Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outsid
 
 Pass --host-provider on each route and worker command. Use gemini in Antigravity, claude in Claude Code, or codex in Codex. Set HOST_PROVIDER to that value for the examples below. Pass the approved worker providers with --allow-provider when you use route or dispatch.
 
-The runner prefers an eligible worker outside the host provider. It reserves 20% of each reported host quota window and allows one shared foreground worker at a time. Use --host-reserve-percent when the user requests a different reserve. Pass --allow-unknown-host-quota only after the user approves shared usage without a quota reading.
+Balanced and economy modes prefer a worker outside the host provider. Quality mode uses the task order. It reserves 20% of each reported host quota window and allows one shared foreground worker at a time. Use --host-reserve-percent when the user requests a different reserve. Pass --allow-unknown-host-quota only after the user approves shared usage without a quota reading.
 
 Before native Gemini delegation inside Antigravity, run route with --host-provider gemini and the approved providers. Start a native worker only when the route selects Gemini. Keep one native worker active per supervising session. A native worker needs explicit approval when quota is unknown. If the route cannot select an approved worker, report the reason.
 
 ## Choose a job
 
 - Prefer one direct runner call. Reserve a model-worker subagent for a separate context. Honor the requested provider. Use only approved providers.
-- Use route --task-type TYPE --compact for the routing recommendation. Types include orchestration, ui_prototype, coding, tests_fast, scan_triage, visual_budget, migration_terminal, architecture_refactor, security_long_context, review and extreme_debug.
+- Use route --task-type TYPE --compact for the routing recommendation. Types include orchestration, ui_prototype, coding, tests_fast, scan_triage, visual_budget, migration_terminal, architecture_refactor, long_context, security_review, security_long_context, review and extreme_debug. Both review types require a different author provider.
 - Routing skips providers with a local cooldown or a supported CLI that reports exhausted included quota. Codex and outside-Antigravity Gemini support live quota reads. An unknown quota can still route. The full route report shows why a model was skipped. Dry runs use local checks.
 - Never use low. Use medium for routine work. Use high for complex or extreme jobs. Reserve xhigh or max for extreme cases after high fails or on explicit request.
 - Use a separate review only for high-risk changes or by request. Supply --author-provider and choose a different reviewer. Use --restricted for read-only jobs.
 - Keep lean mode. Use --skill NAME only for a necessary skill. Check compatibility with skills search. Use --full-context only for required MCP servers or plugins.
+
+Use capabilities to inspect effort sources and adapter features. Supply --risk separately from --complexity. Use --routing-policy balanced by default. Choose economy for smaller routine workers or quality for high effort. Use --require-capability for a necessary feature. Use --benchmark-id only for a relevant completed comparison. Benchmark previews are local. Get approval for all trial calls before --execute.
 
 ## Execute and verify
 
@@ -50,13 +52,13 @@ python3 "$RUNNER" run --host-provider "$HOST_PROVIDER" --provider codex --model 
 python3 "$RUNNER" resume --host-provider "$HOST_PROVIDER" --provider codex "$SESSION" --compact --prompt "Add the missing boundary test"
 ```
 
-Use parallel --jobs-file FILE --compact only for independent jobs. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at HEAD. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
+Use --context-file for a small explicit task manifest. Use --baseline only with a trusted repeatable verifier. Use parallel --jobs-file FILE --compact for independent jobs or supply id and depends_on for ordered steps. A dependency does not merge separate worktrees. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at HEAD. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
 
 Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
 ## Supervise a job
 
-Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
+Use dashboard for a terminal summary or dashboard --html FILE for an offline snapshot. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
 
 Set --max-job-seconds for a dispatch deadline. The input token, output token and cost limits check reported usage before each retry. A single worker can exceed those limits. Inspect previous usage before starting a new job.
 

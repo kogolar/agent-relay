@@ -1,0 +1,111 @@
+"""Explicit worker context, dependency ordering and baseline comparisons."""
+from __future__ import annotations
+
+from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
+from graphlib import TopologicalSorter
+import json
+from pathlib import Path
+import re
+from typing import Any, Callable
+
+from verification import check_failure
+
+
+def read_manifest(filename: str) -> object:
+    path = Path(filename).expanduser().resolve()
+    if not path.is_file() or path.suffix.lower() != ".json" or path.stat().st_size > 1_048_576:
+        raise ValueError("Supply a local JSON manifest up to 1 MiB.")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def with_context(prompt: str, manifest: object) -> str:
+    if manifest is None:
+        return prompt
+    fields = ("objective", "files", "symbols", "decisions", "constraints", "previous_attempts", "acceptance")
+    if not isinstance(manifest, dict) or not manifest or set(manifest) - set(fields):
+        raise ValueError("Invalid context fields. Use " + ", ".join(fields))
+    parts = []
+    for field in fields:
+        if field not in manifest:
+            continue
+        value = manifest[field]
+        if field == "objective":
+            value = [value]
+        if not isinstance(value, list) or not value or any(
+                not isinstance(text, str) or not text.strip() or "\0" in text for text in value):
+            raise ValueError(f"Invalid context field: {field}")
+        values = list(dict.fromkeys(text.strip() for text in value))
+        parts.append(field + ": " + json.dumps(values, ensure_ascii=False))
+    block = "\n".join(parts)
+    if len(block) > 16000:
+        raise ValueError("Context exceeds 16000 characters.")
+    return prompt + "\n\nTask context\n" + block
+
+
+def dependencies(specs: list[dict[str, Any]]) -> dict[str, list[str]]:
+    graph: dict[str, list[str]] = {}
+    for idx, spec in enumerate(specs):
+        key = spec.get("id", f"job-{idx + 1}")
+        deps = spec.get("depends_on", [])
+        if not isinstance(key, str) or not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,79}", key) or key in graph:
+            raise ValueError("Use unique job IDs with letters, digits, dots, underscores or hyphens.")
+        if not isinstance(deps, list) or not all(isinstance(dep, str) for dep in deps):
+            raise ValueError("depends_on must be a list of job IDs.")
+        graph[key] = list(dict.fromkeys(deps))
+    for key, deps in graph.items():
+        if set(deps) - graph.keys():
+            raise ValueError(f"Unknown prerequisite for {key}.")
+    TopologicalSorter(graph).prepare()
+    return graph
+
+
+def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
+             run: Callable[[dict[str, Any]], dict[str, Any]]) -> list[dict[str, Any]]:
+    tasks = dict(zip(graph, plans))
+    order = TopologicalSorter(graph)
+    order.prepare()
+    done: dict[str, dict[str, Any]] = {}
+    active: dict[Future, str] = {}
+    ready: list[str] = []
+
+    def finish(key: str, result: dict[str, Any]) -> None:
+        done[key] = {**result, "id": key, "depends_on": graph[key]}
+        order.done(key)
+
+    with ThreadPoolExecutor(max_workers=workers) as pool:
+        while order.is_active():
+            ready.extend(order.get_ready())
+            while ready and len(active) < workers:
+                key = ready.pop(0)
+                failed = [dep for dep in graph[key] if not done[dep]["ok"]]
+                if failed:
+                    plan = tasks[key]
+                    finish(key, {"index": plan["index"], "name": plan["name"], "provider": plan["provider"],
+                                 "ok": False, "skipped": True, "returncode": None, "blocked_by": failed,
+                                 "skip_reason": "Prerequisite failed or was skipped."})
+                else:
+                    active[pool.submit(run, tasks[key])] = key
+            if active:
+                for future in wait(active, return_when=FIRST_COMPLETED).done:
+                    finish(active.pop(future), future.result())
+    return list(done.values())
+
+
+class BaselineStopped(RuntimeError):
+    """The verifier could not establish a baseline."""
+
+
+def check_summary(check: dict[str, Any]) -> dict[str, Any]:
+    reason, fingerprint, _ = check_failure(check)
+    text = check["stderr"] + "\n" + check["stdout"]
+    tests = set(re.findall(r"(?m)^(?:FAIL|ERROR|FAILED):?\s+([A-Za-z0-9_.:/-]{1,180})", text))
+    return {"exit_code": check["returncode"], "failure": reason, "fingerprint": fingerprint,
+            "failed_tests": sorted(tests)[:100], "seconds": check["duration_sec"]}
+
+
+def compare_checks(before: dict[str, Any], check: dict[str, Any]) -> dict[str, Any]:
+    after = check_summary(check)
+    original, current = set(before["failed_tests"]), set(after["failed_tests"])
+    return {"added": sorted(current - original), "resolved": sorted(original - current),
+            "remaining": sorted(original & current), "exit_code": after["exit_code"],
+            "diagnostic_changed": before["fingerprint"] != after["fingerprint"]}

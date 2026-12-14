@@ -29,7 +29,7 @@ The router checks local CLI availability, the Codex model cache, model effort li
 - Use `--worktree` for parallel editing. The runner creates a detached Git worktree from HEAD under the local cache. Uncommitted changes stay in the original directory. Keep the reported path until you integrate your changes.
 - Routing checks live included quota through the Codex app server and the Antigravity CLI. It skips a provider that reports exhaustion and selects the next allowed model. An explicit run stops before launch if the provider reports exhaustion. The `route` response includes each candidate's quota status, remaining percentage, and reset time when available.
 - Quota reads use the provider CLI's existing sign-in and time out after five seconds for Codex or 15 seconds for Antigravity. Exact exhaustion blocks a launch. A failed or unsupported read gives `unknown`, so the provider can still run. Claude and native Gemini inside Antigravity use the local cooldown check. Dry runs use local checks. Explicit worker arguments that can change the account or backend skip the live read.
-- Pass `--host-provider gemini` in Antigravity, `--host-provider claude` in Claude Code, or `--host-provider codex` in Codex. Routing prefers an eligible worker from another allowed provider and protects the last 20% of each reported host quota window. Set a different floor with `--host-reserve-percent`. If host quota is unknown, shared workers require explicit approval through `--allow-unknown-host-quota`. The override applies only to unknown quota.
+- Pass `--host-provider gemini` in Antigravity, `--host-provider claude` in Claude Code, or `--host-provider codex` in Codex. Balanced routing prefers an eligible worker from another allowed provider and protects the last 20% of each reported host quota window. Set a different floor with `--host-reserve-percent`. If host quota is unknown, shared workers require explicit approval through `--allow-unknown-host-quota`. The override applies only to unknown quota.
 - The runner permits one shared foreground worker per provider and local state directory. A concurrent shared launch returns a reason. Detached Claude sessions need a different host provider. Inside Antigravity, follow the route result before native Gemini delegation. Keep one native worker active in the supervising session.
 - A rate limit stops the worker. Follow the reported recommendation. Wait only for a resumable session with a known reset under 30 minutes. Review the handoff packet before sharing it with another provider.
 
@@ -91,7 +91,72 @@ Use `--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` to limi
 
 Retries get a short diagnostic with recognized test names or error codes. Setup failures and repeated nonempty diagnostics stop retries. Inspect `attempts`, `skipped_attempts` and `stop_reason` even if a later provider fails to start.
 
+### Choose a model
+
+Use `capabilities` for the local CLI adapter features and effort levels. The report distinguishes cached Codex levels from local policy. It cannot confirm remote access. Native Gemini features remain unknown. Repeat `--require-capability` to require more than one feature. The filter checks runner support. Supply any actual inputs separately through the applicable worker command.
+
+| Routing policy | Selection |
+| --- | --- |
+| `balanced` (default) | Prefer a different provider from the supervisor. Then use task order. |
+| `economy` | Use smaller models for routine coding, tests and triage. Prefer a different provider and then lower estimated input plus output prices. |
+| `quality` | Use high effort and the task's premium model order. The supervisor quota reserve still applies. |
+
+Use `--risk low`, `--risk standard` or `--risk high` independently of `--complexity`. High risk raises automatic effort to high. Low risk keeps the medium effort floor. Extreme complexity retains the task's provider order. On an approved extreme retry, a candidate that lacks xhigh can still use high. Explicit model pins keep priority. All modes enforce provider restrictions, review independence and cooldowns.
+
+```bash
+python3 "$RUNNER" capabilities
+python3 "$RUNNER" route --task-type coding --risk high --routing-policy balanced \
+  --host-provider codex --allow-provider claude --allow-provider codex
+python3 "$RUNNER" performance
+```
+
+The performance report groups jobs by task, complexity, risk and initial model and effort. It attributes retries to the initial selection. Median and 95th percentile times include worker and verification attempts. First-pass rates use verified dispatch checks. Acceptance and rejection rates use explicit supervisor decisions. Unknown costs stay unknown. Benchmark trials use separate reports.
+
 ### Compare models
+
+The sample suite contains five small Python tasks. Use an isolated test repository. Review each prompt and command before execution. Verifiers run with your local permissions. This example previews ten trials and uses no model requests.
+
+```bash
+python3 "$RUNNER" benchmark --task-type coding --suite docs/benchmark-coding.json \
+  --models claude-sonnet-5-5,gpt-6.2-sol --efforts medium \
+  --allow-provider claude --allow-provider codex --host-provider codex
+```
+
+Add `--execute` only after you approve the full workload. Each trial uses the same Git commit, a fresh detached worktree and one pinned attempt. The report lists worktree paths for inspection. The runner keeps these worktrees. A failed quality check counts as a measurement. A provider failure or setup error stops the comparison.
+
+Pass `--benchmark-id ID` to `route`, `plan` or `dispatch` to apply one completed report from the same cache. The task, complexity and risk must match. The runner ranks eligible candidates by first-pass rate for the requested effort. It needs at least five distinct cases per candidate and two comparable candidates. It preserves the host preference group in balanced and economy modes. Omit the ID to return to the static policy. The sample demonstrates the workflow. Use representative tasks for model decisions.
+
+### Context and verification
+
+Supply `--context-file task.json` on `run` or `dispatch`. Use a JSON object with an optional `objective` string and lists of strings for `files`, `symbols`, `decisions`, `constraints`, `previous_attempts` and `acceptance`. The runner removes duplicate entries. It sends up to 16,000 characters and rejects larger blocks. It does not open the files listed in the manifest. Same-session retries receive only the new diagnostic.
+
+Use `dispatch --baseline` to run the trusted verifier once before the worker in its actual workspace. The runner reports added, resolved and remaining test identifiers for recognized failure lines. It also compares diagnostic fingerprints. A setup error stops the launch. Existing failures still require a passing final check. Choose a verifier that can safely run twice.
+
+### Dependent jobs
+
+Use `parallel --jobs-file jobs.json` with unique IDs. Each job can have a `depends_on` list and an inline `context` object. Set the provider for each worker. A task type selects a model inside that provider. You can also supply `risk`, `complexity` and `routing_policy`.
+
+```json
+[
+  {"id":"edit","provider":"claude","task_type":"coding","prompt":"Implement the agreed change."},
+  {"id":"inspect","depends_on":["edit"],"provider":"codex","task_type":"review",
+   "author_provider":"claude","prompt":"Review the changes in this checkout."}
+]
+```
+
+The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. Independent branches continue. A dependency waits for worker success. It does not imply supervisor acceptance or transfer worktree changes. Use a shared checkout for sequential jobs that inspect the same files.
+
+### Local dashboards
+
+```bash
+python3 "$RUNNER" dashboard --limit 20
+python3 "$RUNNER" dashboard --watch 5
+python3 "$RUNNER" dashboard --html jobs.html
+```
+
+The terminal view can refresh every five seconds. The HTML file is a searchable offline snapshot. Choose a new filename for each export. Counts cover all local foreground jobs. The table shows the most recent jobs. The dashboard reads cooldowns from local state and makes no live quota requests.
+
+### Single-model comparisons
 
 Use `--model` and `--effort` with `dispatch` to pin one attempt. Compare candidates on the same 30 to 50 tasks in fresh worktrees at the same commit. Use identical checks and include regression tests. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` per benchmark to keep results separate from normal jobs.
 
@@ -185,6 +250,8 @@ To uninstall:
 | `visual_budget` | `gpt-6.1-terra` | `medium` | **Gemini 4 Neon** -> `claude-sonnet-5-5` |
 | `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` -> **Gemini 4 Carbon** |
 | `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` -> **Gemini 4 Carbon** |
+| `long_context` | Gemini Neon | `medium` | Sol, Sonnet |
+| `security_review` | Carbon, excluding the author | `high` | Astra, Opus, excluding the author |
 | `security_long_context` | **Gemini 4 Carbon** (native) | `high` | `gpt-6.3-astra` -> `claude-opus-5-5` |
 | `review` | Opposite family from author | `high` | Third unused family |
 | `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `high` then optional `xhigh` | `claude-opus-5-5` |

@@ -1,0 +1,42 @@
+[
+  {
+    "prompt": "Write normalize(items) in answer.py. Trim strings, discard blanks and remove duplicates in input order. Use only Python's standard library.",
+    "verify": [
+      "python3",
+      "-c",
+      "from answer import normalize; assert normalize([' b ', 'a', ' ', 'b']) == ['b', 'a']; assert normalize([]) == []"
+    ]
+  },
+  {
+    "prompt": "Write chunks(values, size) in answer.py. Return a list of lists. Keep an incomplete last group. Raise ValueError for nonpositive size.",
+    "verify": [
+      "python3",
+      "-c",
+      "from answer import chunks; assert chunks([1,2,3],2)==[[1,2],[3]]; assert chunks([],3)==[]\ntry: chunks([],0)\nexcept ValueError: pass\nelse: raise AssertionError()"
+    ]
+  },
+  {
+    "prompt": "Write spans(values) in answer.py. Given unsorted integers, return sorted inclusive contiguous ranges as pairs. Ignore duplicates.",
+    "verify": [
+      "python3",
+      "-c",
+      "from answer import spans; assert spans([5,-1,2,5,0,1,7])==[(-1,2),(5,5),(7,7)]; assert spans([])==[]"
+    ]
+  },
+  {
+    "prompt": "Write slug(text) in answer.py. Lowercase ASCII letters. Replace runs of non-ASCII-alphanumeric characters with a hyphen. Strip exterior hyphens.",
+    "verify": [
+      "python3",
+      "-c",
+      "from answer import slug; assert slug('  Tea & Coffee_2! ' )=='tea-coffee-2'; assert slug('!')==''; assert slug('aéz')=='a-z'"
+    ]
+  },
+  {
+    "prompt": "Write invert(mapping) in answer.py. Group keys by their value. Keep the original key order within each list. Do not modify the input.",
+    "verify": [
+      "python3",
+      "-c",
+      "from answer import invert; d={'a':1,'b':2,'c':1}; assert invert(d)=={1:['a','c'],2:['b']}; assert list(d)==['a','b','c']; assert invert({})=={}"
+    ]
+  }
+]

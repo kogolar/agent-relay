@@ -131,6 +131,14 @@ TASK_ROUTES: dict[str, dict[str, Any]] = {
         "effort": "high",
         "chain": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-carbon"],
     },
+    "long_context": {
+        "effort": "medium",
+        "chain": ["gemini-4-neon", "gpt-6.2-sol", "claude-sonnet-5-5"],
+    },
+    "security_review": {
+        "effort": "high",
+        "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
+    },
     "security_long_context": {
         "effort": "high",
         "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
@@ -172,10 +180,41 @@ LIMITS = {
 }
 
 
+POLICIES = ("balanced", "economy", "quality")
+RISKS = ("low", "standard", "high")
+REVIEWS = ("review", "security_review")
+# These are capabilities exposed by the runner. Remote model access is separate.
+FEATURES = {
+    "claude": ("resume", "structured_output", "restricted", "cost_cap"),
+    "codex": ("resume", "structured_output", "restricted", "images"),
+    "gemini": ("resume", "structured_output", "restricted"),
+}
+CAPABILITIES = sorted(set().union(*FEATURES.values()))
+
+
+def capabilities(model: str, cache: dict[str, Any], *, native: bool = False) -> dict[str, Any]:
+    provider = MODEL_CATALOG[model]["provider"]
+    entry = cache.get("models", {}).get(model, {}) if provider == "codex" else {}
+    levels = entry.get("supported_efforts")
+    supported = levels or LIMITS.get(model, VALID_EFFORTS)
+    return {
+        "supported_efforts": [level for level in VALID_EFFORTS if level in supported],
+        "effort_source": "local_cache" if levels else "local_policy",
+        "last_checked": cache.get("fetched_at") if levels else None,
+        "features": [] if native else list(FEATURES[provider]),
+        "feature_source": "unknown" if native else "runner",
+    }
+
+
+def require_features(details: dict[str, Any], required: list[str] | None) -> None:
+    missing = sorted(set(required or []) - set(details["features"]))
+    if missing:
+        raise ValueError("Unavailable or unconfirmed capabilities: " + ", ".join(missing))
+
+
 def check_model(provider: str, model: str, effort: str, cache: dict[str, Any]) -> None:
     if not isinstance(model, str) or model not in MODEL_CATALOG or MODEL_CATALOG[model]["provider"] != provider:
         raise ValueError(f"Choose a catalog model for {provider}.")
-    allowed = LIMITS.get(model, VALID_EFFORTS)
     if provider == "codex":
         if cache.get("error"):
             raise ValueError("Cannot read the Codex model cache. Refresh it before routing.")
@@ -184,29 +223,38 @@ def check_model(provider: str, model: str, effort: str, cache: dict[str, Any]) -
         entry = cache.get("models", {}).get(model, {})
         if entry.get("visibility") == "hide":
             raise ValueError(f"{model} is hidden in the Codex model cache.")
-        allowed = entry.get("supported_efforts") or allowed
-    if validate_effort(effort) not in allowed:
+    if validate_effort(effort) not in capabilities(model, cache)["supported_efforts"]:
         raise ValueError(f"{model} does not support {effort} in the current routing policy.")
 
 
 def infer_task(model: str | None) -> str:
-    return next((task for task, rule in TASK_ROUTES.items() if rule["chain"][0] == model), "coding")
+    return next((task for task, rule in TASK_ROUTES.items() if task not in REVIEWS and rule["chain"][0] == model), "coding")
 
 
-def routing_chain(task: str, complexity: str, author: str | None) -> tuple[list[str], str]:
+def routing_chain(task: str, complexity: str, author: str | None, *,
+                  risk: str = "standard", policy: str = "balanced") -> tuple[list[str], str]:
+    if risk not in RISKS or policy not in POLICIES:
+        raise ValueError("Invalid risk or routing policy.")
     if task not in TASK_ROUTES or complexity not in ("standard", "complex", "extreme"):
         raise ValueError("Invalid task or complexity.")
     rule = TASK_ROUTES[task]
     chain = list(rule["chain"])
     effort = rule["effort"]
-    if complexity == "extreme" or task == "extreme_debug":
-        chain = list(TASK_ROUTES["extreme_debug"]["chain"])
+    if complexity != "standard" or risk == "high":
         effort = "high"
-    elif complexity == "complex" and effort == "medium":
+    if task == "scan_triage" and complexity == "complex":
+        chain = list(TASK_ROUTES["coding"]["chain"])
+    if task != "extreme_debug" and (complexity == "extreme" or policy == "quality"):
+        # Keep the task's provider order when increasing model tier.
+        premium = {"claude": "claude-opus-5-5", "codex": "gpt-6.3-astra", "gemini": "gemini-4-carbon"}
+        if complexity == "extreme" and task in ("scan_triage", "coding"):
+            premium["claude"] = "claude-fable-5-2"
+        chain = [premium[MODEL_CATALOG[m]["provider"]] for m in chain]
         effort = "high"
-        if task == "scan_triage":
-            chain = list(TASK_ROUTES["coding"]["chain"])
-    if task == "review":
+    elif policy == "economy" and effort == "medium" and task in ("coding", "tests_fast", "scan_triage"):
+        small = {"claude": "claude-haiku-5-5", "codex": "gpt-6-luna", "gemini": "gemini-4-hydrogen"}
+        chain = [small[MODEL_CATALOG[m]["provider"]] for m in chain]
+    if task in REVIEWS:
         if author not in ("claude", "codex", "gemini"):
             raise ValueError("Independent review requires --author-provider.")
         chain = [m for m in chain if MODEL_CATALOG[m]["provider"] != author]
