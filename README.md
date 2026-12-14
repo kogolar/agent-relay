@@ -66,6 +66,10 @@ cd model-orchestrator
 
 # Or symlink it so `git pull` updates Antigravity live
 ./install.sh --symlink
+
+# Optional: also install into Claude Code (~/.claude/skills) and Codex CLI (~/.agents/skills)
+# so Claude or Codex can act as backup orchestrator in terminal when outside Antigravity
+./install.sh --symlink --all-clis
 ```
 
 ### Option 2: Clone directly into Antigravity's plugins folder
@@ -136,6 +140,20 @@ python3 "$RUNNER" handoff ~/.cache/agy-orchestrator/handoffs/<id>.json \
 # 6. Search local shared skills
 python3 "$RUNNER" skills search review
 ```
+
+---
+
+## Working Outside Antigravity (Backup Orchestrator Mode)
+
+`orchestrator_job.py` is a standalone Python CLI and works from **Claude Code**, **Codex CLI**, or any terminal even when you are outside Antigravity or when Antigravity quota reaches 0:
+
+1. Install with `./install.sh --all-clis` (or `./install.sh --symlink --all-clis`) so Claude Code and Codex CLI also see the `model-orchestrator` skill.
+2. Run `python3 "$RUNNER" route --outside-antigravity --task-type <type>` to route across available CLI backends.
+3. Reaching **Gemini 4** from outside Antigravity (`--provider gemini --gemini-backend auto`):
+   - Uses **`agy -p`** (Antigravity CLI) when Antigravity quota is available, reaching `gemini-4-neon`, `gemini-4-carbon`, and `gemini-4-hydrogen`.
+   - Falls back to **`gemini -p`** automatically if you configure an independent `GEMINI_API_KEY` (Google AI Studio) or Vertex AI env vars (works even at 0 Antigravity quota; personal Google OAuth on `gemini-cli` is unsupported for individuals).
+   - If Antigravity is at 0 quota and `GEMINI_API_KEY` is unset, `route --outside-antigravity` automatically skips Gemini and routes all tasks between **Claude 5.5 / Fable 5.2** and **GPT-6**.
+4. **Recursion protection**: Every spawned worker receives `AGY_ORCHESTRATOR_WORKER=1`, blocking accidental nested orchestrator loops.
 
 ---
 

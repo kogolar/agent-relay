@@ -420,5 +420,105 @@ class ParallelPerProviderCircuitBreakerTests(unittest.TestCase):
             self.assertEqual(len(calls), 2)  # c1 ran, c2 skipped, x1 ran
 
 
+class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
+    def test_agy_model_slug_mapping_and_command(self) -> None:
+        self.assertEqual(oj.resolve_agy_model_slug("gemini-4-neon", "medium"), "gemini-4-neon-medium")
+        self.assertEqual(oj.resolve_agy_model_slug("gemini-4-neon", "max"), "gemini-4-neon-xhigh")
+        self.assertEqual(oj.resolve_agy_model_slug("gemini-4-carbon", "xhigh"), "gemini-4-carbon-high")
+        self.assertEqual(oj.resolve_agy_model_slug("gemini-4-hydrogen", "high"), "gemini-4-hydrogen-high")
+
+        cmd = oj.build_agy_command(
+            agy_bin="/usr/local/bin/agy",
+            prompt="Check auth",
+            model="gemini-4-neon",
+            effort="high",
+            lean=True,
+        )
+        self.assertEqual(cmd[:5], ["/usr/local/bin/agy", "--model", "gemini-4-neon-high", "--output-format", "json"])
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertEqual(cmd[-2:], ["-p", "Check auth"])
+
+        with self.assertRaises(ValueError):
+            oj.build_agy_command(agy_bin="/usr/local/bin/agy", prompt="hi", effort="low")
+
+    def test_parse_agy_json_normalizes_conversation_and_usage(self) -> None:
+        sample = json.dumps(
+            {
+                "conversation_id": "e8165671-f990-4a38-9249-bc010135c1d4",
+                "status": "SUCCESS",
+                "response": "OK\n",
+                "num_turns": 1,
+                "usage": {
+                    "input_tokens": 35216,
+                    "output_tokens": 25,
+                    "thinking_tokens": 23,
+                    "cache_read_tokens": 1000,
+                },
+            }
+        )
+        parsed = oj.parse_agy_json(sample)
+        assert parsed is not None
+        self.assertEqual(parsed["session_id"], "e8165671-f990-4a38-9249-bc010135c1d4")
+        self.assertEqual(parsed["result"], "OK\n")
+        self.assertFalse(parsed["is_error"])
+        self.assertEqual(parsed["usage"]["cache_read_input_tokens"], 1000)
+        self.assertEqual(parsed["usage"]["thinking_tokens"], 23)
+
+    def test_select_gemini_backend_auto_and_api_key_guard(self) -> None:
+        with mock.patch.object(oj, "resolve_agy_bin", return_value="/usr/local/bin/agy"), mock.patch.object(
+            oj, "resolve_gemini_bin", return_value="/usr/local/bin/gemini"
+        ):
+            # Default: agy when not cooled down
+            with mock.patch.dict(os.environ, {}, clear=False):
+                os.environ.pop("GEMINI_API_KEY", None)
+                os.environ.pop("GOOGLE_API_KEY", None)
+                backend, path = oj.select_gemini_backend("auto", cooldowns={})
+                self.assertEqual((backend, path), ("agy", "/usr/local/bin/agy"))
+
+                # Explicit gemini-cli without API key must raise
+                with self.assertRaises(RuntimeError):
+                    oj.select_gemini_backend("gemini-cli", cooldowns={})
+
+            # When agy is cooled down AND GEMINI_API_KEY is set -> auto switches to gemini-cli
+            with mock.patch.dict(os.environ, {"GEMINI_API_KEY": "test-placeholder"}):
+                backend2, path2 = oj.select_gemini_backend(
+                    "auto", cooldowns={"gemini": {"provider": "gemini"}}
+                )
+                self.assertEqual((backend2, path2), ("gemini-cli", "/usr/local/bin/gemini"))
+
+    def test_recursion_guard_blocks_nested_worker_by_default(self) -> None:
+        with mock.patch.dict(os.environ, {oj.WORKER_ENV_FLAG: "1"}):
+            with self.assertRaises(RuntimeError):
+                oj.enforce_not_nested_worker(allow_nested=False)
+            # Explicit override allowed
+            oj.enforce_not_nested_worker(allow_nested=True)
+
+    def test_route_outside_antigravity_skips_cooled_gemini_without_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": tmp}, clear=False), mock.patch.object(
+                oj, "resolve_agy_bin", return_value="/usr/local/bin/agy"
+            ), mock.patch.object(oj, "has_gemini_api_key_auth", return_value=False):
+                # Without cooldown -> selects gemini-4-neon via agy CLI
+                buf = io.StringIO()
+                with mock.patch("sys.stdout", buf):
+                    rc = oj.main(["route", "--outside-antigravity", "--task-type", "ui_prototype"])
+                self.assertEqual(rc, 0)
+                rep = json.loads(buf.getvalue())
+                self.assertEqual(rep["environment"], "outside_antigravity")
+                self.assertEqual(rep["selected"]["model"], "gemini-4-neon")
+                self.assertEqual(rep["selected"]["execution"], "cli")
+                self.assertEqual(rep["selected"]["gemini_backend"], "agy")
+
+                # With Gemini/Antigravity on cooldown and no GEMINI_API_KEY -> falls back to claude-sonnet-5-5
+                future = (datetime.now(timezone.utc) + timedelta(minutes=60)).isoformat()
+                oj.record_cooldown("gemini", reason="Antigravity quota 0", reset_at=future, reset_in_minutes=60.0)
+                buf2 = io.StringIO()
+                with mock.patch("sys.stdout", buf2):
+                    rc2 = oj.main(["route", "--outside-antigravity", "--task-type", "ui_prototype"])
+                self.assertEqual(rc2, 0)
+                rep2 = json.loads(buf2.getvalue())
+                self.assertEqual(rep2["selected"]["model"], "claude-sonnet-5-5")
+
+
 if __name__ == "__main__":
     unittest.main()

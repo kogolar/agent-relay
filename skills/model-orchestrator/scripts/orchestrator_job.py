@@ -30,10 +30,12 @@ import threading
 import time
 from typing import Any
 
-VALID_PROVIDERS = ("claude", "codex")
+VALID_PROVIDERS = ("claude", "codex", "gemini")
+VALID_GEMINI_BACKENDS = ("auto", "agy", "gemini-cli")
 VALID_EFFORTS = ("medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
 WAIT_RESUME_THRESHOLD_MINUTES = 30
+WORKER_ENV_FLAG = "AGY_ORCHESTRATOR_WORKER"
 
 DEFAULT_CLAUDE_PERMISSION_MODE = "auto"
 DEFAULT_CLAUDE_LEAN_SETTING_SOURCES = "project,local"
@@ -163,6 +165,7 @@ MODEL_CATALOG: dict[str, dict[str, Any]] = {
 DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
     "claude": "claude-sonnet-5-5",
     "codex": "gpt-6.2-sol",
+    "gemini": "gemini-4-neon",
 }
 
 TASK_ROUTES: dict[str, dict[str, Any]] = {
@@ -343,10 +346,18 @@ def validate_provider(provider: str) -> str:
     cleaned = provider.strip().lower()
     if cleaned not in VALID_PROVIDERS:
         raise ValueError(
-            f"Unsupported CLI provider '{provider}'. Use one of: {', '.join(VALID_PROVIDERS)} "
-            "(Gemini runs natively inside Antigravity)."
+            f"Unsupported provider '{provider}'. Use one of: {', '.join(VALID_PROVIDERS)}."
         )
     return cleaned
+
+
+def enforce_not_nested_worker(*, allow_nested: bool = False) -> None:
+    """Block accidental recursive worker delegation when Claude/Codex also have this skill."""
+    if not allow_nested and os.environ.get(WORKER_ENV_FLAG) == "1":
+        raise RuntimeError(
+            "Refusing nested orchestrator delegation inside an active worker subprocess "
+            f"({WORKER_ENV_FLAG}=1). Complete the assigned task directly or pass --allow-nested."
+        )
 
 
 def validate_positive(value: int | float | None, name: str) -> None:
@@ -396,6 +407,110 @@ def resolve_codex_bin() -> str:
             Path.home() / ".local" / "bin" / "codex",
         ],
     )
+
+
+def resolve_agy_bin() -> str:
+    return resolve_bin(
+        "AGY_BIN",
+        "agy",
+        [
+            Path.home() / ".local" / "bin" / "agy",
+            Path("/opt/homebrew/bin/agy"),
+            Path("/usr/local/bin/agy"),
+        ],
+    )
+
+
+def resolve_gemini_bin() -> str:
+    return resolve_bin(
+        "GEMINI_BIN",
+        "gemini",
+        [
+            Path("/opt/homebrew/bin/gemini"),
+            Path("/usr/local/bin/gemini"),
+            Path.home() / ".local" / "bin" / "gemini",
+        ],
+    )
+
+
+def has_gemini_api_key_auth() -> bool:
+    """Return True when Gemini CLI has independent API-key or Vertex AI auth configured."""
+    return bool(
+        os.environ.get("GEMINI_API_KEY")
+        or os.environ.get("GOOGLE_API_KEY")
+        or (
+            os.environ.get("GOOGLE_GENAI_USE_VERTEXAI", "").strip().lower() in ("1", "true", "yes")
+            and os.environ.get("GOOGLE_CLOUD_PROJECT")
+        )
+    )
+
+
+def select_gemini_backend(
+    requested: str = "auto",
+    *,
+    cooldowns: dict[str, dict[str, Any]] | None = None,
+) -> tuple[str, str]:
+    """Select the outside-Antigravity CLI backend for Gemini (`agy` or `gemini-cli`)."""
+    choice = (requested or "auto").strip().lower()
+    if choice not in VALID_GEMINI_BACKENDS:
+        raise ValueError(
+            f"Invalid --gemini-backend '{requested}'. Allowed: {', '.join(VALID_GEMINI_BACKENDS)}."
+        )
+
+    active_cd = cooldowns if cooldowns is not None else load_active_cooldowns()
+    agy_cooled = ("gemini" in active_cd) or ("agy" in active_cd)
+
+    if choice == "agy":
+        return "agy", resolve_agy_bin()
+
+    if choice == "gemini-cli":
+        gbin = resolve_gemini_bin()
+        if not has_gemini_api_key_auth():
+            raise RuntimeError(
+                "Gemini CLI personal OAuth is unsupported for individuals. "
+                "Set GEMINI_API_KEY (Google AI Studio) or Vertex AI env vars, or use --gemini-backend agy."
+            )
+        return "gemini-cli", gbin
+
+    # auto: prefer agy when not on cooldown; fall back to gemini-cli if independent API auth exists
+    agy_bin: str | None = None
+    try:
+        agy_bin = resolve_agy_bin()
+    except FileNotFoundError:
+        agy_bin = None
+
+    if agy_bin and not agy_cooled:
+        return "agy", agy_bin
+
+    if has_gemini_api_key_auth():
+        try:
+            return "gemini-cli", resolve_gemini_bin()
+        except FileNotFoundError:
+            pass
+
+    if agy_bin:
+        return "agy", agy_bin
+
+    raise FileNotFoundError(
+        "No usable outside-Antigravity Gemini CLI backend found. "
+        "Install `agy` (Antigravity CLI) or install `gemini` with GEMINI_API_KEY set."
+    )
+
+
+def resolve_agy_model_slug(model: str | None, effort: str) -> str:
+    """Map canonical Gemini 4 model ID + effort into an `agy --model` slug."""
+    eff = validate_effort(effort)
+    raw = (model or DEFAULT_MODEL_BY_PROVIDER["gemini"]).strip().lower()
+    if re.search(r"-(medium|high|xhigh|max)$", raw):
+        return raw
+    if raw == "gemini-4-carbon":
+        # `agy models` exposes gemini-4-carbon-medium and gemini-4-carbon-high
+        mapped_eff = "medium" if eff == "medium" else "high"
+        return f"gemini-4-carbon-{mapped_eff}"
+    if raw in ("gemini-4-neon", "gemini-4-hydrogen"):
+        mapped_eff = "xhigh" if eff in ("xhigh", "max") else eff
+        return f"{raw}-{mapped_eff}"
+    return raw
 
 
 def resolve_dir(path_str: str | None, *, label: str = "cwd") -> Path:
@@ -923,9 +1038,9 @@ def build_effective_prompt(
     skill_block: str = "",
     include_default_guardrails: bool = True,
 ) -> str:
-    """Assemble final prompt with optional on-demand skills (and guardrails for Codex)."""
+    """Assemble final prompt with optional on-demand skills (and guardrails for Codex/Gemini)."""
     parts: list[str] = []
-    if provider == "codex" and include_default_guardrails:
+    if provider in ("codex", "gemini") and include_default_guardrails:
         parts.append(DEFAULT_GUARDRAILS)
     if skill_block:
         parts.append(skill_block)
@@ -1183,15 +1298,140 @@ def build_codex_command(
     return cmd
 
 
+def build_agy_command(
+    *,
+    agy_bin: str,
+    prompt: str,
+    model: str | None = None,
+    effort: str = DEFAULT_EFFORT,
+    restricted: bool = False,
+    add_dirs: list[str] | None = None,
+    resume: str | None = None,
+    lean: bool = True,
+    sandbox: bool = False,
+    json_schema: str | None = None,
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    """Build a verified `agy` print-mode command for outside-Antigravity Gemini 4 runs."""
+    validated_effort = validate_effort(effort)
+    model_slug = resolve_agy_model_slug(model, validated_effort)
+
+    cmd: list[str] = [agy_bin, "--model", model_slug, "--output-format", "json"]
+    if restricted:
+        cmd.extend(["--mode", "plan"])
+    else:
+        cmd.extend(["--mode", "accept-edits"])
+        if lean:
+            cmd.append("--disable-slash-commands")
+    if sandbox:
+        cmd.append("--sandbox")
+    if resume and resume.strip():
+        cmd.extend(["--resume", resume.strip()])
+    if json_schema:
+        cmd.extend(["--json-schema", json_schema])
+    for d in add_dirs or []:
+        resolved = resolve_dir(d, label="add-dir")
+        cmd.extend(["--add-dir", str(resolved)])
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.extend(["-p", prompt])
+    return cmd
+
+
+def build_gemini_cli_command(
+    *,
+    gemini_bin: str,
+    prompt: str,
+    model: str | None = None,
+    effort: str = DEFAULT_EFFORT,
+    restricted: bool = False,
+    worktree: str | bool | None = None,
+    add_dirs: list[str] | None = None,
+    resume: str | None = None,
+    extra_args: list[str] | None = None,
+) -> list[str]:
+    """Build a verified `gemini` CLI headless command (requires GEMINI_API_KEY or Vertex auth)."""
+    validate_effort(effort)
+    effective_model = model or DEFAULT_MODEL_BY_PROVIDER["gemini"]
+    cmd: list[str] = [
+        gemini_bin,
+        "-m",
+        effective_model,
+        "-o",
+        "json",
+        "--skip-trust",
+        "--approval-mode",
+        "plan" if restricted else "auto_edit",
+    ]
+    if worktree is True or worktree == "__AUTO__":
+        cmd.append("-w")
+    elif isinstance(worktree, str) and worktree.strip():
+        cmd.extend(["-w", worktree.strip()])
+    if resume and resume.strip():
+        cmd.extend(["-r", resume.strip()])
+    for d in add_dirs or []:
+        resolved = resolve_dir(d, label="add-dir")
+        cmd.extend(["--include-directories", str(resolved)])
+    if extra_args:
+        cmd.extend(extra_args)
+    cmd.extend(["-p", prompt])
+    return cmd
+
+
+def parse_agy_json(stdout: str) -> dict[str, Any] | None:
+    """Normalize `agy --output-format json` payload into unified orchestrator diagnostics."""
+    parsed = maybe_parse_json(stdout)
+    if not isinstance(parsed, dict):
+        return None
+
+    def _as_int(val: Any) -> int:
+        return val if isinstance(val, int) and not isinstance(val, bool) else 0
+
+    status = str(parsed.get("status") or "").strip().upper()
+    is_error = bool(status and status != "SUCCESS") or bool(parsed.get("error"))
+    raw_usage = parsed.get("usage")
+    usage: dict[str, int] | None = None
+    if isinstance(raw_usage, dict):
+        inp = _as_int(raw_usage.get("input_tokens"))
+        cache_read = _as_int(raw_usage.get("cache_read_tokens") or raw_usage.get("cache_read_input_tokens"))
+        cache_create = _as_int(raw_usage.get("cache_creation_input_tokens"))
+        usage = {
+            "input_tokens": inp,
+            "cache_creation_input_tokens": cache_create,
+            "cache_read_input_tokens": cache_read,
+            "total_input_tokens": max(inp, cache_read + cache_create),
+            "output_tokens": _as_int(raw_usage.get("output_tokens")),
+            "thinking_tokens": _as_int(raw_usage.get("thinking_tokens")),
+        }
+
+    return {
+        "session_id": parsed.get("conversation_id") or parsed.get("session_id"),
+        "result": parsed.get("response") if parsed.get("response") is not None else parsed.get("result"),
+        "status": status or None,
+        "is_error": is_error,
+        "error": parsed.get("error"),
+        "num_turns": parsed.get("num_turns"),
+        "usage": usage,
+    }
+
+
 # ---------------------------------------------------------------------------
 # Subprocess execution, git inspection, and output parsing
 # ---------------------------------------------------------------------------
 
 
 def execute_subprocess(
-    cmd: list[str], cwd: Path, timeout: int | None = None
+    cmd: list[str],
+    cwd: Path,
+    timeout: int | None = None,
+    *,
+    mark_as_worker: bool = False,
 ) -> dict[str, Any]:
     start = time.monotonic()
+    env = None
+    if mark_as_worker:
+        env = dict(os.environ)
+        env[WORKER_ENV_FLAG] = "1"
     try:
         proc = subprocess.run(
             cmd,
@@ -1199,6 +1439,7 @@ def execute_subprocess(
             capture_output=True,
             text=True,
             timeout=timeout,
+            env=env,
             check=False,
         )
         duration = round(time.monotonic() - start, 3)
@@ -1878,6 +2119,7 @@ def execute_single_run(
     resume: str | None = None,
     timeout: int | None = None,
     dry_run: bool = False,
+    allow_nested: bool = False,
     # Claude-specific options
     permission_mode: str | None = DEFAULT_CLAUDE_PERMISSION_MODE,
     permission_mode_explicit: bool = False,
@@ -1912,13 +2154,17 @@ def execute_single_run(
     skip_git_repo_check: bool = False,
     output_schema: str | None = None,
     images: list[str] | None = None,
+    # Gemini outside-Antigravity options
+    gemini_backend: str = "auto",
     extra_args: list[str] | None = None,
     wrap_json: bool = True,
 ) -> tuple[int, dict[str, Any]]:
-    """Build and execute a single Claude or Codex run."""
+    """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
+    enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
     eff = validate_effort(effort)
     effective_model = model or DEFAULT_MODEL_BY_PROVIDER[prov]
+    resolved_gemini_backend: str | None = None
 
     skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
         skills,
@@ -1974,7 +2220,7 @@ def execute_single_run(
             name=name,
             extra_args=extra_args,
         )
-    else:
+    elif prov == "codex":
         codex_bin = resolve_codex_bin()
         cmd = build_codex_command(
             codex_bin=codex_bin,
@@ -1996,9 +2242,36 @@ def execute_single_run(
             images=images,
             extra_args=extra_args,
         )
+    else:
+        resolved_gemini_backend, gbin = select_gemini_backend(gemini_backend)
+        if resolved_gemini_backend == "agy":
+            cmd = build_agy_command(
+                agy_bin=gbin,
+                prompt=final_prompt,
+                model=effective_model,
+                effort=eff,
+                restricted=restricted,
+                add_dirs=add_dirs,
+                resume=resume,
+                lean=lean,
+                json_schema=json_schema,
+                extra_args=extra_args,
+            )
+        else:
+            cmd = build_gemini_cli_command(
+                gemini_bin=gbin,
+                prompt=final_prompt,
+                model=effective_model,
+                effort=eff,
+                restricted=restricted,
+                worktree=worktree,
+                add_dirs=add_dirs,
+                resume=resume,
+                extra_args=extra_args,
+            )
 
     if dry_run:
-        return 0, {
+        preview: dict[str, Any] = {
             "dry_run": True,
             "provider": prov,
             "model": effective_model,
@@ -2009,12 +2282,19 @@ def execute_single_run(
             "skill_warnings": skill_warnings,
             "cmd": cmd,
         }
+        if resolved_gemini_backend:
+            preview["gemini_backend"] = resolved_gemini_backend
+        return 0, preview
 
-    result = execute_subprocess(cmd, cwd, timeout=timeout)
+    result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True)
     if prov == "claude":
         parsed = maybe_parse_json(result["stdout"])
-    else:
+    elif prov == "codex":
         parsed = parse_codex_jsonl(result["stdout"])
+    elif resolved_gemini_backend == "agy":
+        parsed = parse_agy_json(result["stdout"])
+    else:
+        parsed = maybe_parse_json(result["stdout"])
 
     diag = extract_run_diagnostics(
         parsed,
@@ -2035,6 +2315,8 @@ def execute_single_run(
 
     payload: dict[str, Any] = dict(result)
     payload["ok"] = effective_ok
+    if resolved_gemini_backend:
+        payload["gemini_backend"] = resolved_gemini_backend
     payload["attached_skills"] = attached_skills
     if skill_warnings:
         payload["skill_warnings"] = skill_warnings
@@ -2102,6 +2384,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         skip_git_repo_check=args.skip_git_repo_check,
         output_schema=args.output_schema,
         images=args.image,
+        gemini_backend=args.gemini_backend,
+        allow_nested=args.allow_nested,
         extra_args=args.extra_arg,
         wrap_json=args.wrap_json,
     )
@@ -2175,6 +2459,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         sandbox=args.sandbox,
         approval_policy=args.approval_policy,
         skip_git_repo_check=args.skip_git_repo_check,
+        gemini_backend=args.gemini_backend,
+        allow_nested=args.allow_nested,
         wrap_json=True,
     )
     payload["handoff_source"] = str(packet_path)
@@ -2229,6 +2515,7 @@ def parse_bg_session_id(output: str) -> str | None:
 
 def cmd_bg(args: argparse.Namespace) -> int:
     """Launch a detached Claude background session (`claude --bg`)."""
+    enforce_not_nested_worker(allow_nested=getattr(args, "allow_nested", False))
     validate_positive(args.timeout, "--timeout")
     effort = validate_effort(args.effort)
     claude_bin = resolve_claude_bin()
@@ -2358,7 +2645,8 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
 
 
 def cmd_parallel(args: argparse.Namespace) -> int:
-    """Execute mixed Claude + Codex jobs concurrently with per-provider circuit breakers."""
+    """Execute mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently."""
+    enforce_not_nested_worker(allow_nested=args.allow_nested)
     validate_positive(args.max_workers, "--max-workers")
     validate_positive(args.timeout, "--timeout")
     default_effort = validate_effort(args.effort)
@@ -2398,6 +2686,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "sandbox": spec.get("sandbox") or DEFAULT_CODEX_SANDBOX,
                 "approval_policy": spec.get("approval_policy"),
                 "skip_git_repo_check": bool(spec.get("skip_git_repo_check", False)),
+                "gemini_backend": str(spec.get("gemini_backend") or args.gemini_backend),
                 "extra_args": normalize_str_list(spec.get("extra_args")),
                 "include_default_guardrails": bool(
                     spec.get("include_default_guardrails", not args.no_default_guardrails)
@@ -2431,6 +2720,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 sandbox=plan["sandbox"],
                 approval_policy=plan["approval_policy"],
                 skip_git_repo_check=plan["skip_git_repo_check"],
+                gemini_backend=plan["gemini_backend"],
+                allow_nested=args.allow_nested,
                 extra_args=plan["extra_args"],
                 dry_run=True,
             )
@@ -2518,6 +2809,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             sandbox=plan["sandbox"],
             approval_policy=plan["approval_policy"],
             skip_git_repo_check=plan["skip_git_repo_check"],
+            gemini_backend=plan["gemini_backend"],
+            allow_nested=args.allow_nested,
             extra_args=plan["extra_args"],
             dry_run=False,
         )
@@ -2660,8 +2953,51 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     return 0 if failed == 0 else 1
 
 
+def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> dict[str, Any]:
+    """Inspect outside-Antigravity Gemini CLI backends (agy + API-key gemini-cli)."""
+    agy_bin: str | None = None
+    try:
+        agy_bin = resolve_agy_bin()
+    except FileNotFoundError:
+        pass
+    gemini_bin: str | None = None
+    try:
+        gemini_bin = resolve_gemini_bin()
+    except FileNotFoundError:
+        pass
+    api_key_ready = has_gemini_api_key_auth()
+    agy_cooled = ("gemini" in cooldowns) or ("agy" in cooldowns)
+
+    preferred_backend: str | None = None
+    ready = False
+    reason: str | None = None
+    if agy_bin and not agy_cooled:
+        preferred_backend = "agy"
+        ready = True
+    elif gemini_bin and api_key_ready:
+        preferred_backend = "gemini-cli"
+        ready = True
+    elif agy_bin and agy_cooled:
+        reason = "Antigravity CLI (`agy`) is on cooldown and GEMINI_API_KEY is unset."
+    else:
+        reason = (
+            "Neither `agy` nor API-key-authenticated `gemini` CLI is available "
+            "(personal Google OAuth on gemini-cli is unsupported for individuals)."
+        )
+
+    return {
+        "ready": ready,
+        "preferred_backend": preferred_backend,
+        "agy_bin": agy_bin,
+        "agy_on_cooldown": agy_cooled,
+        "gemini_bin": gemini_bin,
+        "api_key_configured": api_key_ready,
+        "reason": reason,
+    }
+
+
 def cmd_route(args: argparse.Namespace) -> int:
-    """Offline smart routing recommender respecting live Codex models and active cooldowns."""
+    """Offline smart routing recommender respecting live models, environment, and cooldowns."""
     task_type = args.task_type
     route_def = TASK_ROUTES[task_type]
     effort = route_def["effort"]
@@ -2673,7 +3009,6 @@ def cmd_route(args: argparse.Namespace) -> int:
     chain = list(route_def["chain"])
     if task_type == "review" and args.author_provider:
         author = args.author_provider.strip().lower()
-        # Push models from the authoring provider to the end so a fresh family reviews
         other = [m for m in chain if MODEL_CATALOG[m]["provider"] != author]
         same = [m for m in chain if MODEL_CATALOG[m]["provider"] == author]
         chain = other + same
@@ -2681,6 +3016,8 @@ def cmd_route(args: argparse.Namespace) -> int:
     cooldowns = load_active_cooldowns()
     codex_cache = read_codex_models_cache()
     codex_available = set(codex_cache.get("all_models") or [])
+    outside_agy = bool(args.outside_antigravity)
+    gemini_cli_status = _probe_outside_antigravity_gemini(cooldowns) if outside_agy else None
 
     evaluated: list[dict[str, Any]] = []
     selected: dict[str, Any] | None = None
@@ -2690,8 +3027,18 @@ def cmd_route(args: argparse.Namespace) -> int:
         cooldown = cooldowns.get(prov)
         available = True
         unavailable_reason: str | None = None
+        execution = info["execution"]
+        gemini_backend: str | None = None
 
-        if cooldown is not None:
+        if prov == "gemini" and outside_agy:
+            execution = "cli"
+            assert gemini_cli_status is not None
+            if gemini_cli_status["ready"]:
+                gemini_backend = gemini_cli_status["preferred_backend"]
+            else:
+                available = False
+                unavailable_reason = gemini_cli_status["reason"]
+        elif cooldown is not None:
             available = False
             rem = cooldown.get("reset_in_minutes")
             unavailable_reason = (
@@ -2705,18 +3052,20 @@ def cmd_route(args: argparse.Namespace) -> int:
                 f"Model '{slug}' is not listed in local ~/.codex/models_cache.json."
             )
 
-        item = {
+        item: dict[str, Any] = {
             "model": slug,
             "display_name": info["display_name"],
             "provider": prov,
-            "execution": info["execution"],
-            "antigravity_tier": info.get("antigravity_tier"),
+            "execution": execution,
+            "antigravity_tier": None if outside_agy else info.get("antigravity_tier"),
             "effort": effort,
             "available": available,
             "unavailable_reason": unavailable_reason,
             "input_per_1m": info.get("input_per_1m"),
             "output_per_1m": info.get("output_per_1m"),
         }
+        if gemini_backend:
+            item["gemini_backend"] = gemini_backend
         evaluated.append(item)
         if available and selected is None:
             selected = item
@@ -2724,6 +3073,7 @@ def cmd_route(args: argparse.Namespace) -> int:
     report = {
         "task_type": task_type,
         "complexity": args.complexity,
+        "environment": "outside_antigravity" if outside_agy else "antigravity",
         "reason": route_def["reason"],
         "selected": selected,
         "fallback_chain": evaluated,
@@ -2806,11 +3156,17 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             cwd_report = {"error": str(exc)}
 
     cooldowns = load_active_cooldowns()
+    gemini_outside = _probe_outside_antigravity_gemini(cooldowns)
     report = {
-        "ready": bool((claude_report["ready"] or codex_report["ready"]) and cwd_ok),
+        "ready": bool(
+            (claude_report["ready"] or codex_report["ready"] or gemini_outside["ready"]) and cwd_ok
+        ),
         "gemini": {
-            "execution": "native_antigravity",
-            "models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
+            "in_antigravity": {
+                "execution": "native_antigravity",
+                "models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
+            },
+            "outside_antigravity": gemini_outside,
         },
         "claude": claude_report,
         "codex": codex_report,
@@ -3233,17 +3589,28 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     parser.add_argument("--skip-git-repo-check", action="store_true", help="Allow Codex outside git repos.")
     parser.add_argument("--output-schema", help="Codex JSON Schema file path.")
     parser.add_argument("--image", action="append", default=[], help="Codex input image path (repeatable).")
+    parser.add_argument(
+        "--gemini-backend",
+        choices=VALID_GEMINI_BACKENDS,
+        default="auto",
+        help="Outside-Antigravity Gemini CLI backend: auto (agy -> gemini-cli with API key), agy, or gemini-cli.",
+    )
+    parser.add_argument(
+        "--allow-nested",
+        action="store_true",
+        help="Override recursion guard if intentionally invoking from inside a worker.",
+    )
 
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="orchestrator_job.py",
-        description="Unified multi-model orchestrator for Claude CLI and Codex CLI.",
+        description="Unified multi-model orchestrator for Claude CLI, Codex CLI, and Gemini.",
     )
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     # preflight
-    p_pre = sub.add_parser("preflight", help="Zero-token check for Claude, Codex, models, and cooldowns.")
+    p_pre = sub.add_parser("preflight", help="Zero-token check for Claude, Codex, Gemini backends, and cooldowns.")
     p_pre.add_argument("--cwd", help="Optional target folder to verify.")
     p_pre.set_defaults(func=cmd_preflight)
 
@@ -3260,10 +3627,15 @@ def build_parser() -> argparse.ArgumentParser:
         choices=("gemini", "claude", "codex"),
         help="For --task-type review, avoid selecting the authoring provider.",
     )
+    p_route.add_argument(
+        "--outside-antigravity",
+        action="store_true",
+        help="Evaluate routing when running from Claude Code, Codex CLI, or terminal outside Antigravity.",
+    )
     p_route.set_defaults(func=cmd_route)
 
     # run
-    p_run = sub.add_parser("run", help="Run a single foreground job on Claude or Codex.")
+    p_run = sub.add_parser("run", help="Run a single foreground job on Claude, Codex, or outside-Antigravity Gemini.")
     add_common_execution_args(p_run, include_provider=True)
     p_run.add_argument("--resume", help="Resume an existing session ID.")
     p_run.add_argument("-c", "--continue", dest="continue_last", action="store_true")
@@ -3271,8 +3643,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_run.set_defaults(func=cmd_run)
 
     # resume
-    p_res = sub.add_parser("resume", help="Resume a warm Claude or Codex session.")
-    p_res.add_argument("session", help="Session/thread ID to resume.")
+    p_res = sub.add_parser("resume", help="Resume a warm Claude, Codex, or Gemini session.")
+    p_res.add_argument("session", help="Session/thread/conversation ID to resume.")
     p_res.add_argument("--bg", action="store_true", help="Resume Claude in background mode.")
     add_common_execution_args(p_res, include_provider=True)
     p_res.set_defaults(func=cmd_resume)
@@ -3296,12 +3668,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("--sandbox", choices=VALID_CODEX_SANDBOX_MODES, default=DEFAULT_CODEX_SANDBOX)
     p_ho.add_argument("--approval-policy", choices=VALID_CODEX_APPROVAL_POLICIES)
     p_ho.add_argument("--skip-git-repo-check", action="store_true")
+    p_ho.add_argument("--gemini-backend", choices=VALID_GEMINI_BACKENDS, default="auto")
+    p_ho.add_argument("--allow-nested", action="store_true")
     p_ho.add_argument("--timeout", type=int)
     p_ho.add_argument("--dry-run", action="store_true")
     p_ho.set_defaults(func=cmd_handoff)
 
     # parallel
-    p_par = sub.add_parser("parallel", help="Run mixed Claude and Codex jobs concurrently.")
+    p_par = sub.add_parser("parallel", help="Run mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently.")
     p_par.add_argument("--jobs-file", help="JSON file with an array of job objects.")
     p_par.add_argument("--jobs-json", help="Inline JSON array of job objects.")
     p_par.add_argument("--provider", choices=VALID_PROVIDERS, default="claude", help="Default provider when omitted.")
@@ -3310,6 +3684,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--permission-mode", choices=VALID_CLAUDE_PERMISSION_MODES, default=DEFAULT_CLAUDE_PERMISSION_MODE)
     p_par.add_argument("--model", help="Default model when omitted.")
     p_par.add_argument("--effort", default=DEFAULT_EFFORT, help="Default effort (medium, high, xhigh, max).")
+    p_par.add_argument("--gemini-backend", choices=VALID_GEMINI_BACKENDS, default="auto")
+    p_par.add_argument("--allow-nested", action="store_true")
     p_par.add_argument("--full-context", action="store_true")
     p_par.add_argument("--timeout", type=int)
     p_par.add_argument("--out-dir", help="Optional directory for per-job stdout/stderr/meta logs.")
@@ -3384,7 +3760,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_rev = sub.add_parser("review", help="Run Claude ultrareview or Codex exec review.")
     p_rev.add_argument("target", nargs="?")
-    p_rev.add_argument("--provider", choices=VALID_PROVIDERS, default="codex")
+    p_rev.add_argument("--provider", choices=("claude", "codex"), default="codex")
     p_rev.add_argument("--model")
     p_rev.add_argument("--effort", default="high")
     p_rev.add_argument("--cwd")

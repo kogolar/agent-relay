@@ -11,13 +11,22 @@ description: >-
 
 # Model Orchestrator
 
-Coordinate **Gemini 4** (native inside Antigravity — never spawns `gemini` CLI), **Claude CLI**, and **Codex CLI** with one runner, strict reasoning rules (no `low`), lean token defaults, on-demand shared skill injection, and zero-waste mid-task limit recovery.
+Coordinate **Gemini 4** (native inside Antigravity, or via `agy` / API-key `gemini` CLI when orchestrating outside Antigravity), **Claude CLI**, and **Codex CLI** with one runner, strict reasoning rules (no `low`), lean token defaults, on-demand shared skill injection, and zero-waste mid-task limit recovery.
 
-Runner script (Python stdlib only):
+Runner script (Python stdlib only — works inside Antigravity, Claude Code, Codex CLI, or any terminal):
 
 ```bash
 RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts/orchestrator_job.py
 ```
+
+## Inside Antigravity vs. Backup Orchestrator Mode (Outside Antigravity)
+
+- **Inside Antigravity**: Gemini 4 (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`) runs natively. Never spawn `agy` or `gemini` CLI from inside Antigravity.
+- **Outside Antigravity (Claude Code, Codex CLI, or terminal)**:
+  - Check available backends with `python3 "$RUNNER" preflight` and route with `python3 "$RUNNER" route --outside-antigravity --task-type <type>`.
+  - To delegate to Gemini 4 from Claude Code or Codex CLI, use `--provider gemini` (`--gemini-backend auto` selects `agy -p` when Antigravity quota is available, or `gemini -p` when `GEMINI_API_KEY` / Vertex AI auth is configured; personal Google OAuth on `gemini-cli` is unsupported by Google).
+  - If Antigravity quota is at 0 and `GEMINI_API_KEY` is unset, `route --outside-antigravity` skips Gemini automatically and routes all tasks between Claude 5.5 / Fable 5.2 and GPT-6.
+  - **No nested recursion**: `orchestrator_job.py` sets `AGY_ORCHESTRATOR_WORKER=1` on child runs. If you are executing as a delegated worker, finish the task directly and do not invoke `orchestrator_job.py` recursively.
 
 ## Subcommands Overview
 
