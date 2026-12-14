@@ -40,6 +40,20 @@ def cooldown_lock() -> Iterator[None]:
         yield
 
 
+@contextmanager
+def host_worker_lock(provider: str) -> Iterator[bool]:
+    directory = get_cache_dir()
+    directory.mkdir(parents=True, exist_ok=True)
+    key = hashlib.sha256(provider.encode()).hexdigest()
+    with (directory / f"host-worker-{key}.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
+
+
 def session_file(provider: str, session: str) -> Path:
     if not isinstance(session, str) or not session.strip():
         raise ValueError("Provide a non-empty session ID.")

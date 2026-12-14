@@ -20,6 +20,8 @@ import argparse
 from uuid import uuid4
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -33,7 +35,9 @@ import threading
 import time
 from typing import Any
 
-from provider_quota import ProviderQuota, QuotaExhausted, read_provider_quota, require_quota
+from provider_quota import (
+    HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
+)
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
@@ -45,7 +49,7 @@ from routing import (
     check_model, routing_chain, validate_effort, infer_task,
 )
 from runtime_state import (
-    Snapshot, atomic_json, changed_files, cooldown_lock, get_cache_dir,
+    Snapshot, atomic_json, changed_files, cooldown_lock, get_cache_dir, host_worker_lock,
     prepare_tree, session_file, session_settings, snapshot,
 )
 
@@ -1013,8 +1017,10 @@ def recommend_limit_action(
 
 def suggest_fallback_models(provider: str, model: str | None, effort: str = "medium",
                             task: str | None = None, author: str | None = None,
-                            complexity: str = "standard") -> list[dict[str, Any]]:
-    report = route_report(task or infer_task(model), complexity, author, effort=effort)
+                            complexity: str = "standard",
+                            host_reserve: HostReserve = HostReserve()) -> list[dict[str, Any]]:
+    report = route_report(task or infer_task(model), complexity, author, effort=effort,
+                          host_reserve=host_reserve)
     return [item for item in report["fallback_chain"]
             if item["available"] and item["provider"] != provider]
 
@@ -1099,6 +1105,7 @@ def extract_run_diagnostics(
     task: str | None = None,
     author: str | None = None,
     complexity: str = "standard",
+    host_reserve: HostReserve = HostReserve(),
 ) -> dict[str, Any]:
     """Normalize diagnostics across Claude and Codex runs, recording cooldowns and Handoff Packets."""
     rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr)
@@ -1198,7 +1205,7 @@ def extract_run_diagnostics(
                 reset_in_minutes=reset_in_minutes,
             )
 
-    fallbacks = (suggest_fallback_models(provider, model, effort, task, author, complexity)
+    fallbacks = (suggest_fallback_models(provider, model, effort, task, author, complexity, host_reserve)
                  if rate_info["rate_limited"] or auth_info["auth_error"] or budget_exceeded or timed_out else [])
     if (
         persist_state
@@ -1276,6 +1283,35 @@ def execution_settings(provider: str, model: str | None, effort: str | None,
     return selected, level, cwd
 
 
+@contextmanager
+def worker_quota_guard(
+    reserve: HostReserve, provider: str, binary: str | None, cwd: Path, *,
+    lean: bool = True, dry_run: bool = False, route_quota: ProviderQuota | None = None,
+) -> Iterator[None]:
+    if dry_run:
+        yield
+    elif reserve.protects(provider):
+        with host_worker_lock(provider) as acquired:
+            if not acquired:
+                raise HostQuotaBlocked(f"A worker already uses the {provider} host quota pool.")
+            if provider in load_active_cooldowns():
+                raise QuotaExhausted(f"{provider} is on cooldown.")
+            quota = read_provider_quota(provider, binary, cwd, lean=lean) if binary else ProviderQuota()
+            require_quota(provider, quota)
+            reserve.require(provider, quota)
+            yield
+    else:
+        if binary:
+            quota = route_quota if route_quota is not None else read_provider_quota(provider, binary, cwd, lean=lean)
+            require_quota(provider, quota)
+        yield
+
+
+def require_cli_worker(reserve: HostReserve, provider: str) -> None:
+    if provider == "gemini" and reserve.protects(provider):
+        raise HostQuotaBlocked("Use native Gemini delegation inside Antigravity.")
+
+
 def execute_single_run(
     *,
     provider: str,
@@ -1335,6 +1371,7 @@ def execute_single_run(
     record_as: str | None = None,
     recovery_task: tuple[str, list[str]] | None = None,
     route_quota: ProviderQuota | None = None,
+    host_reserve: HostReserve = HostReserve(),
     task: str | None = None,
     author: str | None = None,
     complexity: str = "standard",
@@ -1342,6 +1379,7 @@ def execute_single_run(
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
+    require_cli_worker(host_reserve, prov)
     if continue_last and not (model and effort):
         raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
     saved = session_settings(prov, resume)
@@ -1365,172 +1403,173 @@ def execute_single_run(
         resolved_gemini_backend, runner_bin = select_gemini_backend(gemini_backend)
         if resolved_gemini_backend != "agy":
             raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
-    if runner_bin and not dry_run and not extra_args:
-        quota = route_quota if route_quota is not None else read_provider_quota(prov, runner_bin, cwd, lean=lean)
-        require_quota(prov, quota)
-    if worktree:
-        if resume or continue_last:
-            raise ValueError("Resume in the existing worktree.")
-        cwd = prepare_tree(cwd, worktree, dry_run)
-        worktree = None
+    guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
+                               lean=lean, dry_run=dry_run, route_quota=route_quota)
+    with guard:
+        if worktree:
+            if resume or continue_last:
+                raise ValueError("Resume in the existing worktree.")
+            cwd = prepare_tree(cwd, worktree, dry_run)
+            worktree = None
 
-    skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
-        skills,
-        provider=prov,
-        allow_claude_only=allow_claude_only_skill,
-    )
-    final_prompt = build_effective_prompt(
-        prompt,
-        provider=prov,
-        skill_block=skill_block,
-        include_default_guardrails=include_default_guardrails,
-    )
-
-    if prov == "claude":
-        claude_bin = resolve_claude_bin()
-        eff_output_format = output_format or "json"
-        cmd = build_claude_command(
-            claude_bin=claude_bin,
-            mode="print",
-            prompt=final_prompt,
-            permission_mode=None if (restricted and not permission_mode_explicit) else permission_mode,
-            permission_prompts=permission_prompts,
-            restricted=restricted,
-            add_dirs=add_dirs,
-            allowed_tools=allowed_tools,
-            disallowed_tools=disallowed_tools,
-            tools=tools,
-            model=effective_model,
-            fallback_model=fallback_model,
-            effort=eff,
-            worktree=worktree,
-            output_format=eff_output_format,
-            json_schema=json_schema,
-            max_budget_usd=max_budget_usd,
-            resume=resume,
-            continue_last=continue_last,
-            fork_session=fork_session,
-            session_id=session_id,
-            no_session_persistence=no_session_persistence,
-            agent=agent,
-            agents=agents,
-            mcp_configs=mcp_configs,
-            strict_mcp_config=strict_mcp_config,
-            lean=lean,
-            safe_mode=safe_mode,
-            disable_slash_commands=disable_slash_commands,
-            setting_sources=setting_sources,
-            exclude_dynamic_system_prompt_sections=exclude_dynamic_system_prompt_sections,
-            bare=bare,
-            system_prompt=system_prompt,
-            append_system_prompt=append_system_prompt,
+        skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
+            skills,
+            provider=prov,
+            allow_claude_only=allow_claude_only_skill,
+        )
+        final_prompt = build_effective_prompt(
+            prompt,
+            provider=prov,
+            skill_block=skill_block,
             include_default_guardrails=include_default_guardrails,
-            name=name,
-            extra_args=extra_args,
         )
-    elif prov == "codex":
-        assert runner_bin is not None
-        cmd = build_codex_command(
-            codex_bin=runner_bin,
-            prompt=final_prompt,
+
+        if prov == "claude":
+            claude_bin = resolve_claude_bin()
+            eff_output_format = output_format or "json"
+            cmd = build_claude_command(
+                claude_bin=claude_bin,
+                mode="print",
+                prompt=final_prompt,
+                permission_mode=None if (restricted and not permission_mode_explicit) else permission_mode,
+                permission_prompts=permission_prompts,
+                restricted=restricted,
+                add_dirs=add_dirs,
+                allowed_tools=allowed_tools,
+                disallowed_tools=disallowed_tools,
+                tools=tools,
+                model=effective_model,
+                fallback_model=fallback_model,
+                effort=eff,
+                worktree=worktree,
+                output_format=eff_output_format,
+                json_schema=json_schema,
+                max_budget_usd=max_budget_usd,
+                resume=resume,
+                continue_last=continue_last,
+                fork_session=fork_session,
+                session_id=session_id,
+                no_session_persistence=no_session_persistence,
+                agent=agent,
+                agents=agents,
+                mcp_configs=mcp_configs,
+                strict_mcp_config=strict_mcp_config,
+                lean=lean,
+                safe_mode=safe_mode,
+                disable_slash_commands=disable_slash_commands,
+                setting_sources=setting_sources,
+                exclude_dynamic_system_prompt_sections=exclude_dynamic_system_prompt_sections,
+                bare=bare,
+                system_prompt=system_prompt,
+                append_system_prompt=append_system_prompt,
+                include_default_guardrails=include_default_guardrails,
+                name=name,
+                extra_args=extra_args,
+            )
+        elif prov == "codex":
+            assert runner_bin is not None
+            cmd = build_codex_command(
+                codex_bin=runner_bin,
+                prompt=final_prompt,
+                model=effective_model,
+                effort=eff,
+                cwd=cwd,
+                sandbox=sandbox,
+                approval_policy=approval_policy,
+                restricted=restricted,
+                worktree=worktree,
+                add_dirs=add_dirs,
+                resume=resume,
+                lean=lean,
+                json_output=True,
+                ephemeral=ephemeral or no_session_persistence,
+                skip_git_repo_check=skip_git_repo_check,
+                output_schema=output_schema,
+                images=images,
+                extra_args=extra_args,
+            )
+        else:
+            assert runner_bin is not None
+            cmd = build_agy_command(
+                agy_bin=runner_bin,
+                prompt=final_prompt,
+                model=effective_model,
+                effort=eff,
+                restricted=restricted,
+                add_dirs=add_dirs,
+                resume=resume,
+                lean=lean,
+                json_schema=json_schema,
+                extra_args=extra_args,
+            )
+
+        if dry_run:
+            preview: dict[str, Any] = {
+                "dry_run": True,
+                "provider": prov,
+                "model": effective_model,
+                "effort": eff,
+                "lean": lean,
+                "cwd": str(cwd),
+                "attached_skills": attached_skills,
+                "skill_warnings": skill_warnings,
+                "cmd": cmd,
+            }
+            if resolved_gemini_backend:
+                preview["gemini_backend"] = resolved_gemini_backend
+            return 0, preview
+
+        baseline = snapshot(cwd)
+        result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True)
+        if prov == "claude":
+            parsed = maybe_parse_json(result["stdout"])
+        elif prov == "codex":
+            parsed = parse_codex_jsonl(result["stdout"])
+        else:
+            parsed = parse_agy_json(result["stdout"])
+
+        diag = extract_run_diagnostics(
+            parsed,
+            provider=prov,
             model=effective_model,
             effort=eff,
+            ok=result["ok"],
+            stdout=result["stdout"],
+            stderr=result["stderr"],
             cwd=cwd,
-            sandbox=sandbox,
-            approval_policy=approval_policy,
-            restricted=restricted,
-            worktree=worktree,
-            add_dirs=add_dirs,
-            resume=resume,
-            lean=lean,
-            json_output=True,
-            ephemeral=ephemeral or no_session_persistence,
-            skip_git_repo_check=skip_git_repo_check,
-            output_schema=output_schema,
-            images=images,
-            extra_args=extra_args,
+            timed_out=result["timed_out"],
+            no_session_persistence=no_session_persistence or ephemeral,
+            original_prompt=recovery_task[0] if recovery_task else prompt,
+            skills=recovery_task[1] if recovery_task else skills,
+            persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
+            host_reserve=host_reserve,
+            restricted=restricted or sandbox == "read-only",
         )
-    else:
-        assert runner_bin is not None
-        cmd = build_agy_command(
-            agy_bin=runner_bin,
-            prompt=final_prompt,
-            model=effective_model,
-            effort=eff,
-            restricted=restricted,
-            add_dirs=add_dirs,
-            resume=resume,
-            lean=lean,
-            json_schema=json_schema,
-            extra_args=extra_args,
-        )
+        if diag["resumable"]:
+            atomic_json(session_file(prov, diag["session_id"]), {
+                "cwd": str(cwd), "model": effective_model, "effort": eff,
+                "task": task or "", "author": author or "", "complexity": complexity,
+                "restricted": "yes" if restricted or sandbox == "read-only" else "no",
+            })
+        effective_ok = bool(diag.pop("effective_ok"))
 
-    if dry_run:
-        preview: dict[str, Any] = {
-            "dry_run": True,
-            "provider": prov,
-            "model": effective_model,
-            "effort": eff,
-            "lean": lean,
-            "cwd": str(cwd),
-            "attached_skills": attached_skills,
-            "skill_warnings": skill_warnings,
-            "cmd": cmd,
-        }
+        payload: dict[str, Any] = dict(result)
+        payload["ok"] = effective_ok
         if resolved_gemini_backend:
-            preview["gemini_backend"] = resolved_gemini_backend
-        return 0, preview
-
-    baseline = snapshot(cwd)
-    result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True)
-    if prov == "claude":
-        parsed = maybe_parse_json(result["stdout"])
-    elif prov == "codex":
-        parsed = parse_codex_jsonl(result["stdout"])
-    else:
-        parsed = parse_agy_json(result["stdout"])
-
-    diag = extract_run_diagnostics(
-        parsed,
-        provider=prov,
-        model=effective_model,
-        effort=eff,
-        ok=result["ok"],
-        stdout=result["stdout"],
-        stderr=result["stderr"],
-        cwd=cwd,
-        timed_out=result["timed_out"],
-        no_session_persistence=no_session_persistence or ephemeral,
-        original_prompt=recovery_task[0] if recovery_task else prompt,
-        skills=recovery_task[1] if recovery_task else skills,
-        persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
-        restricted=restricted or sandbox == "read-only",
-    )
-    if diag["resumable"]:
-        atomic_json(session_file(prov, diag["session_id"]), {
-            "cwd": str(cwd), "model": effective_model, "effort": eff,
-            "task": task or "", "author": author or "", "complexity": complexity,
-            "restricted": "yes" if restricted or sandbox == "read-only" else "no",
-        })
-    effective_ok = bool(diag.pop("effective_ok"))
-
-    payload: dict[str, Any] = dict(result)
-    payload["ok"] = effective_ok
-    if resolved_gemini_backend:
-        payload["gemini_backend"] = resolved_gemini_backend
-    payload["attached_skills"] = attached_skills
-    if skill_warnings:
-        payload["skill_warnings"] = skill_warnings
-    if parsed is not None:
-        payload["parsed"] = parsed
-    if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
-        payload["stdout"] = parsed.get("result") or result["stdout"]
-    payload.update(diag)
-    payload["resumed"] = bool(resume or continue_last)
-    if record_as:
-        save_metrics(record_as, [attempt_record(payload, None)])
-    rc = 0 if effective_ok else int(result["returncode"] or 1)
-    return rc, payload
+            payload["gemini_backend"] = resolved_gemini_backend
+        payload["attached_skills"] = attached_skills
+        if skill_warnings:
+            payload["skill_warnings"] = skill_warnings
+        if parsed is not None:
+            payload["parsed"] = parsed
+        if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
+            payload["stdout"] = parsed.get("result") or result["stdout"]
+        payload.update(diag)
+        payload["resumed"] = bool(resume or continue_last)
+        if record_as:
+            save_metrics(record_as, [attempt_record(payload, None)])
+        rc = 0 if effective_ok else int(result["returncode"] or 1)
+        return rc, payload
 
 
 def compact_result(payload: dict[str, Any]) -> dict[str, Any]:
@@ -1559,6 +1598,7 @@ def cmd_run(args: argparse.Namespace) -> int:
 
     rc, payload = execute_single_run(
         provider=args.provider,
+        host_reserve=args.host_reserve,
         cwd=cwd,
         prompt=prompt,
         model=args.model,
@@ -1678,7 +1718,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     author = packet.get("author_provider")
     complexity = packet.get("complexity", "standard")
     effort = validate_effort(args.effort or packet.get("source_effort"))
-    candidates = suggest_fallback_models(source, packet.get("source_model"), effort, task, author, complexity)
+    candidates = suggest_fallback_models(source, packet.get("source_model"), effort, task, author, complexity,
+                                         args.host_reserve)
     match = next((item for item in candidates if item["provider"] == args.provider), None)
     if task == "review" and author == args.provider:
         raise ValueError("The author cannot provide the independent review.")
@@ -1691,6 +1732,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
     rc, payload = execute_single_run(
         provider=args.provider,
+        host_reserve=args.host_reserve,
         cwd=cwd,
         prompt=handoff_prompt,
         model=args.model or (match["model"] if match else None),
@@ -1766,6 +1808,8 @@ def parse_bg_session_id(output: str) -> str | None:
 def cmd_bg(args: argparse.Namespace) -> int:
     """Launch a detached Claude background session (`claude --bg`)."""
     enforce_not_nested_worker(allow_nested=getattr(args, "allow_nested", False))
+    if args.host_reserve.protects("claude"):
+        raise HostQuotaBlocked("Use a foreground worker to share the Claude host quota pool.")
     validate_positive(args.timeout, "--timeout")
     claude_bin = resolve_claude_bin()
     model, effort, cwd = execution_settings("claude", args.model, args.effort, args.resume,
@@ -1964,6 +2008,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         for plan in plans:
             _, preview = execute_single_run(
                 provider=plan["provider"],
+                host_reserve=args.host_reserve,
                 cwd=plan["cwd"],
                 prompt=plan["prompt"],
                 model=plan["model"],
@@ -2052,6 +2097,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
         _, entry = execute_single_run(
             provider=prov,
+            host_reserve=args.host_reserve,
             cwd=plan["cwd"],
             prompt=plan["prompt"],
             model=plan["model"],
@@ -2110,12 +2156,14 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             plan = futures[future]
             try:
                 results.append(future.result())
-            except QuotaExhausted as exc:
+            except (QuotaExhausted, HostQuotaBlocked) as exc:
+                exhausted = isinstance(exc, QuotaExhausted)
                 results.append({
                     "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
                     "model": plan["model"], "effort": plan["effort"], "cwd": str(plan["cwd"]),
                     "ok": False, "returncode": None, "skipped": True, "skip_reason": str(exc),
-                    "rate_limited": True, "rate_limit_reason": str(exc), "failure_stage": "before_start",
+                    "rate_limited": exhausted, "rate_limit_reason": str(exc) if exhausted else None,
+                    "host_quota_blocked": not exhausted, "failure_stage": "before_start",
                     "recommended_action": "fallback_now",
                 })
             except Exception as exc:  # pragma: no cover
@@ -2275,7 +2323,8 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
                  outside: bool = True, effort: str | None = None, *,
                  allowed_providers: list[str] | None = None, cwd: Path | None = None,
                  check_quota: bool = True,
-                 quota_reads: dict[str, ProviderQuota] | None = None) -> dict[str, Any]:
+                 quota_reads: dict[str, ProviderQuota] | None = None,
+                 host_reserve: HostReserve = HostReserve()) -> dict[str, Any]:
     if quota_reads is None:
         quota_reads = {}
     chain, default = routing_chain(task, complexity, author)
@@ -2301,6 +2350,7 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
             elif provider == "codex":
                 runner_bin = resolve_codex_bin()
             elif outside:
+                require_cli_worker(host_reserve, provider)
                 backend, runner_bin = select_gemini_backend(cooldowns=cooldowns)
                 if backend != "agy":
                     raise ValueError("Gemini CLI cannot enforce the requested reasoning effort. Use agy.")
@@ -2309,6 +2359,8 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
                     quota_reads[provider] = read_provider_quota(provider, runner_bin, cwd or Path.cwd())
                 quota = quota_reads[provider]
                 require_quota(provider, quota)
+            if check_quota:
+                host_reserve.require(provider, quota)
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             reason = str(exc)
         candidates.append({
@@ -2316,20 +2368,26 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
             "execution": "cli" if outside else info["execution"],
             "antigravity_tier": None if outside else info.get("antigravity_tier"),
             "gemini_backend": backend, "unavailable_reason": reason, "quota": quota.report(),
+            "shares_host_quota": host_reserve.protects(provider),
         })
+    candidates.sort(key=lambda item: item["shares_host_quota"])
     selected = next((item for item in candidates if item["available"]), None)
     return {
         "task_type": task, "complexity": complexity, "author_provider": author,
         "environment": "outside_antigravity" if outside else "antigravity",
+        "host_provider": host_reserve.provider,
+        "host_reserve_percent": host_reserve.percent if host_reserve.provider else None,
         "reason": "First eligible candidate in preference order. Quota is a snapshot.",
         "selected": selected, "fallback_chain": candidates, "active_cooldowns": cooldowns,
     }
 
 
 def cmd_route(args: argparse.Namespace) -> int:
-    report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity)
+    report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity,
+                          allowed_providers=args.allow_provider, host_reserve=args.host_reserve)
     if args.compact and report["selected"]:
-        fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier", "quota")
+        fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier",
+                  "quota", "shares_host_quota")
         print(json.dumps({"selected": {key: report["selected"][key] for key in fields}}))
     else:
         print(json.dumps(report, indent=2))
@@ -2343,6 +2401,7 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
         provider = MODEL_CATALOG[args.model]["provider"]
         if provider not in args.allow_provider:
             raise ValueError("The pinned model requires an allowed provider.")
+        require_cli_worker(args.host_reserve, provider)
         _, default = routing_chain(task, args.complexity, args.author_provider)
         if task == "review" and provider == args.author_provider:
             raise ValueError("The author cannot provide the independent review.")
@@ -2356,7 +2415,8 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
     def candidates(task_type: str, complexity: str, effort: str | None = None) -> list[dict[str, Any]]:
         report = route_report(task_type, complexity, args.author_provider, effort=effort,
                               allowed_providers=args.allow_provider, cwd=cwd,
-                              check_quota=not args.dry_run, quota_reads=quota_reads)
+                              check_quota=not args.dry_run, quota_reads=quota_reads,
+                              host_reserve=args.host_reserve)
         return report["fallback_chain"]
 
     routes = candidates(task, args.complexity)
@@ -2413,6 +2473,7 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     original_prompt = prompt
     worker: dict[str, Any] = {}
     check = None
+    skipped_attempts = []
     retry_note = ("The local verification check failed. Inspect the changes and correct the failure. "
                   "Preserve valid edits. The orchestrator will run the check.")
     for provider, model, effort in plan:
@@ -2422,16 +2483,24 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                     and Path(worker["cwd"]).resolve() == cwd):
                 resume = worker["session_id"]
             prompt = retry_note if resume else original_prompt + "\n" + retry_note
-        rc, worker = execute_single_run(
-            provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
-            task=args.task_type, author=args.author_provider, complexity=args.complexity,
-            resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
-            worktree=args.worktree if not attempts else None,
-            route_quota=quota_reads.get(provider) if not attempts else None,
-            recovery_task=(original_prompt, args.skill),
-            restricted=args.restricted or args.task_type == "review",
-            include_default_guardrails=True, timeout=args.timeout,
-        )
+        try:
+            rc, worker = execute_single_run(
+                provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
+                task=args.task_type, author=args.author_provider, complexity=args.complexity,
+                resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
+                worktree=args.worktree if not attempts else None,
+                route_quota=quota_reads.get(provider) if not attempts else None,
+                host_reserve=args.host_reserve,
+                recovery_task=(original_prompt, args.skill),
+                restricted=args.restricted or args.task_type == "review",
+                include_default_guardrails=True, timeout=args.timeout,
+            )
+        except (HostQuotaBlocked, QuotaExhausted) as exc:
+            if not attempts or not args.host_reserve.protects(provider):
+                raise
+            skipped_attempts.append({"provider": provider, "model": model, "effort": effort,
+                                     "reason": str(exc)})
+            continue
         cwd = Path(worker["cwd"]).resolve()
         check = execute_subprocess(verify, cwd, timeout=args.timeout) if rc == 0 else None
         attempts.append({**attempt_record(worker, check), "verification_expected": True})
@@ -2449,8 +2518,10 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                     check.pop(stream, None)
                 elif len(check[stream]) > 2000:
                     check[stream] = "[truncated]\n" + check[stream][-2000:]
-    print(json.dumps({"verified": verified, "attempts": attempts, "worker": worker,
-                      "verification": check}, indent=2))
+    payload = {"verified": verified, "attempts": attempts, "worker": worker, "verification": check}
+    if skipped_attempts:
+        payload["skipped_attempts"] = skipped_attempts
+    print(json.dumps(payload, indent=2))
     return 0 if verified else 1
 
 
@@ -2852,13 +2923,12 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
-    if prov == "codex":
-        require_quota(prov, read_provider_quota(prov, cmd[0], cwd))
-    res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
+    with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd):
+        res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
     diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,
                                    ok=res["ok"], stdout=res["stdout"], stderr=res["stderr"],
-                                   timed_out=res["timed_out"])
+                                   timed_out=res["timed_out"], host_reserve=args.host_reserve)
     res["ok"] = diag["effective_ok"]
     if args.record_metrics:
         save_metrics("review", [attempt_record({**res, **diag}, None)])
@@ -3033,6 +3103,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="Evaluate routing when running from Claude Code, Codex CLI, or terminal outside Antigravity.",
     )
     p_route.add_argument("--compact", action="store_true", help="Only show the selected route on success.")
+    p_route.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS)
     p_route.set_defaults(func=cmd_route)
 
     dispatch = sub.add_parser("dispatch", help="Run a routed job and verify the result.")
@@ -3198,6 +3269,12 @@ def build_parser() -> argparse.ArgumentParser:
                              help="Save local foreground usage counts without prompts or output.")
     for command in (p_run, p_res, p_unb, p_ho, p_par, p_rev):
         command.add_argument("--compact", action="store_true", help="Return JSON without repeated transcripts.")
+    for command in (p_route, dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev, p_bg):
+        command.add_argument("--host-provider", choices=VALID_PROVIDERS, help="Provider that supervises the job.")
+        command.add_argument("--host-reserve-percent", type=int, choices=range(101), metavar="0..100",
+                             help="Protect this percentage of each host quota window (default 20).")
+        command.add_argument("--allow-unknown-host-quota", action="store_true",
+                             help="Explicitly allow a shared worker when host quota is unknown.")
     return parser
 
 
@@ -3205,6 +3282,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if hasattr(args, "host_provider"):
+            if not args.host_provider and (args.host_reserve_percent is not None or args.allow_unknown_host_quota):
+                raise ValueError("Supply --host-provider with host quota options.")
+            reserve = args.host_reserve_percent if args.host_reserve_percent is not None else HostReserve().percent
+            args.host_reserve = HostReserve(args.host_provider, reserve, args.allow_unknown_host_quota)
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"Error: {exc}", file=sys.stderr)

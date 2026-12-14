@@ -15,6 +15,14 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 
 Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outside Antigravity, add --outside-antigravity to route. Gemini execution requires agy. Use preflight to check login status if needed.
 
+## Protect the supervisor's quota
+
+Pass --host-provider on each route and worker command. Use gemini in Antigravity, claude in Claude Code, or codex in Codex. Set HOST_PROVIDER to that value for the examples below. Pass the approved worker providers with --allow-provider when you use route or dispatch.
+
+The runner prefers an eligible worker outside the host provider. It reserves 20% of each reported host quota window and allows one shared foreground worker at a time. Use --host-reserve-percent when the user requests a different reserve. Pass --allow-unknown-host-quota only after the user approves shared usage without a quota reading.
+
+Before native Gemini delegation inside Antigravity, run route with --host-provider gemini and the approved providers. Start a native worker only when the route selects Gemini. Keep one native worker active per supervising session. A native worker needs explicit approval when quota is unknown. If the route cannot select an approved worker, report the reason.
+
 ## Choose a job
 
 - Prefer one direct runner call. Reserve a model-worker subagent for a separate context. Honor the requested provider. Use only approved providers.
@@ -29,7 +37,7 @@ Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outsid
 Preview a verified task with an approved local check. Remove --dry-run to execute. The verifier runs directly with the local user's permissions.
 
 ```bash
-python3 "$RUNNER" dispatch --task-type coding --allow-provider claude --allow-provider codex \
+python3 "$RUNNER" dispatch --host-provider "$HOST_PROVIDER" --task-type coding --allow-provider claude --allow-provider codex \
   --verify-json '["python3","-m","unittest","discover"]' --prompt "Fix the failing tests" --dry-run
 ```
 
@@ -38,8 +46,8 @@ Dispatch runs once. Only use --max-attempts 2 or 3 for approved retries. Only ve
 For a single job or a follow-up, use compact JSON. Send only new information on resume. For sessions without saved settings, supply the original directory, model and effort.
 
 ```bash
-python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort medium --compact --prompt "Implement the agreed change"
-python3 "$RUNNER" resume --provider codex "$SESSION" --compact --prompt "Add the missing boundary test"
+python3 "$RUNNER" run --host-provider "$HOST_PROVIDER" --provider codex --model gpt-6.2-sol --effort medium --compact --prompt "Implement the agreed change"
+python3 "$RUNNER" resume --host-provider "$HOST_PROVIDER" --provider codex "$SESSION" --compact --prompt "Add the missing boundary test"
 ```
 
 Use parallel --jobs-file FILE --compact only for independent jobs. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at HEAD. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
@@ -51,7 +59,7 @@ Use metrics --by-task for local foreground totals including retries. Missing pri
 Stop on permission, login, budget or rate limits. Never bypass approval or retry an exhausted provider. Report the reason, session ID and changed files. Wait only for a resumable session with a known reset under 30 minutes and work in progress. Otherwise prefer an approved fallback. Ask before transferring partial work. Review the packet before sharing it.
 
 ```bash
-python3 "$RUNNER" handoff "$PACKET" --provider codex --compact
+python3 "$RUNNER" handoff "$PACKET" --host-provider "$HOST_PROVIDER" --provider codex --compact
 ```
 
 Keep safety rules enabled. Never expose secrets or add AI attribution. Confirm destructive Git operations, external transfers, pushes and deployments.

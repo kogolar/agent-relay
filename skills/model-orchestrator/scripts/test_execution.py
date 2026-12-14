@@ -10,10 +10,12 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
 import orchestrator_job as oj
+from provider_quota import parse_codex_quota
 from runtime_state import snapshot
 from verification import metrics_report
 
@@ -29,10 +31,16 @@ class ExecutionTests(unittest.TestCase):
         fake = base / "claude"
         fake.write_text(
             "#!" + sys.executable + "\n" + """
-import json, sys
+import json, sys, time
 from pathlib import Path
 level = sys.argv[sys.argv.index("--effort")+1]
 assert "--model" in sys.argv
+if sys.argv[-1] == "hold-reserve":
+    Path("worker-ready").touch()
+    deadline = time.monotonic() + 10
+    while not Path("release-worker").exists():
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
 if "--resume" in sys.argv:
     assert sys.argv[sys.argv.index("--resume")+1] in ("local", "job1")
     assert "original-marker" not in sys.argv[-1]
@@ -52,7 +60,9 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "re
 """, encoding="utf-8")
         fake.chmod(0o700)
         env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.cache),
-                                      "CLAUDE_BIN": str(fake), "CODEX_BIN": sys.executable})
+                                      "CLAUDE_BIN": str(fake), "CODEX_BIN": sys.executable,
+                                      "AGY_BIN": str(base / "agy-unavailable"),
+                                      "GEMINI_BIN": str(base / "gemini-unavailable")})
         env.start()
         self.addCleanup(env.stop)
         cache = patch.object(oj, "read_codex_models_cache", return_value={"exists": False})
@@ -120,6 +130,94 @@ else:
                           "--verify-json", json.dumps([sys.executable, "-c", "pass"]))
         self.assertEqual(result["worker"]["provider"], "claude")
         self.assertFalse((self.repo / "codex-started").exists())
+
+    def test_host_prefers_allowed_alternate_even_when_quota_remains(self) -> None:
+        self.install_codex_fixture(10)
+        route = self.cli("route", "--task-type", "tests_fast", "--host-provider", "codex",
+                         "--allow-provider", "claude", "--allow-provider", "codex")
+        self.assertEqual(route["selected"]["provider"], "claude")
+        codex = next(item for item in route["fallback_chain"] if item["provider"] == "codex")
+        self.assertTrue(codex["available"])
+        self.assertTrue(codex["shares_host_quota"])
+        result = self.cli("dispatch", "--task-type", "tests_fast", "--host-provider", "codex",
+                          "--allow-provider", "claude", "--allow-provider", "codex",
+                          "--cwd", str(self.repo), "--prompt", "edit", "--verify-json", '["true"]')
+        self.assertEqual(result["worker"]["provider"], "claude")
+
+    def test_pinned_host_reserve_blocks_exact_boundary_and_accepts_lower_reserve(self) -> None:
+        self.install_codex_fixture(80)
+        args = ("dispatch", "--task-type", "tests_fast", "--host-provider", "codex",
+                "--allow-provider", "codex", "--model", "gpt-6.2-sol", "--cwd", str(self.repo),
+                "--prompt", "edit", "--verify-json", '["true"]')
+        self.cli(*args, expected=2)
+        self.assertFalse((self.repo / "codex-started").exists())
+        self.assertTrue(self.cli(*args, "--host-reserve-percent", "19")["verified"])
+
+    def test_shared_host_quota_is_read_again_before_dispatch(self) -> None:
+        self.install_codex_fixture(10)
+        quota = [parse_codex_quota({"rateLimits": {"primary": {"usedPercent": used}}})
+                 for used in (10, 90)]
+        with patch.object(oj, "read_provider_quota", side_effect=quota) as probe:
+            self.cli("dispatch", "--host-provider", "codex", "--allow-provider", "codex",
+                     "--task-type", "tests_fast", "--cwd", str(self.repo), "--prompt", "edit",
+                     "--verify-json", '["true"]', expected=2)
+        self.assertEqual(probe.call_count, 2)
+        self.assertFalse((self.repo / "codex-started").exists())
+
+    def test_retry_respects_host_reserve_and_keeps_previous_results(self) -> None:
+        self.install_codex_fixture(10)
+        quota = [parse_codex_quota({"rateLimits": {"primary": {"usedPercent": used}}})
+                 for used in (10, 90)]
+        with patch.object(oj, "read_provider_quota", side_effect=quota):
+            result = self.cli("dispatch", "--host-provider", "codex", "--task-type", "tests_fast",
+                              "--allow-provider", "claude", "--allow-provider", "codex",
+                              "--max-attempts", "3", "--cwd", str(self.repo), "--prompt", "edit",
+                              "--verify-json", '["false"]', expected=1)
+        self.assertEqual([attempt["provider"] for attempt in result["attempts"]], ["claude", "claude"])
+        self.assertIn("20% reserve", result["skipped_attempts"][0]["reason"])
+        self.assertFalse((self.repo / "codex-started").exists())
+
+    def test_unknown_claude_host_needs_approval_and_foreground(self) -> None:
+        args = ("--host-provider", "claude", "--cwd", str(self.repo), "--prompt", "edit")
+        self.cli("run", "--provider", "claude", *args, expected=2)
+        self.assertEqual((self.repo / "app.py").read_text(), "initial")
+        self.cli("bg", *args, "--allow-unknown-host-quota", expected=2)
+        self.assertTrue(self.cli("run", "--provider", "claude", *args,
+                                 "--allow-unknown-host-quota", "--compact")["ok"])
+
+    def test_native_antigravity_host_never_launches_its_cli(self) -> None:
+        with patch.object(oj, "select_gemini_backend", side_effect=AssertionError("launched CLI")):
+            route = self.cli("route", "--host-provider", "gemini", "--allow-provider", "gemini",
+                             "--task-type", "ui_prototype", expected=1)
+            gemini = next(item for item in route["fallback_chain"] if item["provider"] == "gemini")
+            self.assertIn("host quota is unknown", gemini["unavailable_reason"])
+            route = self.cli("route", "--host-provider", "gemini", "--allow-provider", "gemini",
+                             "--task-type", "ui_prototype", "--allow-unknown-host-quota")
+            self.assertEqual(route["selected"]["execution"], "native_antigravity")
+            self.cli("run", "--provider", "gemini", "--host-provider", "gemini", "--prompt", "edit",
+                     "--allow-unknown-host-quota", expected=2)
+
+    def test_shared_host_lock_blocks_another_process_and_releases(self) -> None:
+        args = ("run", "--provider", "claude", "--host-provider", "claude",
+                "--allow-unknown-host-quota", "--cwd", str(self.repo), "--compact")
+        with subprocess.Popen([sys.executable, oj.__file__, *args, "--prompt", "hold-reserve"],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as worker:
+            try:
+                deadline = time.monotonic() + 5
+                while not (self.repo / "worker-ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((self.repo / "worker-ready").exists())
+                jobs = [{"provider": "claude", "cwd": str(self.repo), "prompt": "edit"}]
+                result = self.cli("parallel", "--host-provider", "claude",
+                                  "--allow-unknown-host-quota", "--jobs-json", json.dumps(jobs), expected=1)
+                job = result["jobs"][0]
+                self.assertTrue(job["host_quota_blocked"])
+                self.assertIn("already uses", job["skip_reason"])
+            finally:
+                (self.repo / "release-worker").touch()
+                _, stderr = worker.communicate(timeout=10)
+            self.assertEqual(worker.returncode, 0, stderr)
+        self.assertTrue(self.cli(*args, "--prompt", "edit")["ok"])
 
     def test_run_blocks_exhausted_codex_before_worktree_creation(self) -> None:
         self.install_codex_fixture(100)

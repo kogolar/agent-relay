@@ -60,6 +60,36 @@ class QuotaExhausted(ValueError):
     """The provider reported exhaustion before the worker started."""
 
 
+class HostQuotaBlocked(ValueError):
+    """The supervisor's quota policy stopped a worker before launch."""
+
+
+@dataclass(frozen=True)
+class HostReserve:
+    provider: str | None = None
+    percent: int = 20
+    allow_unknown: bool = False
+
+    def protects(self, provider: str) -> bool:
+        # Without a verified account match, treat workers from the same provider as shared.
+        return provider == self.provider
+
+    def require(self, provider: str, quota: ProviderQuota) -> None:
+        if not self.protects(provider):
+            return
+        if quota.status == "unknown" and not self.allow_unknown:
+            raise HostQuotaBlocked(
+                f"{provider} host quota is unknown. Use an allowed alternate or explicitly approve "
+                "shared usage with --allow-unknown-host-quota."
+            )
+        for window in quota.windows:
+            if window.remaining_percent <= self.percent:
+                raise HostQuotaBlocked(
+                    f"{provider} host quota reserve protects the {window.name} "
+                    f"({window.remaining_percent:g}% left, {self.percent}% reserve)."
+                )
+
+
 def require_quota(provider: str, quota: ProviderQuota) -> None:
     reason = quota.unavailable_reason(provider)
     if reason:
