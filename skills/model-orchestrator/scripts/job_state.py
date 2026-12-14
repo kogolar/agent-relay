@@ -21,6 +21,14 @@ from runtime_state import atomic_json, get_cache_dir
 ACTIVE = {"planned", "running", "verifying", "retry_pending"}
 
 
+def record_activity(data: dict[str, Any]) -> None:
+    event = {key: data.get(key) for key in ("status", "phase", "provider", "model")}
+    event["attempts"] = len(data.get("attempts", []))
+    activity = data.setdefault("activity", [])
+    if not activity or any(activity[-1].get(key) != value for key, value in event.items()):
+        activity.append({**event, "at": data["updated_at"]})
+
+
 def job_path(key: str) -> Path:
     if not re.fullmatch(r"[a-f0-9]{32}", key):
         raise ValueError("Invalid job ID.")
@@ -45,7 +53,8 @@ def load_job(key: str) -> dict[str, Any]:
             with lock(path.with_suffix(".lock")):
                 data = json.loads(path.read_text(encoding="utf-8"))
                 if data["status"] in ACTIVE:
-                    data["status"] = "interrupted"
+                    data.update(status="interrupted", updated_at=datetime.now(timezone.utc).isoformat())
+                    record_activity(data)
                     atomic_json(path, data)
         except BlockingIOError:
             return data
@@ -67,6 +76,7 @@ def control(key: str, action: str) -> dict[str, Any]:
                 raise ValueError("Only a job awaiting acceptance can be accepted or rejected.")
             data["status"] = "completed" if action == "accept" else "rejected"
             data["updated_at"] = datetime.now(timezone.utc).isoformat()
+            record_activity(data)
             atomic_json(path, data)
     return data
 
@@ -92,6 +102,7 @@ class Job:
     def update(self, status: str, **fields: Any) -> None:
         self.data.update(fields, status=status, updated_at=datetime.now(timezone.utc).isoformat(),
                          elapsed_seconds=round(time.monotonic() - self.start, 3))
+        record_activity(self.data)
         atomic_json(self.path, self.data)
 
     @contextmanager

@@ -1,13 +1,16 @@
 """Routing, controlled comparisons and local workflow integration tests."""
 from contextlib import redirect_stdout
+from http.client import HTTPConnection
 import io
 import json
 from pathlib import Path
 import sys
+from threading import Thread
 from unittest.mock import patch
 
 import dashboard
 import orchestrator_job as oj
+from job_state import Job
 from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
@@ -194,3 +197,59 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.cli("dashboard", "--html", str(page), expected=2)
         view = dashboard.snapshot(5, {"<test>": {}})
         self.assertIn("&lt;test&gt;", dashboard.html_report(view))
+
+    def test_live_dashboard_follows_existing_jobs(self) -> None:
+        legacy = Job(task="coding")
+        with legacy.track():
+            legacy.update("running", provider="claude", model="legacy-model")
+            legacy.data.pop("activity")
+            legacy.path.write_text(json.dumps(legacy.data), encoding="utf-8")
+            with dashboard.live_server(1, dict) as server:
+                serving = Thread(target=server.serve_forever)
+                serving.start()
+                try:
+                    def get(path: str, **headers: str) -> tuple[int, str]:
+                        connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                        try:
+                            connection.request("GET", path, headers=headers)
+                            response = connection.getresponse()
+                            return response.status, response.read().decode()
+                        finally:
+                            connection.close()
+
+                    status, page = get("/")
+                    self.assertEqual(status, 200)
+                    self.assertIn("Activity log", page)
+                    self.assertEqual(get("/api/dashboard", Host="other.example")[0], 403)
+                    self.assertEqual(get("/api/dashboard", Origin="https://other.example")[0], 403)
+                    self.assertEqual(get("/api/dashboard", **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+                    self.assertEqual(get("/api/dashboard?job=../job.json")[0], 404)
+                    self.assertEqual(get("/../job.json")[0], 404)
+                    before = json.loads(get("/api/dashboard")[1])
+                    self.assertEqual(before["activity"][legacy.key][0]["status"], "running")
+
+                    job = Job(task="coding", prompt="fixture-private-prompt")
+                    with job.track():
+                        job.update("running", phase="worker", stdout="fixture-private-output")
+                        job.update("verifying", phase="verification")
+                        job.update("retry_pending")
+                        job.update("running", phase="worker")
+                        job.update("verifying", phase="verification")
+                        job.update("awaiting_acceptance")
+                    during = json.loads(get("/api/dashboard")[1])
+                    self.assertEqual(during["rows"][0][0], legacy.key)
+
+                    legacy.update("cancelled")
+                    status, payload = get(f"/api/dashboard?job={legacy.key}")
+                    self.assertEqual(status, 200)
+                    after = json.loads(payload)
+                    self.assertEqual(after["rows"][0][0], job.key)
+                    self.assertEqual(after["followed"][0], legacy.key)
+                    self.assertEqual(after["activity"][legacy.key][-1]["status"], "cancelled")
+                    self.assertEqual([event["status"] for event in after["activity"][job.key]],
+                                     ["planned", "running", "verifying", "retry_pending",
+                                      "running", "verifying", "awaiting_acceptance"])
+                    self.assertNotIn("fixture-private", payload)
+                finally:
+                    server.shutdown()
+                    serving.join()

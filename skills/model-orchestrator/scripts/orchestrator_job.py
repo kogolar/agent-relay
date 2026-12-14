@@ -2685,7 +2685,8 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             record = {**attempt_record(worker, None), "verification_expected": True}
             attempts.append(record)
             changed = list(dict.fromkeys((job.data.get("changed_files") or []) + (worker.get("dirty_files") or [])))
-            job.update("verifying" if rc == 0 else "running", attempts=attempts, phase="verification",
+            job.update("verifying" if rc == 0 else "running", attempts=attempts,
+                       phase="verification" if rc == 0 else "worker",
                        session_id=worker.get("session_id"), resumable=worker.get("resumable"),
                        changed_files=changed, handoff_file=worker.get("handoff_file"))
             check = execute_subprocess(verify, cwd, timeout=args.timeout, job=job) if rc == 0 else None
@@ -2804,6 +2805,9 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
     validate_positive(args.limit, "--limit")
     validate_positive(args.watch, "--watch")
+    if args.live:
+        dashboard.serve(args.limit, load_active_cooldowns)
+        return 0
     while True:
         view = dashboard.snapshot(args.limit, load_active_cooldowns())
         if args.html:
@@ -3497,6 +3501,7 @@ def build_parser() -> argparse.ArgumentParser:
     display = panel.add_mutually_exclusive_group()
     display.add_argument("--watch", type=int, metavar="SECONDS")
     display.add_argument("--html", help="Write an offline dashboard to a new HTML file.")
+    display.add_argument("--live", action="store_true", help="Serve a live dashboard on this computer.")
     panel.set_defaults(func=cmd_dashboard)
     history = sub.add_parser("performance", help="Summarize job results by initial model and effort.")
     history.set_defaults(func=cmd_performance)
