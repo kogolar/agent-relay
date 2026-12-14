@@ -17,7 +17,8 @@ from unittest.mock import patch
 import orchestrator_job as oj
 from provider_quota import parse_codex_quota
 from runtime_state import snapshot
-from verification import metrics_report
+from costs import cost_estimate, cost_totals
+from verification import budget_stop, metrics_report
 
 
 class ExecutionFixture(unittest.TestCase):
@@ -122,6 +123,44 @@ else:
 
 
 class ExecutionTests(ExecutionFixture):
+    def test_codex_cost_estimate_reaches_job_and_usage_reports(self) -> None:
+        self.install_codex_fixture(10)
+        result = self.cli("dispatch", "--task-type", "tests_fast", "--allow-provider", "codex",
+                          "--model", "gpt-6.2-sol", "--prompt", "fixture", "--cwd", str(self.repo),
+                          "--verify-json", '["true"]')
+        attempt = result["attempts"][0]
+        self.assertIsNone(attempt["cost_usd"])
+        self.assertEqual(attempt["estimated_cost_usd"], 0.000012)
+        self.assertEqual(attempt["estimate_rates"], {"input_per_1m": 2.0, "output_per_1m": 10.0})
+        self.assertEqual(result["worker"]["estimated_cost_usd"], 0.000012)
+        self.assertEqual(budget_stop([attempt], {"cost_usd": 1}), "usage_unknown")
+        for summary in (metrics_report()[0], self.cli("performance")[0]):
+            self.assertIsNone(summary["cost_usd"])
+            self.assertEqual(summary["estimated_cost_usd"], 0.000012)
+            self.assertEqual(summary["cost_total_usd"], 0.000012)
+            self.assertEqual(summary["estimated_attempts"], 1)
+
+    def test_cost_estimates_distinguish_legacy_tokens_from_missing_cost(self) -> None:
+        legacy = {"model": "gemini-4-neon", "provider": "gemini", "input_tokens": 1_000, "output_tokens": 200}
+        self.assertEqual(cost_estimate(legacy)["estimated_cost_usd"], 0.006)
+        for attempt in ({**legacy, "input_tokens": 0}, {**legacy, "output_tokens": None},
+                        {**legacy, "output_tokens": True}, {**legacy, "model": "unknown"},
+                        {**legacy, "provider": "codex"}, {**legacy, "cost_usd": 0},
+                        {**legacy, "models_used": ["gemini-4-neon", "gemini-4-carbon"]}):
+            with self.subTest(attempt=attempt):
+                self.assertIsNone(cost_estimate(attempt)["estimated_cost_usd"])
+        saved = {**legacy, **cost_estimate(legacy)}
+        with patch.dict(oj.MODEL_CATALOG, {"gemini-4-neon": {
+            "provider": "gemini", "input_per_1m": 30, "output_per_1m": 150,
+        }}):
+            self.assertEqual(cost_estimate(saved)["estimated_cost_usd"], 0.006)
+            self.assertEqual(cost_estimate(legacy)["estimated_cost_usd"], 0.06)
+        combined = cost_totals([legacy, {"cost_usd": 0.1}])
+        self.assertAlmostEqual(combined["cost_total_usd"], 0.106)
+        partial = cost_totals([legacy, {"cost_usd": None}])
+        self.assertIsNone(partial["cost_total_usd"])
+        self.assertEqual(partial["unknown_cost_attempts"], 1)
+
     def test_dispatch_skips_exhausted_codex_before_launch(self) -> None:
         self.install_codex_fixture(100)
         args = ["--task-type", "tests_fast"]

@@ -21,6 +21,7 @@ from uuid import uuid4
 
 import dashboard
 from benchmark import compare
+from costs import cost_estimate, cost_totals
 from workflow import BaselineStopped, check_summary, compare_checks, dependencies, read_manifest, schedule, with_context
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
@@ -1238,6 +1239,12 @@ def extract_run_diagnostics(
             recommended_action=recommended_action,
         )
 
+    token_usage = usage or {}
+    estimate = cost_estimate({
+        "provider": provider, "model": model, "models_used": models_used, "cost_usd": total_cost_usd,
+        "input_tokens": token_usage.get("total_input_tokens", token_usage.get("input_tokens")),
+        "output_tokens": token_usage.get("output_tokens"),
+    })
     return {
         "effective_ok": effective_ok,
         "invalid_response": bool(ok and not valid),
@@ -1250,6 +1257,7 @@ def extract_run_diagnostics(
         "permission_denials": denials,
         "budget_exceeded": budget_exceeded,
         "total_cost_usd": total_cost_usd,
+        **estimate,
         "num_turns": num_turns,
         "models_used": models_used,
         "usage": usage,
@@ -2326,6 +2334,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         and not isinstance(r.get("total_cost_usd"), bool)
     ]
     started_jobs = sum(not row.get("skipped") for row in results)
+    estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")}
+                             for row in results if not row.get("skipped")])
     summary = {
         "total": len(results),
         "succeeded": succeeded,
@@ -2373,6 +2383,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         ],
         "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == started_jobs else None,
         "jobs_without_cost": started_jobs - len(costs),
+        **estimated,
         "usage_totals": _agg_usage(results),
         "duration_sec": round(time.monotonic() - started, 3),
         "jobs": [compact_result(job) for job in results] if args.compact else results,

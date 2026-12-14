@@ -9,6 +9,7 @@ import re
 from statistics import median
 from typing import Any
 
+from costs import cost_totals
 from job_state import ACTIVE, load_job
 from runtime_state import get_cache_dir
 
@@ -52,6 +53,7 @@ def performance(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
             "mean_tokens": (totals["input_tokens"] + totals["output_tokens"]) / len(group)
             if totals["input_tokens"] is not None and totals["output_tokens"] is not None else None,
             **totals,
+            **cost_totals(attempts),
         })
     return summaries
 

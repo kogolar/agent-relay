@@ -12,6 +12,7 @@ import sys
 from typing import Any
 from uuid import uuid4
 
+from costs import cost_estimate, cost_totals
 from runtime_state import atomic_json, get_cache_dir
 
 
@@ -83,7 +84,7 @@ def verification_command(raw: str) -> list[str]:
 
 def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict[str, Any]:
     usage = worker.get("usage") or {}
-    return {
+    record = {
         "provider": worker["provider"], "model": worker["model"], "effort": worker["effort"],
         "worker_ok": worker["ok"], "check_exit": check["returncode"] if check else None,
         "verified": bool(worker["ok"] and check and check["ok"]),
@@ -95,6 +96,7 @@ def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict
         "resumed": bool(worker.get("resumed")),
         "verification_expected": False,
     }
+    return {**record, **cost_estimate({**worker, **record})}
 
 
 def save_metrics(task: str, attempts: list[dict[str, Any]], *, job_id: str | None = None) -> None:
@@ -134,6 +136,7 @@ def metrics_report(*, by_task: bool = False, paths: Iterable[Path] | None = None
             "first_pass_rate": sum(row["verified"] for row in checked) / len(checked) if checked else None,
             "cost_per_verified_attempt_usd": cost / verified if verified and cost is not None else None,
             **totals,
+            **cost_totals(rows),
         }
         if by_task:
             summary["jobs"] = len(first)

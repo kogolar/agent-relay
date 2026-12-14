@@ -203,6 +203,14 @@ const statusNames = {
  waiting_for_approval:'Waiting for approval', authentication_required:'Sign-in required',
  quota_blocked:'Quota blocked', budget_blocked:'Budget blocked', timed_out:'Timed out'
 };
+const fieldNames = {
+ cost_usd:'Reported cost', estimated_cost_usd:'Estimated cost', cost_total_usd:'Reported + estimated total',
+ estimated_attempts:'Estimated attempts', unknown_cost_attempts:'Attempts with unknown cost',
+ cost_per_verified_attempt_usd:'Reported cost per verified attempt',
+ cost_per_accepted_job_usd:'Reported cost per accepted job',
+ cost_per_verified_job_usd:'Reported cost per verified job'
+};
+const dollars = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:8});
 let dashboard, page = 0, group = 'all', selected = '';
 let pollTimer, pollRequest, renderedDetail = '', renderedJobs = '';
 let pendingJob = false, commandsTimer, catalogue = [], prepared = null, renderedRuns = '', formRevision = 0;
@@ -234,7 +242,11 @@ function factList(entries) {
  return list;
 }
 function facts(record, keys) {
- return factList(keys.map(key => [label(key), record[key]]));
+ return factList(keys.map(key => [fieldNames[key] || label(key), displayField(key, record[key])]));
+}
+function displayField(key, value) {
+ if (key.endsWith('_usd')) return typeof value === 'number' ? dollars.format(value) : 'Unknown';
+ return value;
 }
 function disclosure(title, content, open = false) {
  const section = node('details');
@@ -348,6 +360,8 @@ function drawDetail(job) {
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
   ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
   ['Stop reason', job.stop_reason], ['Verified', job.verified], ['Workspace', job.cwd],
+  ['Cost across attempts', job.attempts.length ? displayField('cost_total_usd', job.cost_total_usd) +
+   (job.cost_total_usd !== null && job.estimated_attempts ? ' (includes estimates)' : '') : undefined],
  ]));
  const activity = node('ol', undefined, 'timeline');
  for (const event of [...job.activity].reverse()) {
@@ -361,7 +375,13 @@ function drawDetail(job) {
   const item = node('div', undefined, 'attempt');
   item.append(node('h3', 'Attempt ' + (index + 1) + ' · ' + (attempt.model || 'Worker')),
    facts(attempt, ['provider','effort','worker_ok','verification_expected','verified','check_exit','failure','failure_id',
-    'budget_status','seconds','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','cost_usd','resumed']));
+    'budget_status','seconds','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','resumed',
+    attempt.estimated_cost_usd === null ? 'cost_usd' : 'estimated_cost_usd']));
+  if (attempt.estimate_rates) {
+   const rates = attempt.estimate_rates;
+   item.append(node('p', 'Catalog rates per million tokens: ' + dollars.format(rates.input_per_1m) +
+    ' input, ' + dollars.format(rates.output_per_1m) + ' output. The estimate uses base rates.', 'muted'));
+  }
   if (attempt.comparison) item.append(node('h3','Compared with baseline'),
    facts(attempt.comparison, ['added','resolved','remaining','exit_code','diagnostic_changed']));
   attempts.append(item);
@@ -372,7 +392,10 @@ function drawDetail(job) {
  const routing = node('div');
  routing.append(facts(job,['routing_policy','risk','complexity','author','restricted','host_provider',
   'host_reserve_percent','allowed_providers','required','max_job_seconds','record_metrics','resumable']));
- if (Object.keys(job.limits).length) routing.append(node('h3','Job limits'),facts(job.limits,['input_tokens','output_tokens','cost_usd']));
+ if (Object.keys(job.limits).length) routing.append(node('h3','Job limits'),factList([
+  ['Input tokens',job.limits.input_tokens], ['Output tokens',job.limits.output_tokens],
+  ['Cost limit',job.limits.cost_usd === undefined ? undefined : displayField('cost_usd',job.limits.cost_usd)],
+ ]));
  if (job.plan.length) {
   const steps = node('ol');
   for (const step of job.plan) steps.append(node('li', [step.provider,step.model,step.effort].filter(Boolean).join(' / ')));
@@ -489,7 +512,7 @@ function recordTable(records, keys) {
  const table = node('table');
  const heading = table.createTHead().insertRow();
  for (const key of keys) {
-  const header = node('th', label(key));
+  const header = node('th', fieldNames[key] || label(key));
   header.scope = 'col';
   heading.append(header);
  }
@@ -502,7 +525,7 @@ function recordTable(records, keys) {
    if (key === 'job_id' && jobIdPattern.test(value)) cell.append(jobButton(value.slice(0,8), value));
    else if (key.endsWith('_at')) cell.textContent = time(value);
    else if (key.endsWith('_rate') && typeof value === 'number') cell.textContent = (100 * value).toFixed(1) + '%';
-   else cell.textContent = text(value);
+   else cell.textContent = text(displayField(key, value));
   }
  }
  wrapper.append(table);
@@ -514,7 +537,8 @@ function recordBenchmarks(benchmarks) {
  for (const benchmark of benchmarks) {
   const content = node('div');
   content.append(facts(benchmark,['status','cases','runs','complexity','risk','models','efforts','commit','stop_reason']),
-   node('h3','Summary'), recordTable(benchmark.summary,['model','effort','jobs','first_pass_rate','median_seconds','cost_usd']),
+   node('h3','Summary'), recordTable(benchmark.summary,['model','effort','jobs','first_pass_rate','median_seconds',
+    'cost_usd','estimated_cost_usd','estimated_attempts','unknown_cost_attempts','cost_total_usd']),
    node('h3','Trials'), recordTable(benchmark.trials,['case','job_id','model','effort','verified']));
   result.append(disclosure(label(benchmark.task_type) + ' · ' + benchmark.benchmark_id, content));
  }
@@ -533,12 +557,14 @@ async function refreshRecords() {
    ['Cache inventory',recordTable(data.inventory,['kind','folder','count','names']),true],
    ['Recorded usage',recordTable(data.usage,['task_type','model','effort','attempts','retries','worker_failures','verified',
     'first_pass_rate','resumed','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','seconds',
-    'cost_usd','cost_per_verified_attempt_usd']),false],
+    'cost_usd','estimated_cost_usd','estimated_attempts','unknown_cost_attempts','cost_total_usd','cost_per_verified_attempt_usd']),false],
    ['Usage by attempt',recordTable(data.measurements,['record','recorded_at','task','attempt','model','effort','worker_ok',
-    'verified','check_exit','failure','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','seconds','cost_usd']),false],
+    'verified','check_exit','failure','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','seconds',
+    'cost_usd','estimated_cost_usd']),false],
    ['Job performance',recordTable(data.performance,['task_type','complexity','risk','model','effort','jobs','verified',
     'decisions','first_pass_rate','acceptance_rate','rejection_rate','retry_rate','median_seconds','p95_seconds',
-    'input_tokens','output_tokens','mean_tokens','cost_usd','cost_per_accepted_job_usd','cost_per_verified_job_usd']),false],
+    'input_tokens','output_tokens','mean_tokens','cost_usd','estimated_cost_usd','estimated_attempts','unknown_cost_attempts',
+    'cost_total_usd','cost_per_accepted_job_usd','cost_per_verified_job_usd']),false],
    ['Benchmarks',recordBenchmarks(data.benchmarks),false],
    ['Saved session settings',recordTable(data.sessions,['record','model','effort','task','complexity','risk','routing_policy',
     'host_provider','host_reserve_percent','allowed_providers','required','restricted']),false],

@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from costs import cost_estimate, cost_totals
 from job_state import ACTIVE, job_path
 from performance import performance, recent_jobs
 from runtime_state import get_cache_dir
@@ -42,7 +43,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
         })
     attempts = []
     for attempt in job.get("attempts", []):
-        details = fields(attempt, ATTEMPT_FIELDS)
+        details = {**fields(attempt, ATTEMPT_FIELDS), **cost_estimate(attempt)}
         comparison = attempt.get("comparison")
         if comparison:
             details["comparison"] = {
@@ -55,6 +56,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
         **fields(job, JOB_FIELDS),
         "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
+        **cost_totals(attempts),
         "baseline": fields(baseline, ("exit_code", "failure", "seconds")),
         "baseline_failed_checks": len(baseline["failed_tests"]) if "failed_tests" in baseline else None,
         "limits": fields(job.get("limits") or {}, ("input_tokens", "output_tokens", "cost_usd")),
@@ -91,7 +93,8 @@ def benchmarks(cache: Path) -> list[dict[str, Any]]:
             "benchmark_id": path.stem,
             "trials": [fields(trial, ("case", "job_id", "model", "effort", "verified"))
                        for trial in report.get("trials", [])],
-            "summary": [fields(row, ("model", "effort", "jobs", "first_pass_rate", "median_seconds", "cost_usd"))
+            "summary": [fields(row, ("model", "effort", "jobs", "first_pass_rate", "median_seconds", "cost_usd",
+                                     "estimated_cost_usd", "estimated_attempts", "unknown_cost_attempts", "cost_total_usd"))
                         for row in report.get("summary", [])],
         })
     return result
@@ -110,7 +113,7 @@ def measurements(paths: list[Path]) -> list[dict[str, Any]]:
         record = read_record(path)
         for index, attempt in enumerate(record.get("attempts", []), 1):
             result.append({"record": path.stem, "attempt": index, **fields(record, ("task", "recorded_at")),
-                           **fields(attempt, ATTEMPT_FIELDS)})
+                           **fields(attempt, ATTEMPT_FIELDS), **cost_estimate(attempt)})
     return sorted(result, key=lambda row: row.get("recorded_at") or "", reverse=True)
 
 

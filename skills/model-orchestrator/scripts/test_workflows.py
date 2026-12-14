@@ -244,7 +244,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                         job.update("running", phase="worker")
                         job.update("verifying", phase="verification")
                         job.update("awaiting_acceptance", verified=True, attempts=[
-                            {"model": "fixture", "effort": "medium", "verified": True,
+                            {"provider": "codex", "model": "gpt-6.3-astra", "effort": "medium", "verified": True,
+                             "input_tokens": 1000, "output_tokens": 100, "cost_usd": None,
                              "seconds": 1.0, "worker_ok": True, "stdout": "fixture-private-attempt"},
                         ])
                     during = json.loads(get("/api/dashboard")[1])
@@ -263,6 +264,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     detail = json.loads(current)["detail"]
                     self.assertEqual(detail["parent_job"], legacy.key)
                     self.assertTrue(detail["attempts"][0]["verified"])
+                    self.assertIsNone(detail["attempts"][0]["cost_usd"])
+                    self.assertEqual(detail["attempts"][0]["estimated_cost_usd"], 0.012)
+                    self.assertEqual(detail["cost_total_usd"], 0.012)
                     self.assertEqual(detail["selection"][0]["reason"], "explicit_pin")
                     self.assertEqual([event["status"] for event in detail["activity"]],
                                      ["planned", "running", "verifying", "retry_pending",
