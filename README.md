@@ -5,6 +5,20 @@
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
+## Economy defaults
+
+Finish small tasks in the current session. Delegate once when a specialist adds value. Give the worker known files and acceptance checks before it investigates. Avoid a second repository scan. Use independent review for high-risk changes or by request. The host agent follows these instructions. The Python runner enforces the limits below.
+
+| Control | Default | Override |
+| --- | --- | --- |
+| Dispatch attempts | 1 | `--max-attempts 2` or `3` |
+| Parallel workers | 2 concurrent jobs | `--max-workers N` |
+| Reasoning | Medium for routine work, high for complex and extreme work | Extreme retries can use xhigh |
+| Dispatch output | Final answer and check status | `--full-output` |
+| Local foreground usage records | On | `--no-record-metrics` |
+
+The parallel limit controls concurrency. All queued jobs still run unless a provider stops. For the lowest usage, submit fewer jobs. Use `--compact` for route, run, resume, unblock, parallel, review and handoff to reduce output sent back to the parent.
+
 ## Execution policy
 
 The router checks local CLI availability, the Codex model cache, model effort limits and provider cooldowns. Run `preflight` to check login status. The route table gives preferences. Remote access, prices and comparative quality require separate checks.
@@ -25,21 +39,25 @@ python3 "$RUNNER" dispatch --task-type coding \
   --allow-provider claude --allow-provider codex \
   --verify-json '["python3","-m","unittest","discover","-s","skills/model-orchestrator/scripts"]' \
   --prompt "Fix the failing tests and preserve existing behavior." \
-  --record-metrics --dry-run
-python3 "$RUNNER" metrics
+  --dry-run
+python3 "$RUNNER" metrics --by-task
 ```
 
 Remove `--dry-run` to execute. The verifier runs locally in the worker directory with your permissions. Supply trusted arguments only. The runner starts the command directly without a shell. Use exit code 0 for success, 1 for a quality failure and another code for a setup failure. If your test tool uses 1 for setup errors, wrap it or set `--max-attempts 1`.
 
-The runner stops on worker errors and verifier setup failures. Only a verifier exit code of 1 permits another attempt. The limit is three attempts. A typical coding job uses Sonnet medium, Sonnet high and Astra high. The same worktree carries the edits between attempts. A check proves only what it tests.
+With retries enabled, only a successful worker followed by verifier exit code 1 can trigger another attempt. The runner reuses an available session for the same provider, model and directory. It sends a short follow-up and skips skill reinjection. A model change or unavailable session starts a fresh worker with the original task. All attempts use the same directory.
+
+For example, an approved three-attempt coding job can use Sonnet medium, Sonnet high and Astra high. Extreme jobs start at high. An explicit pinned benchmark may request a higher effort.
 
 ### Compare models
 
 Use `--model` and `--effort` with `dispatch` to pin one attempt. Compare candidates on the same 30 to 50 tasks in fresh worktrees at the same commit. Use identical checks and include regression tests. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` per benchmark to keep results separate from normal jobs.
 
-The optional metrics files contain the task type, model, effort, check result, duration, token counts and reported cost. The summary groups attempts by task, model and effort. Missing costs and token counts stay null. Compare first-pass rates separately from retries. Include all attempts when calculating total cost per completed task. Provider quota usage requires separate measurement.
+Use `metrics` for model and effort details. Use `metrics --by-task` to combine all attempts across models. A failed paid attempt contributes to the total even if the next model succeeds. First-pass rates use only jobs with a verification command. A missing price leaves the combined cost unknown.
 
-The runner stores sessions, cooldowns, handoffs, worktrees and optional metrics under `~/.cache/agy-orchestrator/`. Keep active worktrees when you clean the cache. Local records can contain file paths and task information.
+Local records contain the task type or command, model, effort, duration, check status, reported cost and token counts. The runner excludes prompts, paths, session IDs and transcripts from metrics. It measures foreground jobs only. Parent agents, native Gemini and detached jobs require separate measurement. Token counts and reported costs do not establish subscription charges.
+
+The runner stores sessions, cooldowns, handoffs, worktrees and metrics under `~/.cache/agy-orchestrator/`. Keep active worktrees when you clean the cache. Handoffs can contain file paths and task information.
 
 ## Architecture
 
@@ -47,8 +65,9 @@ The runner stores sessions, cooldowns, handoffs, worktrees and optional metrics 
 flowchart TD
     U["User in Antigravity"] --> G["Gemini 4 Neon / Carbon / Hydrogen (Native Orchestrator)"]
     G -- "Plan, UI/CSS, Browser, MCP, Security, Git/PR" --> G
-    G -- "Delegated coding, migrations, reviews, parallel batches" --> W["model-worker Subagent"]
-    W --> R["orchestrator_job.py (Python stdlib)"]
+    G -- "Direct delegation" --> R["orchestrator_job.py (Python stdlib)"]
+    G -- "Separate context when needed" --> W["model-worker Subagent"]
+    W --> R
 
     R --> S["On-Demand Skill Resolver (--skill)"]
     R --> C["Cooldown & Model Cache Checker"]
@@ -126,7 +145,7 @@ To uninstall:
 | `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` -> **Gemini 4 Carbon** |
 | `security_long_context` | **Gemini 4 Carbon** (native) | `high` | `gpt-6.3-astra` -> `claude-opus-5-5` |
 | `review` | Opposite family from author | `high` | Third unused family |
-| `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `xhigh` / `max` | `claude-opus-5-5` |
+| `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `high` then optional `xhigh` | `claude-opus-5-5` |
 
 ---
 
@@ -139,19 +158,19 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 python3 "$RUNNER" preflight
 
 # 2. Check the local model preference and fallback order
-python3 "$RUNNER" route --task-type migration_terminal
-python3 "$RUNNER" route --task-type review --author-provider claude
+python3 "$RUNNER" route --compact --task-type migration_terminal
+python3 "$RUNNER" route --compact --task-type review --author-provider claude
 
 # 3. Run a single lean job with an on-demand shared skill
 python3 "$RUNNER" run \
   --provider codex --model gpt-6.2-sol --effort medium \
   --cwd /path/to/repo \
   --skill investigate \
-  --wrap-json \
+  --compact \
   --prompt "Find and fix the race condition in worker.py (lines 40-120) and run pytest."
 
 # 4. Run mixed Claude + Codex jobs in parallel git worktrees
-python3 "$RUNNER" parallel --jobs-json '[
+python3 "$RUNNER" parallel --compact --jobs-json '[
   {"name": "auth-refactor", "provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium", "cwd": "/path/to/repo", "worktree": "orch-auth", "prompt": "Refactor auth token refresh and run tests."},
   {"name": "billing-tests", "provider": "codex", "model": "gpt-6.2-sol", "effort": "medium", "cwd": "/path/to/repo", "worktree": "orch-billing", "prompt": "Add edge-case tests for billing proration."}
 ]'

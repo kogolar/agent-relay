@@ -22,6 +22,7 @@ from uuid import uuid4
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -1130,7 +1131,10 @@ def extract_run_diagnostics(
             denials = raw_denials if isinstance(raw_denials, list) else []
             model_usage = parsed.get("modelUsage")
             models_used = sorted(model_usage.keys()) if isinstance(model_usage, dict) else []
-            total_cost_usd = parsed.get("total_cost_usd")
+            reported_cost = parsed.get("total_cost_usd")
+            if (isinstance(reported_cost, (int, float)) and not isinstance(reported_cost, bool)
+                    and 0 <= reported_cost < math.inf):
+                total_cost_usd = reported_cost
             usage = extract_claude_usage(parsed)
         else:
             models_used = [model] if model else []
@@ -1327,6 +1331,8 @@ def execute_single_run(
     gemini_backend: str = "auto",
     extra_args: list[str] | None = None,
     wrap_json: bool = True,
+    record_as: str | None = None,
+    recovery_task: tuple[str, list[str]] | None = None,
     task: str | None = None,
     author: str | None = None,
     complexity: str = "standard",
@@ -1486,8 +1492,8 @@ def execute_single_run(
         cwd=cwd,
         timed_out=result["timed_out"],
         no_session_persistence=no_session_persistence or ephemeral,
-        original_prompt=prompt,
-        skills=skills,
+        original_prompt=recovery_task[0] if recovery_task else prompt,
+        skills=recovery_task[1] if recovery_task else skills,
         persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
         restricted=restricted or sandbox == "read-only",
     )
@@ -1511,8 +1517,26 @@ def execute_single_run(
     if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
         payload["stdout"] = parsed.get("result") or result["stdout"]
     payload.update(diag)
+    payload["resumed"] = bool(resume or continue_last)
+    if record_as:
+        save_metrics(record_as, [attempt_record(payload, None)])
     rc = 0 if effective_ok else int(result["returncode"] or 1)
     return rc, payload
+
+
+def compact_result(payload: dict[str, Any]) -> dict[str, Any]:
+    """Keep the final answer and status without echoing the full provider transcript."""
+    if payload.get("dry_run"):
+        return payload
+    compact = {key: value for key, value in payload.items() if key not in ("parsed", "stdout")}
+    parsed = payload.get("parsed")
+    if isinstance(parsed, dict) and parsed.get("result"):
+        compact["result"] = parsed["result"]
+    else:
+        compact["result"] = (payload.get("stdout") or "")[-2000:]
+    if not payload.get("ok") and isinstance(parsed, dict):
+        compact["errors"] = parsed.get("errors") or parsed.get("error")
+    return compact
 
 
 def cmd_run(args: argparse.Namespace) -> int:
@@ -1575,9 +1599,13 @@ def cmd_run(args: argparse.Namespace) -> int:
         gemini_backend=args.gemini_backend,
         allow_nested=args.allow_nested,
         extra_args=args.extra_arg,
-        wrap_json=args.wrap_json,
+        wrap_json=args.wrap_json or args.compact,
+        record_as=args.subcommand if args.record_metrics else None,
     )
 
+    if args.compact:
+        print(json.dumps(compact_result(payload)))
+        return rc
     if args.worktree and not args.dry_run and not args.wrap_json:
         print(f"Worker directory: {payload['cwd']}", file=sys.stderr)
     if args.dry_run or args.wrap_json:
@@ -1674,9 +1702,10 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         gemini_backend=args.gemini_backend,
         allow_nested=args.allow_nested,
         wrap_json=True,
+        record_as="handoff" if args.record_metrics else None,
     )
     payload["handoff_source"] = str(packet_path)
-    print(json.dumps(payload, indent=2))
+    print(json.dumps(compact_result(payload) if args.compact else payload, indent=2))
     return rc
 
 
@@ -2039,6 +2068,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             gemini_backend=plan["gemini_backend"],
             allow_nested=args.allow_nested,
             extra_args=plan["extra_args"],
+            record_as="parallel" if args.record_metrics else None,
             dry_run=False,
         )
         entry["index"] = plan["index"]
@@ -2126,6 +2156,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         if isinstance(r.get("total_cost_usd"), (int, float))
         and not isinstance(r.get("total_cost_usd"), bool)
     ]
+    started_jobs = sum(not row.get("skipped") for row in results)
     summary = {
         "total": len(results),
         "succeeded": succeeded,
@@ -2171,10 +2202,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             for r in results
             if r.get("auth_error")
         ],
-        "total_cost_usd": round(sum(costs), 6) if costs else None,
+        "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == started_jobs else None,
+        "jobs_without_cost": started_jobs - len(costs),
         "usage_totals": _agg_usage(results),
         "duration_sec": round(time.monotonic() - started, 3),
-        "jobs": results,
+        "jobs": [compact_result(job) for job in results] if args.compact else results,
     }
     print(json.dumps(summary, indent=2))
     return 0 if failed == 0 else 1
@@ -2265,7 +2297,11 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
 
 def cmd_route(args: argparse.Namespace) -> int:
     report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity)
-    print(json.dumps(report, indent=2))
+    if args.compact and report["selected"]:
+        fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier")
+        print(json.dumps({"selected": {key: report["selected"][key] for key in fields}}))
+    else:
+        print(json.dumps(report, indent=2))
     return 0 if report["selected"] else 1
 
 
@@ -2279,7 +2315,7 @@ def dispatch_plan(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         if task == "review" and provider == args.author_provider:
             raise ValueError("The author cannot provide the independent review.")
         level = validate_effort(args.effort or default)
-        if level in ("xhigh", "max") and default != "xhigh":
+        if level in ("xhigh", "max") and task != "extreme_debug" and args.complexity != "extreme":
             raise ValueError("Reserve xhigh and max for extreme tasks.")
         check_model(provider, args.model, level, read_codex_models_cache() if provider == "codex" else {})
         return [(provider, args.model, level)]
@@ -2292,7 +2328,13 @@ def dispatch_plan(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         raise ValueError("No eligible provider. Check route --outside-antigravity and cooldowns.")
     first = eligible[0]
     plan = [(first["provider"], first["model"], first["effort"])]
-    if first["effort"] == "medium":
+    if args.max_attempts == 1:
+        return plan
+    if args.complexity == "extreme" or task == "extreme_debug":
+        higher = route_report(task, args.complexity, args.author_provider, effort="xhigh")
+        eligible = [item for item in higher["fallback_chain"]
+                    if item["available"] and item["provider"] in args.allow_provider]
+    elif first["effort"] == "medium":
         high = route_report(task, "complex", args.author_provider)
         eligible = [item for item in high["fallback_chain"]
                     if item["available"] and item["provider"] in args.allow_provider]
@@ -2336,30 +2378,46 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     original_prompt = prompt
     worker: dict[str, Any] = {}
     check = None
+    retry_note = ("The local verification check failed. Inspect the changes and correct the failure. "
+                  "Preserve valid edits. The orchestrator will run the check.")
     for provider, model, effort in plan:
+        resume = None
+        if attempts:
+            if (worker.get("resumable") and worker["provider"] == provider and worker["model"] == model
+                    and Path(worker["cwd"]).resolve() == cwd):
+                resume = worker["session_id"]
+            prompt = retry_note if resume else original_prompt + "\n" + retry_note
         rc, worker = execute_single_run(
             provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
             task=args.task_type, author=args.author_provider, complexity=args.complexity,
-            skills=args.skill, allow_claude_only_skill=False, lean=True,
+            resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
+            recovery_task=(original_prompt, args.skill),
             restricted=args.restricted or args.task_type == "review",
             include_default_guardrails=True, timeout=args.timeout,
         )
         check = execute_subprocess(verify, cwd, timeout=args.timeout) if rc == 0 else None
-        attempts.append(attempt_record(worker, check))
+        attempts.append({**attempt_record(worker, check), "verification_expected": True})
         if not check or check["returncode"] != 1:
             break
-        prompt = (original_prompt + "\nThe previous attempt failed verification. Inspect the changes "
-                  "and correct the failure. Preserve valid edits. The orchestrator will run the check.")
     if args.record_metrics:
         save_metrics(args.task_type, attempts)
     verified = attempts[-1]["verified"]
+    if not args.full_output:
+        worker = compact_result(worker)
+        if check:
+            check = dict(check)
+            for stream in ("stdout", "stderr"):
+                if check["ok"]:
+                    check.pop(stream, None)
+                elif len(check[stream]) > 2000:
+                    check[stream] = "[truncated]\n" + check[stream][-2000:]
     print(json.dumps({"verified": verified, "attempts": attempts, "worker": worker,
                       "verification": check}, indent=2))
     return 0 if verified else 1
 
 
 def cmd_metrics(args: argparse.Namespace) -> int:
-    print(json.dumps(metrics_report(), indent=2))
+    print(json.dumps(metrics_report(by_task=args.by_task), indent=2))
     return 0
 
 
@@ -2730,7 +2788,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     if prov == "claude":
         cmd = build_claude_command(
             claude_bin=resolve_claude_bin(), mode="print", model=model, effort=eff,
-            restricted=True, permission_mode=None,
+            restricted=True, permission_mode=None, output_format="json",
             prompt="Review the changes without editing files. Report defects with locations. Target: "
                    + (args.target or "current changes"),
         )
@@ -2757,6 +2815,18 @@ def cmd_review(args: argparse.Namespace) -> int:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
     res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
+    parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
+    diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,
+                                   ok=res["ok"], stdout=res["stdout"], stderr=res["stderr"],
+                                   timed_out=res["timed_out"])
+    res["ok"] = diag["effective_ok"]
+    if args.record_metrics:
+        save_metrics("review", [attempt_record({**res, **diag}, None)])
+    if args.compact:
+        print(json.dumps(compact_result({**res, **diag, "parsed": parsed})))
+        return 0 if res["ok"] else int(res["returncode"] or 1)
+    if prov == "claude" and isinstance(parsed, dict) and isinstance(parsed.get("result"), str):
+        res["stdout"] = parsed["result"]
     if res["stdout"]:
         sys.stdout.write(res["stdout"])
         if not res["stdout"].endswith("\n"):
@@ -2922,6 +2992,7 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Evaluate routing when running from Claude Code, Codex CLI, or terminal outside Antigravity.",
     )
+    p_route.add_argument("--compact", action="store_true", help="Only show the selected route on success.")
     p_route.set_defaults(func=cmd_route)
 
     dispatch = sub.add_parser("dispatch", help="Run a routed job and verify the result.")
@@ -2932,7 +3003,7 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--model", choices=sorted(MODEL_CATALOG), help="Pin a single attempt for comparison.")
     dispatch.add_argument("--effort", help="Reasoning level for a pinned model.")
     dispatch.add_argument("--verify-json", required=True, help="Trusted local command as JSON argv. Exit 1 retries.")
-    dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3), default=3)
+    dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3), default=1)
     dispatch.add_argument("--timeout", type=int, default=900)
     dispatch.add_argument("--prompt")
     dispatch.add_argument("--prompt-file")
@@ -2940,10 +3011,12 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--worktree", nargs="?", const="__AUTO__")
     dispatch.add_argument("--skill", action="append", default=[])
     dispatch.add_argument("--restricted", action="store_true")
-    dispatch.add_argument("--record-metrics", action="store_true")
+    dispatch.add_argument("--full-output", action="store_true", help="Include raw transcripts and verifier output.")
     dispatch.add_argument("--dry-run", action="store_true")
     dispatch.set_defaults(func=cmd_dispatch)
-    sub.add_parser("metrics", help="Summarize local verification records.").set_defaults(func=cmd_metrics)
+    metrics = sub.add_parser("metrics", help="Summarize local foreground worker measurements.")
+    metrics.add_argument("--by-task", action="store_true", help="Include retry costs across models.")
+    metrics.set_defaults(func=cmd_metrics)
 
     # run
     p_run = sub.add_parser("run", help="Run a single foreground job on Claude, Codex, or outside-Antigravity Gemini.")
@@ -2990,7 +3063,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--jobs-file", help="JSON file with an array of job objects.")
     p_par.add_argument("--jobs-json", help="Inline JSON array of job objects.")
     p_par.add_argument("--provider", choices=VALID_PROVIDERS, default="claude", help="Default provider when omitted.")
-    p_par.add_argument("--max-workers", type=int, default=4)
+    p_par.add_argument("--max-workers", type=int, default=2)
     p_par.add_argument("--default-cwd", help="Default working directory when omitted.")
     p_par.add_argument("--permission-mode", choices=VALID_CLAUDE_PERMISSION_MODES, default=DEFAULT_CLAUDE_PERMISSION_MODE)
     p_par.add_argument("--model", help="Default model when omitted.")
@@ -3080,6 +3153,11 @@ def build_parser() -> argparse.ArgumentParser:
     p_rev.add_argument("--dry-run", action="store_true")
     p_rev.set_defaults(func=cmd_review)
 
+    for command in (dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev):
+        command.add_argument("--record-metrics", action=argparse.BooleanOptionalAction, default=True,
+                             help="Save local foreground usage counts without prompts or output.")
+    for command in (p_run, p_res, p_unb, p_ho, p_par, p_rev):
+        command.add_argument("--compact", action="store_true", help="Return JSON without repeated transcripts.")
     return parser
 
 

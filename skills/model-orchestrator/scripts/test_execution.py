@@ -33,6 +33,10 @@ import json, sys
 from pathlib import Path
 level = sys.argv[sys.argv.index("--effort")+1]
 assert "--model" in sys.argv
+if "--resume" in sys.argv:
+    assert sys.argv[sys.argv.index("--resume")+1] in ("local", "job1")
+    assert "original-marker" not in sys.argv[-1]
+    Path("resumed.txt").write_text("yes")
 if "partial" in sys.argv[-1]:
     Path("app.py").write_text("partial")
     print(json.dumps({"session_id":"job1", "is_error": True, "error": "rate_limit_error"}))
@@ -43,7 +47,8 @@ if "stop" in sys.argv[-1]:
     print("Rate limit exceeded, try again in 15 minutes", file=sys.stderr)
     sys.exit(1)
 Path("app.py").write_text(level)
-print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
+print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "result":"done",
+                  "usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}))
 """, encoding="utf-8")
         fake.chmod(0o700)
         env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.cache),
@@ -116,6 +121,7 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
     def test_routing_capabilities_and_review(self) -> None:
         extreme = oj.route_report("scan_triage", "extreme")
         self.assertEqual(extreme["selected"]["model"], "claude-fable-5-2")
+        self.assertEqual(extreme["selected"]["effort"], "high")
         with patch.object(oj, "resolve_claude_bin", side_effect=FileNotFoundError("missing")):
             self.assertEqual(oj.route_report("coding")["selected"]["provider"], "codex")
             report = oj.route_report("review", author="codex", outside=False)
@@ -138,11 +144,19 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
 
     def dispatch(self, code: str, prompt: str = "edit", expected: int = 0) -> dict:
         return self.cli("dispatch", "--allow-provider", "claude", "--task-type", "coding",
-                        "--prompt", prompt, "--cwd", str(self.repo), "--record-metrics",
+                        "--prompt", prompt, "--cwd", str(self.repo), "--record-metrics", "--max-attempts", "2",
                         "--verify-json", json.dumps([sys.executable, "-c", code]), expected=expected)
 
     def test_verification_escalates_on_test_failure_only(self) -> None:
-        result = self.dispatch("from pathlib import Path; assert Path('app.py').read_text() == 'high'")
+        result = self.dispatch("from pathlib import Path; assert Path('app.py').read_text() == 'high'",
+                               prompt="original-marker")
+        self.assertTrue((self.repo / "resumed.txt").exists())
+        self.assertEqual([a["resumed"] for a in result["attempts"]], [False, True])
+        summary = metrics_report(by_task=True)[0]
+        self.assertEqual(summary["cost_per_verified_attempt_usd"], 0.4)
+        self.assertEqual(summary["first_pass_rate"], 0)
+        self.assertEqual(summary["jobs"], 1)
+        self.assertEqual(summary["cache_read_tokens"], 10)
         self.assertTrue(result["verified"])
         self.assertEqual([a["effort"] for a in result["attempts"]], ["medium", "high"])
         self.assertEqual(sum(m["verified"] for m in metrics_report()), 1)
@@ -158,7 +172,8 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
                 "--dry-run", "--worktree", "--verify-json"]
         self.cli(*args, "[]", expected=2)
         result = self.cli(*args, '["true"]')
-        self.assertEqual(len(result["plan"]), 2)
+        self.assertEqual(len(result["plan"]), 1)
+        self.assertEqual(len(self.cli(*args, '["true"]', "--max-attempts", "2")["plan"]), 2)
         self.assertFalse(self.cache.exists())
 
     def test_pinned_benchmark_and_provider_boundary(self) -> None:
@@ -168,7 +183,7 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
         self.cli(*args, "--model", "claude-opus-5-5", "--effort", "max", expected=2)
         result = self.cli(*args, "--model", "claude-opus-5-5", "--effort", "high")
         self.assertEqual(result["plan"], [["claude", "claude-opus-5-5", "high"]])
-        routed = self.cli(*args, "--allow-provider", "codex")
+        routed = self.cli(*args, "--allow-provider", "codex", "--max-attempts", "3")
         self.assertEqual(routed["plan"][-1], ["codex", "gpt-6.3-astra", "high"])
 
     def test_review_exhaustion_and_codex_resume(self) -> None:
@@ -201,3 +216,85 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
         resume = self.cli("resume", "job1", "--provider", "claude", "--prompt", "finish", "--wrap-json")
         self.assertEqual((Path(packet["cwd"]) / "app.py").read_text(), "high")
         self.assertEqual(resume["model"], "claude-opus-5-5")
+
+    def test_economy_defaults_stop_after_one_real_failure(self) -> None:
+        result = self.cli("dispatch", "--allow-provider", "claude", "--task-type", "coding",
+                          "--prompt", "edit", "--cwd", str(self.repo), "--verify-json",
+                          json.dumps([sys.executable, "-c", "raise SystemExit(1)"]), expected=1)
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertFalse(result["verified"])
+        self.assertNotIn("stdout", result["worker"])
+        self.assertEqual(result["worker"]["result"], "done")
+        self.assertEqual(metrics_report()[0]["attempts"], 1)
+        self.assertEqual(oj.build_parser().parse_args(["parallel"]).max_workers, 2)
+
+    def test_foreground_metrics_do_not_count_unverified_work_as_failed_checks(self) -> None:
+        common = ["--provider", "claude", "--cwd", str(self.repo), "--compact"]
+        self.cli("run", *common, "--prompt", "original-marker")
+        self.cli("resume", "local", *common, "--prompt", "continue")
+        self.cli("review", *common)
+        self.cli("run", *common, "--prompt", "skip", "--no-record-metrics")
+        rows = {r["task_type"]: r for r in metrics_report()}
+        self.assertEqual(set(rows), {"run", "resume", "review"})
+        self.assertTrue(all(row["first_pass_rate"] is None for row in rows.values()))
+        self.assertEqual(rows["resume"]["resumed"], 1)
+        self.assertEqual(rows["run"]["attempts"], 1)
+        self.assertEqual(rows["review"]["input_tokens"], 15)
+        for record in (self.cache / "metrics").glob("*.json"):
+            self.assertNotIn("original-marker", record.read_text())
+            self.assertNotIn(str(self.repo), record.read_text())
+
+    def test_extreme_effort_is_an_opt_in_retry(self) -> None:
+        args = ["dispatch", "--allow-provider", "claude", "--task-type", "extreme_debug",
+                "--prompt", "edit", "--dry-run", "--verify-json", '["true"]']
+        self.assertEqual([item[2] for item in self.cli(*args)["plan"]], ["high"])
+        plan = self.cli(*args, "--max-attempts", "2")["plan"]
+        self.assertEqual([item[2] for item in plan], ["high", "xhigh"])
+
+    def test_cross_provider_retry_gets_fresh_context(self) -> None:
+        results = [
+            (0, {"provider": prov, "model": model, "effort": "high", "duration_sec": 1,
+                 "ok": True, "resumable": True, "session_id": "local", "cwd": str(self.repo)})
+            for prov, model in [("claude", "claude-opus-5-5"), ("codex", "gpt-6.3-astra")]
+        ]
+        with patch.object(oj, "execute_single_run", side_effect=results) as run:
+            self.cli("dispatch", "--allow-provider", "claude", "--allow-provider", "codex",
+                     "--task-type", "architecture_refactor", "--max-attempts", "2",
+                     "--prompt", "original-marker", "--cwd", str(self.repo),
+                     "--verify-json", json.dumps([sys.executable, "-c", "raise SystemExit(1)"]), expected=1)
+        second = run.call_args_list[1].kwargs
+        self.assertIsNone(second["resume"])
+        self.assertIn("original-marker", second["prompt"])
+        self.assertIsNone(metrics_report(by_task=True)[0]["cost_usd"])
+
+    def test_compact_route_and_full_output(self) -> None:
+        route = self.cli("route", "--compact", "--task-type", "coding")
+        self.assertEqual(route["selected"]["provider"], "claude")
+        self.assertNotIn("fallback_chain", route)
+        result = self.cli("dispatch", "--allow-provider", "claude", "--task-type", "coding",
+                          "--prompt", "edit", "--full-output", "--no-record-metrics", "--cwd", str(self.repo),
+                          "--verify-json", json.dumps([sys.executable, "-c", "print(42)"]))
+        self.assertIn("stdout", result["worker"])
+        self.assertEqual(result["verification"]["stdout"].strip(), "42")
+        self.assertFalse(metrics_report())
+
+    def test_parallel_compact_and_unknown_cost(self) -> None:
+        jobs = [{"provider": "claude", "prompt": "edit", "cwd": str(self.repo), "worktree": name}
+                for name in ("left", "right")]
+        result = self.cli("parallel", "--compact", "--jobs-json", json.dumps(jobs))
+        self.assertEqual(result["total_cost_usd"], 0.4)
+        self.assertEqual(result["jobs_without_cost"], 0)
+        self.assertTrue(all("stdout" not in job for job in result["jobs"]))
+        self.assertEqual(metrics_report()[0]["attempts"], 2)
+        entries = [(0, {"provider": "claude", "ok": True, "total_cost_usd": value})
+                   for value in (0.2, None)]
+        with patch.object(oj, "execute_single_run", side_effect=entries):
+            mixed = self.cli("parallel", "--jobs-json", json.dumps(jobs))
+        self.assertIsNone(mixed["total_cost_usd"])
+        self.assertEqual(mixed["jobs_without_cost"], 1)
+
+    def test_invalid_provider_cost_is_unknown(self) -> None:
+        for value in ("not a price", True, -1, float("inf")):
+            diag = oj.extract_run_diagnostics({"total_cost_usd": value}, provider="claude",
+                                              model="claude-sonnet-5-5", effort="medium", ok=True)
+            self.assertIsNone(diag["total_cost_usd"])

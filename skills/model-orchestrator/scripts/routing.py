@@ -140,7 +140,7 @@ TASK_ROUTES: dict[str, dict[str, Any]] = {
         "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
     },
     "extreme_debug": {
-        "effort": "xhigh",
+        "effort": "high",
         "chain": ["claude-fable-5-2", "gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
     },
 }
@@ -201,7 +201,7 @@ def routing_chain(task: str, complexity: str, author: str | None) -> tuple[list[
     effort = rule["effort"]
     if complexity == "extreme" or task == "extreme_debug":
         chain = list(TASK_ROUTES["extreme_debug"]["chain"])
-        effort = "xhigh"
+        effort = "high"
     elif complexity == "complex" and effort == "medium":
         effort = "high"
         if task == "scan_triage":
