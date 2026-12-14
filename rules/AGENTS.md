@@ -15,6 +15,8 @@ Use the model-orchestrator skill for command details. The local runner selects t
 
 Dispatch once with a trusted local check. Only enable extra attempts when warranted and authorized. Stop after a failed check by default. Report the failure and keep valid edits. Verify results in the reported directory.
 
+Use the job ID to inspect status and explain the selection. Check the result before you accept or reject a job. Confirm cancellation with status. Check prior usage and the workspace before recovery. Supply the supervisor provider on all routes and worker commands.
+
 ## Stop conditions
 
 - On permission denial, stop. Report the command, reason and session ID. Never bypass approvals. After approval, unblock Claude or resume with scoped permissions.

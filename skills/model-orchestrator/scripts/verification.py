@@ -3,12 +3,71 @@ from __future__ import annotations
 
 from collections import defaultdict
 from datetime import datetime, timezone
+import hashlib
 import json
+import re
 import sys
 from typing import Any
 from uuid import uuid4
 
 from runtime_state import atomic_json, get_cache_dir
+
+
+def worker_failure(row: dict[str, Any]) -> str | None:
+    for key in ("cancelled", "blocked", "auth_error", "budget_exceeded", "rate_limited",
+                "timed_out", "invalid_response"):
+        if row.get(key):
+            return key
+    return None if row["ok"] else "worker_error"
+
+
+def outcome(row: dict[str, Any]) -> dict[str, Any]:
+    failure = worker_failure(row)
+    parsed = row.get("parsed")
+    if not isinstance(parsed, dict):
+        parsed = {}
+    return {"status": "failed" if failure else "completed", "failure": failure,
+            "summary": parsed.get("structured_output") or parsed.get("result"),
+            "changed_files": row.get("dirty_files"), "resumable": row.get("resumable", False),
+            "checks": []}
+
+
+def job_status(reason: str | None) -> str:
+    return {None: "awaiting_acceptance", "cancelled": "cancelled", "blocked": "waiting_for_approval",
+            "auth_error": "authentication_required", "rate_limited": "quota_blocked",
+            "budget_exceeded": "budget_blocked", "job_timeout": "timed_out",
+            "timeout": "timed_out", "timed_out": "timed_out"}.get(reason, "failed")
+
+
+def check_failure(check: dict[str, Any]) -> tuple[str | None, str | None, str]:
+    if check["ok"]:
+        return None, None, ""
+    if check.get("stop_reason"):
+        return check["stop_reason"], None, ""
+    if check["returncode"] != 1:
+        return "verification_setup", None, ""
+    text = check["stderr"] + "\n" + check["stdout"]
+    if re.search(r"(?m)^(?:ModuleNotFoundError:|ImportError:|PermissionError:|command not found:)", text):
+        return "verification_setup", None, ""
+    # Only forward test identifiers and diagnostic codes, never free-form logs.
+    labels = re.findall(r"(?m)^(?:FAIL|ERROR|FAILED):?\s+(test_[a-zA-Z0-9_]{1,100})\b", text)
+    labels += re.findall(r"\b(?:TS\d{3,6}|E\d{3,5}|F\d{3})\b", text)
+    labels = list(dict.fromkeys(labels))[:8]
+    digest = hashlib.sha256(re.sub(r"\b\d+(\.\d+)?s\b", "", text).strip().encode()).hexdigest()
+    note = "Local verification exited with code 1."
+    if labels:
+        note += " Failed tests or diagnostic codes: " + ", ".join(labels)
+    return "verification_failed", digest, note
+
+
+def budget_stop(attempts: list[dict[str, Any]], limits: dict[str, float]) -> str | None:
+    for field, cap in limits.items():
+        values = [row.get(field) for row in attempts]
+        if any(value is None for value in values):
+            return "usage_unknown"
+        if sum(values) >= cap:
+            return "budget_exceeded"
+    return None
 
 
 def verification_command(raw: str) -> list[str]:
@@ -25,7 +84,7 @@ def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict
     return {
         "provider": worker["provider"], "model": worker["model"], "effort": worker["effort"],
         "worker_ok": worker["ok"], "check_exit": check["returncode"] if check else None,
-        "verified": bool(check and check["ok"]),
+        "verified": bool(worker["ok"] and check and check["ok"]),
         "seconds": worker["duration_sec"] + (check["duration_sec"] if check else 0),
         "input_tokens": usage.get("total_input_tokens", usage.get("input_tokens")),
         "output_tokens": usage.get("output_tokens"), "cost_usd": worker.get("total_cost_usd"),
@@ -36,9 +95,9 @@ def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict
     }
 
 
-def save_metrics(task: str, attempts: list[dict[str, Any]]) -> None:
+def save_metrics(task: str, attempts: list[dict[str, Any]], *, job_id: str | None = None) -> None:
     try:
-        atomic_json(get_cache_dir() / "metrics" / f"{uuid4().hex}.json", {
+        atomic_json(get_cache_dir() / "metrics" / f"{job_id or uuid4().hex}.json", {
             "task": task, "attempts": attempts, "recorded_at": datetime.now(timezone.utc).isoformat(),
         })
     except (OSError, ValueError) as exc:

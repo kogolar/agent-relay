@@ -20,7 +20,7 @@ from runtime_state import snapshot
 from verification import metrics_report
 
 
-class ExecutionTests(unittest.TestCase):
+class ExecutionFixture(unittest.TestCase):
     def setUp(self) -> None:
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
@@ -60,6 +60,7 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "re
 """, encoding="utf-8")
         fake.chmod(0o700)
         env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.cache),
+                                      "AGY_ORCHESTRATOR_HOST_PROVIDER": "",
                                       "CLAUDE_BIN": str(fake), "CODEX_BIN": sys.executable,
                                       "AGY_BIN": str(base / "agy-unavailable"),
                                       "GEMINI_BIN": str(base / "gemini-unavailable")})
@@ -118,6 +119,9 @@ else:
         env.start()
         self.addCleanup(env.stop)
 
+
+
+class ExecutionTests(ExecutionFixture):
     def test_dispatch_skips_exhausted_codex_before_launch(self) -> None:
         self.install_codex_fixture(100)
         args = ["--task-type", "tests_fast"]
@@ -331,7 +335,8 @@ else:
             self.cli("run", "--provider", "codex", "--prompt", "test", "--dry-run", expected=2)
         self.cli("review", "--provider", "claude", "--effort", "low", "--dry-run", expected=2)
         self.cli("review", "--provider", "claude", "--author-provider", "claude", "--dry-run", expected=2)
-        review = self.cli("review", "--provider", "claude", "--dry-run")
+        self.cli("review", "--provider", "claude", "--dry-run", expected=2)
+        review = self.cli("review", "--provider", "claude", "--author-provider", "codex", "--dry-run")
         self.assertIn("high", review["cmd"])
         self.assertIn("--restricted", review["cmd"])
         with self.assertRaises(ValueError):
@@ -429,7 +434,7 @@ else:
         common = ["--provider", "claude", "--cwd", str(self.repo), "--compact"]
         self.cli("run", *common, "--prompt", "original-marker")
         self.cli("resume", "local", *common, "--prompt", "continue")
-        self.cli("review", *common)
+        self.cli("review", "--author-provider", "codex", *common)
         self.cli("run", *common, "--prompt", "skip", "--no-record-metrics")
         rows = {r["task_type"]: r for r in metrics_report()}
         self.assertEqual(set(rows), {"run", "resume", "review"})

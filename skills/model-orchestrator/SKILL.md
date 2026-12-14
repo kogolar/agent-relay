@@ -54,6 +54,14 @@ Use parallel --jobs-file FILE --compact only for independent jobs. Two workers c
 
 Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
+## Supervise a job
+
+Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
+
+Set --max-job-seconds for a dispatch deadline. The input token, output token and cost limits check reported usage before each retry. A single worker can exceed those limits. Inspect previous usage before starting a new job.
+
+For an interrupted or failed job, use recover with a fresh prompt and --verify-json. Use retry for a fresh session. Both create a new linked job. Check the original workspace first. Preserve the approved providers and the supervisor reserve.
+
 ## Recover
 
 Stop on permission, login, budget or rate limits. Never bypass approval or retry an exhausted provider. Report the reason, session ID and changed files. Wait only for a resumable session with a known reset under 30 minutes and work in progress. Otherwise prefer an approved fallback. Ask before transferring partial work. Review the packet before sharing it.

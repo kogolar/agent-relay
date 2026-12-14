@@ -1,0 +1,21 @@
+# Local job lifecycle
+
+## Context
+
+A late launch failure can hide completed work. Concurrent editors can change the same checkout.
+
+## Decision
+
+Store one versioned JSON snapshot per foreground job in the local cache. Update it atomically at each transition. Use a file lock to identify an active controller and a separate lock for each editing worktree. The controller handles cancellation of its own process group. Keep prompts, verifier commands and transcripts out of job history. Recovery requires fresh instructions and a trusted check.
+
+## Alternatives rejected
+
+A database and a permanent scheduler add installation and recovery work. Saving commands for automatic replay can repeat side effects.
+
+## Why
+
+The existing runner uses local JSON and POSIX locks. A stable job ID lets the supervisor inspect incomplete work after a restart.
+
+## Consequences
+
+Controllers must share a cache to coordinate. Detached provider sessions use their own lifecycle. Existing session and metrics records need no migration. Earlier runners ignore the jobs directory. Finish active jobs before rolling back.

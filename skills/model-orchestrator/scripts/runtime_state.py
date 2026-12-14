@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+from typing import Any
 from uuid import uuid4
 
 
@@ -61,7 +62,7 @@ def session_file(provider: str, session: str) -> Path:
     return get_cache_dir() / "sessions" / f"{key}.json"
 
 
-def session_settings(provider: str, session: str | None) -> dict[str, str]:
+def session_settings(provider: str, session: str | None) -> dict[str, Any]:
     if not session:
         return {}
     path = session_file(provider, session)

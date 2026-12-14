@@ -53,6 +53,44 @@ With retries enabled, only a successful worker followed by verifier exit code 1 
 
 For example, an approved three-attempt coding job can use Sonnet medium, Sonnet high and Astra high. Extreme jobs start at high. An explicit pinned benchmark may request a higher effort.
 
+### Supervise foreground jobs
+
+Set `AGY_ORCHESTRATOR_HOST_PROVIDER` or pass `--host-provider` on each command. The flag takes precedence. A Claude or Codex host selects CLI routes outside Antigravity. A Gemini host uses native Gemini. Without a host, legacy calls have no supervisor reserve. Set the host explicitly in automation.
+
+Use `plan` with the same arguments as `dispatch` to preview a job. It makes no live quota checks. A successful foreground worker returns a job ID in JSON. Use `--compact` for direct runs. A valid final answer is required. A dispatch also requires a passing verifier. Inspect the changes and results before acceptance.
+
+| Command | Action |
+| --- | --- |
+| `jobs` | List foreground jobs in the current cache. |
+| `status ID`, `watch ID` | Read a snapshot or follow state changes as JSON lines. |
+| `explain ID` | Show the recorded selection, attempts and stop reason. |
+| `cancel ID` | Ask the running controller to stop its worker or verifier. Check the final state. |
+| `accept ID`, `reject ID` | Decide a job in `awaiting_acceptance`. Neither command changes files or merges code. |
+| `recover ID` | Start one linked dispatch. Reuse the saved session when available. |
+| `retry ID` | Start one linked dispatch with a fresh session in the same directory. |
+
+Recovery and retry require a new prompt and a trusted verifier. They keep the saved model, effort, directory, provider limits and review restrictions. A new job gets its own usage allowance. Check the previous spend first. Use `--dry-run` to preview. Inspect the working directory before recovering an interrupted job. Confirm that the old worker has stopped.
+
+```bash
+python3 "$RUNNER" jobs
+python3 "$RUNNER" status "$JOB_ID"
+python3 "$RUNNER" explain "$JOB_ID"
+python3 "$RUNNER" recover "$JOB_ID" --prompt "Finish the remaining test fix." \
+  --verify-json '["python3","-m","unittest","discover","-s","skills/model-orchestrator/scripts"]' --dry-run
+```
+
+The runner stores local job records under `AGY_ORCHESTRATOR_CACHE_DIR/jobs`. The default directory is `~/.cache/agy-orchestrator/jobs`. These records contain paths, session IDs, routing decisions, usage and check status. They omit prompts, verifier commands and transcripts. The separate handoff packets can contain prompts and diffs. Review them before sharing. The `--no-record-metrics` flag affects the metrics report only.
+
+Foreground editors in one parallel batch queue on the Git worktree root. Separate controllers using the same cache reject an overlapping editor. The dispatch keeps ownership through verification and retries. Give independent editors separate worktrees to run concurrently. Detached sessions and native Gemini use their own lifecycle. Use `wait` for detached Claude jobs. It returns 0 for success, 1 for failure, 3 for blocked, 4 for quota, 5 for authentication, 6 for a missing session and 124 for timeout.
+
+### Dispatch limits
+
+Use `--max-job-seconds` to limit the combined worker and verification time across attempts. Planning time counts toward the limit. Setup operations such as quota reads can finish before the runner checks the deadline. The runner requests termination of the process group. If the OS denies this, it stops the direct child and warns you to check descendants. Dispatch returns 130 on cancellation and 124 on timeout.
+
+Use `--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` to limit retries. The runner checks cumulative reported usage between attempts. Missing usage stops the next attempt. One attempt can exceed a limit. Claude also receives the remaining dollar budget. The verifier can still run after the worker reaches a usage limit.
+
+Retries get a short diagnostic with recognized test names or error codes. Setup failures and repeated nonempty diagnostics stop retries. Inspect `attempts`, `skipped_attempts` and `stop_reason` even if a later provider fails to start.
+
 ### Compare models
 
 Use `--model` and `--effort` with `dispatch` to pin one attempt. Compare candidates on the same 30 to 50 tasks in fresh worktrees at the same commit. Use identical checks and include regression tests. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` per benchmark to keep results separate from normal jobs.

@@ -200,7 +200,8 @@ def parse_codex_jsonl(stdout: str) -> dict[str, Any] | None:
                 continue
             item_type = str(item.get("type") or "")
             if item_type == "agent_message" and isinstance(item.get("text"), str):
-                messages.append(item["text"])
+                if item.get("phase") != "commentary":
+                    messages.append(item["text"])
             elif item_type == "error" and isinstance(item.get("message"), str):
                 msg = item["message"]
                 # Non-fatal advisory warnings (e.g. skills context budget) are kept separate unless fatal

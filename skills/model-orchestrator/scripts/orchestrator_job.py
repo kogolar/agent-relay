@@ -21,7 +21,9 @@ from uuid import uuid4
 
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
+from job_state import ACTIVE, Job, control, load_job, run_process, workspace_root
+from verification import budget_stop, check_failure, job_status, outcome, worker_failure
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -111,6 +113,8 @@ def get_handoffs_dir() -> Path:
 
 
 def validate_provider(provider: str) -> str:
+    if not isinstance(provider, str):
+        raise ValueError("Provider must be a string.")
     cleaned = provider.strip().lower()
     if cleaned not in VALID_PROVIDERS:
         raise ValueError(
@@ -129,7 +133,8 @@ def enforce_not_nested_worker(*, allow_nested: bool = False) -> None:
 
 
 def validate_positive(value: int | float | None, name: str) -> None:
-    if value is not None and value <= 0:
+    if value is not None and (type(value) not in (int, float) or value <= 0 or
+                              (isinstance(value, float) and not math.isfinite(value))):
         raise ValueError(f"{name} must be greater than 0 (got {value}).")
 
 
@@ -894,64 +899,10 @@ def execute_subprocess(
     timeout: int | None = None,
     *,
     mark_as_worker: bool = False,
+    job: Job | None = None,
 ) -> dict[str, Any]:
-    start = time.monotonic()
-    env = None
-    if mark_as_worker:
-        env = dict(os.environ)
-        env[WORKER_ENV_FLAG] = "1"
-    try:
-        proc = subprocess.run(
-            cmd,
-            cwd=str(cwd),
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            env=env,
-            check=False,
-        )
-        duration = round(time.monotonic() - start, 3)
-        return {
-            "ok": proc.returncode == 0,
-            "returncode": proc.returncode,
-            "timed_out": False,
-            "duration_sec": duration,
-            "cwd": str(cwd),
-            "stdout": proc.stdout,
-            "stderr": proc.stderr,
-        }
-    except subprocess.TimeoutExpired as exc:
-        duration = round(time.monotonic() - start, 3)
-        stdout = (
-            exc.stdout.decode("utf-8", errors="replace")
-            if isinstance(exc.stdout, bytes)
-            else (exc.stdout or "")
-        )
-        stderr = (
-            exc.stderr.decode("utf-8", errors="replace")
-            if isinstance(exc.stderr, bytes)
-            else (exc.stderr or "")
-        )
-        return {
-            "ok": False,
-            "returncode": 124,
-            "timed_out": True,
-            "duration_sec": duration,
-            "cwd": str(cwd),
-            "stdout": stdout,
-            "stderr": stderr or f"Timed out after {timeout}s",
-        }
-    except OSError as exc:
-        duration = round(time.monotonic() - start, 3)
-        return {
-            "ok": False,
-            "returncode": 127,
-            "timed_out": False,
-            "duration_sec": duration,
-            "cwd": str(cwd),
-            "stdout": "",
-            "stderr": f"Failed to execute command: {exc}",
-        }
+    env = {**os.environ, WORKER_ENV_FLAG: "1"} if mark_as_worker else None
+    return run_process(cmd, cwd, env, timeout, job)
 
 
 def inspect_git_dirty_files(cwd: Path, *, limit: int = 100) -> list[str] | None:
@@ -1015,12 +966,38 @@ def recommend_limit_action(
     return "handoff_fallback"
 
 
+def restore_policy(saved: dict[str, Any], reserve: HostReserve) -> tuple[HostReserve, list[str] | None]:
+    permitted = saved.get("allowed_providers")
+    if permitted is not None and (not isinstance(permitted, list) or not permitted or
+                                  any(p not in VALID_PROVIDERS for p in permitted)):
+        raise ValueError("Invalid saved provider policy.")
+    host = saved.get("host_provider")
+    if host:
+        host = validate_provider(host)
+        if reserve.provider and reserve.provider != host:
+            raise ValueError("Supervisor differs from the original job.")
+        floor = saved.get("host_reserve_percent", 20)
+        if type(floor) is not int or not 0 <= floor <= 100:
+            raise ValueError("Invalid saved supervisor reserve.")
+        reserve = HostReserve(host, max(floor, reserve.percent) if reserve.provider else floor,
+                              reserve.allow_unknown)
+    return reserve, permitted
+
+
+def policy_fields(reserve: HostReserve, allowed: list[str] | None) -> dict[str, Any]:
+    return {"host_provider": reserve.provider, "host_reserve_percent": reserve.percent,
+            "allowed_providers": allowed}
+
+
 def suggest_fallback_models(provider: str, model: str | None, effort: str = "medium",
                             task: str | None = None, author: str | None = None,
                             complexity: str = "standard",
-                            host_reserve: HostReserve = HostReserve()) -> list[dict[str, Any]]:
+                            host_reserve: HostReserve = HostReserve(),
+                            allowed: list[str] | None = None, *, check_quota: bool = True,
+                            cwd: Path | None = None) -> list[dict[str, Any]]:
     report = route_report(task or infer_task(model), complexity, author, effort=effort,
-                          host_reserve=host_reserve)
+                          host_reserve=host_reserve, cwd=cwd, check_quota=check_quota,
+                          allowed_providers=[p for p in (allowed or VALID_PROVIDERS) if p != provider])
     return [item for item in report["fallback_chain"]
             if item["available"] and item["provider"] != provider]
 
@@ -1046,6 +1023,7 @@ def save_handoff_packet(
     complexity: str,
     restricted: bool,
     baseline: Snapshot | None,
+    policy: dict[str, Any],
 ) -> str:
     """Persist a compact mid-task Handoff Packet JSON file and return its path."""
     handoffs_dir = get_handoffs_dir()
@@ -1059,6 +1037,7 @@ def save_handoff_packet(
     diff_text = capture_git_diff(cwd, paths=paths)
 
     packet = {
+        **policy,
         "handoff_id": handoff_id,
         "created_at": datetime.now(timezone.utc).isoformat(),
         "source_provider": provider,
@@ -1106,6 +1085,8 @@ def extract_run_diagnostics(
     author: str | None = None,
     complexity: str = "standard",
     host_reserve: HostReserve = HostReserve(),
+    allowed: list[str] | None = None,
+    plain_text: bool = False,
 ) -> dict[str, Any]:
     """Normalize diagnostics across Claude and Codex runs, recording cooldowns and Handoff Packets."""
     rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr)
@@ -1114,8 +1095,21 @@ def extract_run_diagnostics(
     parsed_is_error = isinstance(parsed, dict) and (
         parsed.get("is_error") is True or parsed.get("type") == "error"
     )
+    response = parsed if isinstance(parsed, dict) else {}
+    answer = response.get("result")
+    structured = response.get("structured_output")
+    valid = bool((isinstance(answer, str) and answer.strip()) or
+                 (isinstance(structured, (dict, list)) and structured))
+    if plain_text:
+        valid = bool(stdout.strip())
+    elif provider == "codex":
+        valid = valid and bool(response.get("num_turns"))
+    elif provider == "gemini":
+        valid = valid and response.get("status") == "SUCCESS"
+    elif provider == "claude":
+        valid = valid and response.get("type", "result") == "result" and not response.get("error")
     effective_ok = (
-        (ok is not False)
+        valid and (ok is not False)
         and not parsed_is_error
         and not rate_info["rate_limited"]
         and not auth_info["auth_error"]
@@ -1205,7 +1199,8 @@ def extract_run_diagnostics(
                 reset_in_minutes=reset_in_minutes,
             )
 
-    fallbacks = (suggest_fallback_models(provider, model, effort, task, author, complexity, host_reserve)
+    fallbacks = (suggest_fallback_models(provider, model, effort, task, author, complexity, host_reserve,
+                                         allowed, cwd=cwd, check_quota=not timed_out)
                  if rate_info["rate_limited"] or auth_info["auth_error"] or budget_exceeded or timed_out else [])
     if (
         persist_state
@@ -1225,6 +1220,7 @@ def extract_run_diagnostics(
             resumable=resumable,
             dirty_files=dirty_files,
             fallbacks=fallbacks, task=task, author=author, complexity=complexity, baseline=baseline,
+            policy=policy_fields(host_reserve, allowed),
             restricted=restricted,
             failure_reason=rate_info.get("rate_limit_reason")
             or ("budget_exceeded" if budget_exceeded else "timed_out"),
@@ -1235,6 +1231,7 @@ def extract_run_diagnostics(
 
     return {
         "effective_ok": effective_ok,
+        "invalid_response": bool(ok and not valid),
         "provider": provider,
         "model": model,
         "effort": effort,
@@ -1370,6 +1367,8 @@ def execute_single_run(
     wrap_json: bool = True,
     record_as: str | None = None,
     recovery_task: tuple[str, list[str]] | None = None,
+    job: Job | None = None,
+    allowed: list[str] | None = None,
     route_quota: ProviderQuota | None = None,
     host_reserve: HostReserve = HostReserve(),
     task: str | None = None,
@@ -1379,17 +1378,22 @@ def execute_single_run(
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
-    require_cli_worker(host_reserve, prov)
     if continue_last and not (model and effort):
         raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
     saved = session_settings(prov, resume)
+    host_reserve, original = restore_policy(saved, host_reserve)
+    if original:
+        allowed = [p for p in (allowed or original) if p in original]
+    if allowed is not None and prov not in allowed:
+        raise ValueError("Provider outside original job policy.")
+    require_cli_worker(host_reserve, prov)
     if saved:
         task = saved.get("task") or task
         author = saved.get("author") or author
         complexity = saved.get("complexity") or complexity
         restricted = restricted or saved.get("restricted") == "yes"
     if task == "review":
-        if not author or author == prov:
+        if author not in VALID_PROVIDERS or author == prov:
             raise ValueError("Independent review requires a different author provider.")
         restricted = True
     effective_model, eff, cwd = execution_settings(prov, model, effort, resume, cwd, extra_args)
@@ -1405,7 +1409,11 @@ def execute_single_run(
             raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
     guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
                                lean=lean, dry_run=dry_run, route_quota=route_quota)
-    with guard:
+    independent = job is None
+    if not job and not dry_run:
+        job = Job(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
+                  author=author, complexity=complexity, **policy_fields(host_reserve, allowed))
+    with guard, (job.track() if job and independent else nullcontext()):
         if worktree:
             if resume or continue_last:
                 raise ValueError("Resume in the existing worktree.")
@@ -1519,8 +1527,13 @@ def execute_single_run(
                 preview["gemini_backend"] = resolved_gemini_backend
             return 0, preview
 
+        assert job is not None
+        if not restricted and not (prov == "codex" and sandbox == "read-only"):
+            job.claim(cwd)
+        job.update("running", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
+                   session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
         baseline = snapshot(cwd)
-        result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True)
+        result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True, job=job)
         if prov == "claude":
             parsed = maybe_parse_json(result["stdout"])
         elif prov == "codex":
@@ -1542,11 +1555,13 @@ def execute_single_run(
             original_prompt=recovery_task[0] if recovery_task else prompt,
             skills=recovery_task[1] if recovery_task else skills,
             persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
-            host_reserve=host_reserve,
+            host_reserve=host_reserve, allowed=allowed,
+            plain_text=prov == "claude" and output_format == "text",
             restricted=restricted or sandbox == "read-only",
         )
         if diag["resumable"]:
             atomic_json(session_file(prov, diag["session_id"]), {
+                **policy_fields(host_reserve, allowed),
                 "cwd": str(cwd), "model": effective_model, "effort": eff,
                 "task": task or "", "author": author or "", "complexity": complexity,
                 "restricted": "yes" if restricted or sandbox == "read-only" else "no",
@@ -1565,7 +1580,20 @@ def execute_single_run(
         if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
             payload["stdout"] = parsed.get("result") or result["stdout"]
         payload.update(diag)
+        if payload["invalid_response"] and not payload["stderr"]:
+            payload["stderr"] = "Worker returned no complete final response. Inspect the provider output."
         payload["resumed"] = bool(resume or continue_last)
+        payload["job_id"] = job.key
+        payload["outcome"] = outcome(payload)
+        if prov == "claude" and output_format == "text" and effective_ok:
+            payload["outcome"]["summary"] = result["stdout"]
+        if independent:
+            record = attempt_record(payload, None)
+            reason = worker_failure(payload)
+            payload["status"] = job_status(reason)
+            job.update(payload["status"], attempts=[record], stop_reason=reason,
+                       session_id=diag["session_id"], resumable=diag["resumable"],
+                       changed_files=diag["dirty_files"], handoff_file=diag["handoff_file"])
         if record_as:
             save_metrics(record_as, [attempt_record(payload, None)])
         rc = 0 if effective_ok else int(result["returncode"] or 1)
@@ -1577,9 +1605,11 @@ def compact_result(payload: dict[str, Any]) -> dict[str, Any]:
     if payload.get("dry_run"):
         return payload
     compact = {key: value for key, value in payload.items() if key not in ("parsed", "stdout")}
+    if "outcome" in compact:
+        compact["outcome"] = {k: v for k, v in compact["outcome"].items() if k != "summary"}
     parsed = payload.get("parsed")
-    if isinstance(parsed, dict) and parsed.get("result"):
-        compact["result"] = parsed["result"]
+    if isinstance(parsed, dict) and (parsed.get("structured_output") or parsed.get("result")):
+        compact["result"] = parsed.get("structured_output") or parsed["result"]
     else:
         compact["result"] = (payload.get("stdout") or "")[-2000:]
     if not payload.get("ok") and isinstance(parsed, dict):
@@ -1713,13 +1743,16 @@ def cmd_handoff(args: argparse.Namespace) -> int:
 
     cwd = resolve_dir(args.cwd or packet.get("cwd"))
     args.restricted = args.restricted or bool(packet.get("restricted"))
+    args.host_reserve, allowed = restore_policy(packet, args.host_reserve)
+    if allowed is not None and args.provider not in allowed:
+        raise ValueError("Handoff provider outside original job policy.")
     source = validate_provider(packet.get("source_provider") or "")
     task = packet.get("task_type") or infer_task(packet.get("source_model"))
     author = packet.get("author_provider")
     complexity = packet.get("complexity", "standard")
     effort = validate_effort(args.effort or packet.get("source_effort"))
     candidates = suggest_fallback_models(source, packet.get("source_model"), effort, task, author, complexity,
-                                         args.host_reserve)
+                                         args.host_reserve, allowed, check_quota=not args.dry_run, cwd=cwd)
     match = next((item for item in candidates if item["provider"] == args.provider), None)
     if task == "review" and author == args.provider:
         raise ValueError("The author cannot provide the independent review.")
@@ -1734,7 +1767,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         provider=args.provider,
         host_reserve=args.host_reserve,
         cwd=cwd,
-        prompt=handoff_prompt,
+        prompt=handoff_prompt, allowed=allowed,
         model=args.model or (match["model"] if match else None),
         effort=effort, task=task, author=author, complexity=complexity,
         skills=skills,
@@ -1808,6 +1841,10 @@ def parse_bg_session_id(output: str) -> str | None:
 def cmd_bg(args: argparse.Namespace) -> int:
     """Launch a detached Claude background session (`claude --bg`)."""
     enforce_not_nested_worker(allow_nested=getattr(args, "allow_nested", False))
+    saved = session_settings("claude", args.resume)
+    args.host_reserve, allowed = restore_policy(saved, args.host_reserve)
+    if allowed and "claude" not in allowed:
+        raise ValueError("Claude is outside the saved provider policy.")
     if args.host_reserve.protects("claude"):
         raise HostQuotaBlocked("Use a foreground worker to share the Claude host quota pool.")
     validate_positive(args.timeout, "--timeout")
@@ -1816,7 +1853,7 @@ def cmd_bg(args: argparse.Namespace) -> int:
                                             resolve_dir(args.cwd), args.extra_arg)
     if args.fallback_model:
         check_model("claude", args.fallback_model, effort, {})
-    if session_settings("claude", args.resume).get("restricted") == "yes":
+    if saved.get("restricted") == "yes":
         args.restricted = True
     if args.worktree:
         if args.resume:
@@ -1907,7 +1944,8 @@ def cmd_bg(args: argparse.Namespace) -> int:
             reset_in_minutes=reset_min,
         )
     if session_id and effective_ok:
-        atomic_json(session_file("claude", session_id), {"cwd": str(cwd), "model": model, "effort": effort,
+        atomic_json(session_file("claude", session_id), {**saved, **policy_fields(args.host_reserve, allowed),
+                                                       "cwd": str(cwd), "model": model, "effort": effort,
                                                        "restricted": "yes" if args.restricted else "no"})
     payload = {
         "ok": effective_ok,
@@ -1944,6 +1982,12 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
+        if "restricted" in item and type(item["restricted"]) is not bool:
+            raise ValueError(f"Job at index {idx} needs a boolean restricted flag.")
+        if "timeout" in item and type(item["timeout"]) is not int:
+            raise ValueError(f"Job at index {idx} needs an integer timeout.")
+        validate_positive(item.get("timeout"), "timeout")
+        validate_positive(item.get("max_budget_usd"), "max_budget_usd")
         if not item.get("prompt") and not item.get("prompt_file") and not item.get("resume"):
             raise ValueError(
                 f"Job at index {idx} must include 'prompt', 'prompt_file', or 'resume'."
@@ -2003,6 +2047,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             }
         )
 
+    queues: dict[Path, threading.Lock] = {}
+    for plan in plans:
+        if not plan["restricted"] and not plan["worktree"]:
+            root = workspace_root(plan["cwd"])
+            plan["queue"] = queues.setdefault(root, threading.Lock())
     if args.dry_run:
         previews = []
         for plan in plans:
@@ -2035,6 +2084,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 extra_args=plan["extra_args"],
                 dry_run=True,
             )
+            preview["serialized_workspace"] = "queue" in plan
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
             previews.append(preview)
@@ -2058,6 +2108,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             breakers[prov].set()
 
     def run_one(plan: dict[str, Any]) -> dict[str, Any]:
+        with plan.get("queue", nullcontext()):
+            return run_queued(plan)
+
+    def run_queued(plan: dict[str, Any]) -> dict[str, Any]:
         prov = plan["provider"]
         if breakers[prov].is_set():
             with breaker_lock:
@@ -2397,8 +2451,10 @@ def cmd_route(args: argparse.Namespace) -> int:
 def dispatch_plan(args: argparse.Namespace, cwd: Path,
                   quota_reads: dict[str, ProviderQuota]) -> list[tuple[str, str, str]]:
     task = args.task_type
+    args.selection = []
     if args.model:
         provider = MODEL_CATALOG[args.model]["provider"]
+        args.selection.append({"model": args.model, "reason": "explicit_pin"})
         if provider not in args.allow_provider:
             raise ValueError("The pinned model requires an allowed provider.")
         require_cli_worker(args.host_reserve, provider)
@@ -2417,6 +2473,11 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
                               allowed_providers=args.allow_provider, cwd=cwd,
                               check_quota=not args.dry_run, quota_reads=quota_reads,
                               host_reserve=args.host_reserve)
+        args.selection.append({
+            "task": task_type, "complexity": complexity, "reason": report["reason"],
+            "candidates": [{k: row[k] for k in ("model", "effort", "available", "shares_host_quota",
+                                                  "unavailable_reason")} for row in report["fallback_chain"]],
+        })
         return report["fallback_chain"]
 
     routes = candidates(task, args.complexity)
@@ -2451,6 +2512,15 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
 def cmd_dispatch(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
     validate_positive(args.timeout, "--timeout")
+    validate_positive(args.max_job_seconds, "--max-job-seconds")
+    started = time.monotonic()
+    limits = {}
+    for field in ("input_tokens", "output_tokens", "cost_usd"):
+        cap = getattr(args, "max_" + field)
+        if cap is not None:
+            if cap <= 0 or (isinstance(cap, float) and not math.isfinite(cap)):
+                raise ValueError(f"Invalid limit for {field}.")
+            limits[field] = cap
     verify = verification_command(args.verify_json)
     cwd = resolve_dir(args.cwd)
     prompt = read_prompt(args.prompt, args.prompt_file)
@@ -2467,48 +2537,93 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
         else:
             resolve_codex_bin()
     if args.dry_run:
-        print(json.dumps({"dry_run": True, "plan": plan, "verify": verify}, indent=2))
+        print(json.dumps({"dry_run": True, "plan": plan, "verify": verify, "selection": args.selection,
+                          "limits": limits, "max_job_seconds": args.max_job_seconds,
+                          **policy_fields(args.host_reserve, args.allow_provider)}, indent=2))
         return 0
-    attempts = []
-    original_prompt = prompt
+    job = Job(task=args.task_type, author=args.author_provider, complexity=args.complexity,
+              restricted=args.restricted or args.task_type == "review", cwd=str(cwd),
+              plan=plan, selection=args.selection, limits=limits, max_job_seconds=args.max_job_seconds,
+              parent_job=getattr(args, "parent_job", None), **policy_fields(args.host_reserve, args.allow_provider))
+    job.start = started
+    attempts: list[dict[str, Any]] = []
     worker: dict[str, Any] = {}
     check = None
     skipped_attempts = []
-    retry_note = ("The local verification check failed. Inspect the changes and correct the failure. "
-                  "Preserve valid edits. The orchestrator will run the check.")
-    for provider, model, effort in plan:
-        resume = None
-        if attempts:
-            if (worker.get("resumable") and worker["provider"] == provider and worker["model"] == model
-                    and Path(worker["cwd"]).resolve() == cwd):
-                resume = worker["session_id"]
-            prompt = retry_note if resume else original_prompt + "\n" + retry_note
-        try:
-            rc, worker = execute_single_run(
-                provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
-                task=args.task_type, author=args.author_provider, complexity=args.complexity,
-                resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
-                worktree=args.worktree if not attempts else None,
-                route_quota=quota_reads.get(provider) if not attempts else None,
-                host_reserve=args.host_reserve,
-                recovery_task=(original_prompt, args.skill),
-                restricted=args.restricted or args.task_type == "review",
-                include_default_guardrails=True, timeout=args.timeout,
-            )
-        except (HostQuotaBlocked, QuotaExhausted) as exc:
-            if not attempts or not args.host_reserve.protects(provider):
-                raise
-            skipped_attempts.append({"provider": provider, "model": model, "effort": effort,
-                                     "reason": str(exc)})
-            continue
-        cwd = Path(worker["cwd"]).resolve()
-        check = execute_subprocess(verify, cwd, timeout=args.timeout) if rc == 0 else None
-        attempts.append({**attempt_record(worker, check), "verification_expected": True})
-        if not check or check["returncode"] != 1:
-            break
-    if args.record_metrics:
-        save_metrics(args.task_type, attempts)
-    verified = attempts[-1]["verified"]
+    original_prompt = prompt
+    seen: set[str] = set()
+    note = ""
+    reason = None
+    with job.track():
+        for provider, model, effort in plan:
+            if stop := job.stop_reason():
+                reason = stop
+                break
+            resume = getattr(args, "recovery_session", None)
+            if attempts:
+                if (worker.get("resumable") and worker["provider"] == provider and worker["model"] == model
+                        and Path(worker["cwd"]).resolve() == cwd):
+                    resume = worker["session_id"]
+                retry = note + " Correct the failure. Preserve valid edits. The supervisor will verify again."
+                prompt = retry if resume else original_prompt + "\n" + retry
+            try:
+                remaining = limits.get("cost_usd")
+                if remaining is not None:
+                    remaining -= sum(a["cost_usd"] for a in attempts)
+                rc, worker = execute_single_run(
+                    provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
+                    task=args.task_type, author=args.author_provider, complexity=args.complexity,
+                    resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
+                    worktree=args.worktree if not attempts else None,
+                    route_quota=quota_reads.get(provider) if not attempts else None,
+                    host_reserve=args.host_reserve, allowed=args.allow_provider, job=job,
+                    recovery_task=(original_prompt, args.skill), max_budget_usd=remaining,
+                    restricted=job.data["restricted"], include_default_guardrails=True, timeout=args.timeout,
+                )
+            except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
+                quota_error = isinstance(exc, (QuotaExhausted, HostQuotaBlocked))
+                reason = "rate_limited" if quota_error else "execution_error"
+                if not attempts:
+                    job.update(job_status(reason), stop_reason=reason)
+                    raise
+                skipped_attempts.append({"provider": provider, "model": model, "effort": effort,
+                                         "reason": str(exc)})
+                if quota_error:
+                    continue
+                break
+            cwd = Path(worker["cwd"]).resolve()
+            record = {**attempt_record(worker, None), "verification_expected": True}
+            attempts.append(record)
+            changed = list(dict.fromkeys((job.data.get("changed_files") or []) + (worker.get("dirty_files") or [])))
+            job.update("verifying" if rc == 0 else "running", attempts=attempts,
+                       session_id=worker.get("session_id"), resumable=worker.get("resumable"),
+                       changed_files=changed, handoff_file=worker.get("handoff_file"))
+            check = execute_subprocess(verify, cwd, timeout=args.timeout, job=job) if rc == 0 else None
+            reason = worker_failure(worker)
+            if check:
+                record.update(attempt_record(worker, check), verification_expected=True)
+                reason, fingerprint, note = check_failure(check)
+                if fingerprint and (check["stdout"].strip() or check["stderr"].strip()):
+                    record["failure_id"] = fingerprint
+                    if fingerprint in seen:
+                        reason = "repeated_failure"
+                    seen.add(fingerprint)
+                if "outcome" in worker:
+                    worker["outcome"]["checks"].append({"exit_code": check["returncode"], "passed": check["ok"]})
+            record["failure"] = reason
+            record["budget_status"] = budget_stop(attempts, limits)
+            if args.record_metrics:
+                save_metrics(args.task_type, attempts, job_id=job.key)
+            if reason != "verification_failed" or len(attempts) >= len(plan):
+                break
+            limit_reason = record["budget_status"]
+            if limit_reason:
+                reason = limit_reason
+                break
+            job.update("retry_pending", attempts=attempts)
+        verified = bool(attempts and attempts[-1]["verified"])
+        job.update(job_status(reason), attempts=attempts, verified=verified,
+                   stop_reason=reason, skipped_attempts=skipped_attempts)
     if not args.full_output:
         worker = compact_result(worker)
         if check:
@@ -2518,11 +2633,73 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
                     check.pop(stream, None)
                 elif len(check[stream]) > 2000:
                     check[stream] = "[truncated]\n" + check[stream][-2000:]
-    payload = {"verified": verified, "attempts": attempts, "worker": worker, "verification": check}
+    payload = {"job_id": job.key, "status": job.data["status"], "stop_reason": reason,
+               "verified": verified, "attempts": attempts, "worker": worker, "verification": check}
     if skipped_attempts:
         payload["skipped_attempts"] = skipped_attempts
     print(json.dumps(payload, indent=2))
+    if job.data["status"] == "timed_out":
+        return 124
+    if reason == "cancelled":
+        return 130
     return 0 if verified else 1
+
+
+def cmd_jobs(args: argparse.Namespace) -> int:
+    enforce_not_nested_worker()
+    if args.subcommand == "jobs":
+        paths = (get_cache_dir() / "jobs").glob("*.json")
+        jobs = sorted((load_job(path.stem) for path in paths), key=lambda row: row["started_at"], reverse=True)
+        print(json.dumps(jobs, indent=2))
+        return 0
+    if args.subcommand in ("recover", "retry"):
+        previous = load_job(args.job_id)
+        if previous["status"] in ACTIVE or previous["status"] in ("completed", "awaiting_acceptance"):
+            raise ValueError("This job is not eligible for recovery.")
+        if not previous.get("model") or not previous.get("cwd"):
+            raise ValueError("No previous worker available. Start a new dispatch.")
+        reserve, permitted = restore_policy(previous, args.host_reserve)
+        provider = validate_provider(previous["provider"])
+        if permitted is not None and provider not in permitted:
+            raise ValueError("Worker is outside the original provider policy.")
+        task = previous["task"]
+        if task not in TASK_ROUTES:
+            task = infer_task(previous["model"])
+        argv = ["dispatch", "--task-type", task, "--allow-provider", provider,
+                "--model", previous["model"], "--effort", previous["effort"],
+                "--cwd", previous["cwd"], "--verify-json", args.verify_json]
+        if previous.get("author"):
+            argv.extend(["--author-provider", previous["author"]])
+        if previous.get("restricted"):
+            argv.append("--restricted")
+        continuation = build_parser().parse_args(argv)
+        continuation.prompt = args.prompt
+        continuation.prompt_file = args.prompt_file
+        continuation.host_reserve = reserve
+        continuation.dry_run = args.dry_run
+        continuation.allow_provider = permitted or [provider]
+        continuation.complexity = previous.get("complexity", "standard")
+        continuation.parent_job = args.job_id
+        continuation.max_job_seconds = previous.get("max_job_seconds")
+        for field in ("input_tokens", "output_tokens", "cost_usd"):
+            setattr(continuation, "max_" + field, previous.get("limits", {}).get(field))
+        if args.subcommand == "recover" and previous.get("resumable"):
+            continuation.recovery_session = previous.get("session_id")
+        return cmd_dispatch(continuation)
+    last = None
+    while True:
+        job = control(args.job_id, args.subcommand)
+        if args.subcommand == "explain":
+            print(json.dumps({key: job.get(key) for key in (
+                "job_id", "task", "host_provider", "allowed_providers", "selection", "plan",
+                "provider", "model", "effort", "attempts", "skipped_attempts", "status", "stop_reason")}, indent=2))
+            return 0
+        if job != last:
+            print(json.dumps(job), flush=True)
+            last = job
+        if args.subcommand != "watch" or job["status"] not in ACTIVE:
+            return 0
+        time.sleep(0.25)
 
 
 def cmd_metrics(args: argparse.Namespace) -> int:
@@ -2835,7 +3012,17 @@ def cmd_wait(args: argparse.Namespace) -> int:
         "sessions": ordered,
     }
     print(json.dumps(output, indent=2))
-    return 124 if timed_out else 0
+    if timed_out:
+        return 124
+    if output["has_blocked"]:
+        return 3
+    if output["has_rate_limited"]:
+        return 4
+    if output["has_auth_error"]:
+        return 5
+    if any(item["state"] == "not_found" for item in ordered):
+        return 6
+    return 0 if all(item["state"] in {"completed", "succeeded", "done"} for item in ordered) else 1
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
@@ -2890,6 +3077,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     cwd = resolve_dir(args.cwd)
     prov = validate_provider(args.provider)
     enforce_not_nested_worker()
+    routing_chain("review", "standard", args.author_provider)
     if args.author_provider == prov:
         raise ValueError("Choose a reviewer from a different provider.")
     model, eff, cwd = execution_settings(prov, args.model or (
@@ -2923,13 +3111,22 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
-    with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd):
-        res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
-    parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
-    diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,
-                                   ok=res["ok"], stdout=res["stdout"], stderr=res["stderr"],
-                                   timed_out=res["timed_out"], host_reserve=args.host_reserve)
-    res["ok"] = diag["effective_ok"]
+    job = Job(task="review", restricted=True, author=args.author_provider, complexity="standard",
+              **policy_fields(args.host_reserve, [prov]))
+    with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
+        job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)
+        res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True, job=job)
+        parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
+        diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,
+                                       ok=res["ok"], stdout=res["stdout"], stderr=res["stderr"],
+                                       timed_out=res["timed_out"], host_reserve=args.host_reserve,
+                                       task="review", author=args.author_provider, allowed=[prov])
+        res.update(ok=diag["effective_ok"], job_id=job.key)
+        row = {**res, **diag, "parsed": parsed}
+        res["outcome"] = outcome(row)
+        reason = worker_failure(row)
+        res["status"] = job_status(reason)
+        job.update(res["status"], attempts=[attempt_record(row, None)], stop_reason=reason)
     if args.record_metrics:
         save_metrics("review", [attempt_record({**res, **diag}, None)])
     if args.compact:
@@ -3106,7 +3303,20 @@ def build_parser() -> argparse.ArgumentParser:
     p_route.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS)
     p_route.set_defaults(func=cmd_route)
 
-    dispatch = sub.add_parser("dispatch", help="Run a routed job and verify the result.")
+    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain"):
+        command = sub.add_parser(action, help=f"{action.capitalize()} local foreground jobs.")
+        command.set_defaults(func=cmd_jobs)
+        if action != "jobs":
+            command.add_argument("job_id")
+        if action in ("recover", "retry"):
+            command.add_argument("--verify-json", required=True)
+            command.add_argument("--prompt")
+            command.add_argument("--prompt-file")
+            command.add_argument("--dry-run", action="store_true")
+            command.add_argument("--host-provider", choices=VALID_PROVIDERS)
+            command.add_argument("--host-reserve-percent", type=int, choices=range(101), metavar="0..100")
+            command.add_argument("--allow-unknown-host-quota", action="store_true")
+    dispatch = sub.add_parser("dispatch", aliases=["plan"], help="Run a routed job and verify the result.")
     dispatch.add_argument("--task-type", choices=sorted(TASK_ROUTES), required=True)
     dispatch.add_argument("--complexity", choices=("standard", "complex", "extreme"), default="standard")
     dispatch.add_argument("--author-provider", choices=VALID_PROVIDERS)
@@ -3116,6 +3326,10 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--verify-json", required=True, help="Trusted local command as JSON argv. Exit 1 retries.")
     dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3), default=1)
     dispatch.add_argument("--timeout", type=int, default=900)
+    dispatch.add_argument("--max-job-seconds", type=int)
+    dispatch.add_argument("--max-input-tokens", type=int)
+    dispatch.add_argument("--max-output-tokens", type=int)
+    dispatch.add_argument("--max-job-cost-usd", dest="max_cost_usd", type=float)
     dispatch.add_argument("--prompt")
     dispatch.add_argument("--prompt-file")
     dispatch.add_argument("--cwd")
@@ -3282,11 +3496,22 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
+        if args.subcommand == "plan":
+            args.dry_run = True
         if hasattr(args, "host_provider"):
+            if not args.host_provider:
+                host = os.environ.get("AGY_ORCHESTRATOR_HOST_PROVIDER")
+                if host:
+                    args.host_provider = validate_provider(host)
             if not args.host_provider and (args.host_reserve_percent is not None or args.allow_unknown_host_quota):
                 raise ValueError("Supply --host-provider with host quota options.")
             reserve = args.host_reserve_percent if args.host_reserve_percent is not None else HostReserve().percent
             args.host_reserve = HostReserve(args.host_provider, reserve, args.allow_unknown_host_quota)
+            if args.subcommand == "route":
+                if args.host_provider == "gemini" and args.outside_antigravity:
+                    raise ValueError("Gemini supervision requires native Antigravity.")
+                if args.host_provider in ("claude", "codex"):
+                    args.outside_antigravity = True
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"Error: {exc}", file=sys.stderr)
