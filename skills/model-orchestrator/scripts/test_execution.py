@@ -76,6 +76,105 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "re
             return {}
         return json.loads(out.getvalue())
 
+
+    def install_codex_fixture(self, used_percent: int) -> None:
+        fake = self.repo.parent / "codex"
+        fake.write_text(
+            "#!" + sys.executable + "\n" + f"used_percent = {used_percent}\n" + """
+import json
+from pathlib import Path
+import sys
+
+if sys.argv[1] == "app-server":
+    init = json.loads(input())
+    assert init["method"] == "initialize"
+    print(json.dumps({"id": init["id"], "result": {}}), flush=True)
+    assert json.loads(input())["method"] == "initialized"
+    request = json.loads(input())
+    assert request["method"] == "account/rateLimits/read"
+    print(json.dumps({"method": "test/notification"}), flush=True)
+    print(json.dumps({"id": request["id"], "result": {
+        "rateLimits": {"primary": {"usedPercent": used_percent, "windowDurationMins": 300}}
+    }}), flush=True)
+else:
+    Path("codex-started").touch()
+    print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "done"}}))
+    print(json.dumps({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}}))
+""",
+            encoding="utf-8",
+        )
+        fake.chmod(0o700)
+        env = patch.dict(os.environ, {"CODEX_BIN": str(fake)})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def test_dispatch_skips_exhausted_codex_before_launch(self) -> None:
+        self.install_codex_fixture(100)
+        args = ["--task-type", "tests_fast"]
+        route = self.cli("route", *args)
+        codex = route["fallback_chain"][0]
+        self.assertEqual(codex["quota"]["status"], "exhausted")
+        self.assertFalse(codex["available"])
+        result = self.cli("dispatch", *args, "--allow-provider", "codex", "--allow-provider", "claude",
+                          "--cwd", str(self.repo), "--prompt", "edit",
+                          "--verify-json", json.dumps([sys.executable, "-c", "pass"]))
+        self.assertEqual(result["worker"]["provider"], "claude")
+        self.assertFalse((self.repo / "codex-started").exists())
+
+    def test_run_blocks_exhausted_codex_before_worktree_creation(self) -> None:
+        self.install_codex_fixture(100)
+        self.cli("run", "--provider", "codex", "--cwd", str(self.repo), "--prompt", "edit",
+                 "--worktree", "blocked", expected=2)
+        self.assertFalse((self.repo / "codex-started").exists())
+        self.assertEqual(subprocess.check_output(["git", "worktree", "list", "--porcelain"],
+                                                 cwd=self.repo, text=True).count("worktree "), 1)
+
+    def test_pinned_dispatch_checks_quota_before_creating_worktree(self) -> None:
+        self.install_codex_fixture(100)
+        self.cli("dispatch", "--task-type", "tests_fast", "--model", "gpt-6.2-sol",
+                 "--allow-provider", "codex", "--cwd", str(self.repo), "--prompt", "edit",
+                 "--worktree", "blocked", "--verify-json", '["true"]', expected=2)
+        self.assertEqual(subprocess.check_output(["git", "worktree", "list", "--porcelain"],
+                                                 cwd=self.repo, text=True).count("worktree "), 1)
+
+    def test_dispatch_verifies_inside_the_worker_worktree(self) -> None:
+        result = self.cli("dispatch", "--task-type", "coding", "--allow-provider", "claude",
+                          "--cwd", str(self.repo), "--prompt", "edit", "--worktree", "isolated",
+                          "--verify-json", json.dumps([sys.executable, "-c",
+                          "from pathlib import Path; assert Path('app.py').read_text() == 'medium'"]))
+        self.assertTrue(result["verified"])
+        self.assertEqual((self.repo / "app.py").read_text(), "initial")
+
+    def test_run_starts_codex_when_quota_remains(self) -> None:
+        self.install_codex_fixture(10)
+        self.cli("run", "--provider", "codex", "--cwd", str(self.repo), "--prompt", "edit", "--wrap-json")
+        self.assertTrue((self.repo / "codex-started").exists())
+
+    def test_parallel_skips_exhausted_codex_and_runs_claude(self) -> None:
+        self.install_codex_fixture(100)
+        jobs = [{"provider": provider, "cwd": str(self.repo), "prompt": "edit"}
+                for provider in ("codex", "claude")]
+        result = self.cli("parallel", "--jobs-json", json.dumps(jobs), expected=1)
+        self.assertEqual(result["succeeded"], 1)
+        self.assertEqual(result["rate_limited_jobs"][0]["failure_stage"], "before_start")
+        self.assertTrue(result["jobs"][0]["skipped"])
+        self.assertFalse((self.repo / "codex-started").exists())
+
+    def test_route_skips_exhausted_antigravity_gemini_pool(self) -> None:
+        fake = self.repo.parent / "agy"
+        payload = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+            {"buckets": [{"id": "gemini-weekly", "remaining_fraction": 0}]},
+            {"buckets": [{"id": "3p-weekly", "remaining_fraction": 1}]},
+        ]}}}
+        fake.write_text("#!" + sys.executable + "\nimport sys\n"
+                        + "assert sys.argv[1:] == ['usage', '--json']\n"
+                        + f"print({json.dumps(payload)!r})\n", encoding="utf-8")
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {"AGY_BIN": str(fake)}):
+            result = self.cli("route", "--outside-antigravity", "--task-type", "ui_prototype")
+        self.assertEqual(result["fallback_chain"][0]["quota"]["status"], "exhausted")
+        self.assertEqual(result["selected"]["provider"], "claude")
+
     def test_isolated_changes_and_resume(self) -> None:
         result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",
                           "claude-opus-5-5", "--effort", "high", "--worktree", "my-job",

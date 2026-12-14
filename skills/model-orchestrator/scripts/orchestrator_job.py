@@ -33,6 +33,7 @@ import threading
 import time
 from typing import Any
 
+from provider_quota import ProviderQuota, QuotaExhausted, read_provider_quota, require_quota
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
@@ -1333,6 +1334,7 @@ def execute_single_run(
     wrap_json: bool = True,
     record_as: str | None = None,
     recovery_task: tuple[str, list[str]] | None = None,
+    route_quota: ProviderQuota | None = None,
     task: str | None = None,
     author: str | None = None,
     complexity: str = "standard",
@@ -1355,12 +1357,22 @@ def execute_single_run(
     effective_model, eff, cwd = execution_settings(prov, model, effort, resume, cwd, extra_args)
     if fallback_model:
         check_model("claude", fallback_model, eff, {})
+    runner_bin = None
+    resolved_gemini_backend = None
+    if prov == "codex":
+        runner_bin = resolve_codex_bin()
+    elif prov == "gemini":
+        resolved_gemini_backend, runner_bin = select_gemini_backend(gemini_backend)
+        if resolved_gemini_backend != "agy":
+            raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
+    if runner_bin and not dry_run and not extra_args:
+        quota = route_quota if route_quota is not None else read_provider_quota(prov, runner_bin, cwd, lean=lean)
+        require_quota(prov, quota)
     if worktree:
         if resume or continue_last:
             raise ValueError("Resume in the existing worktree.")
         cwd = prepare_tree(cwd, worktree, dry_run)
         worktree = None
-    resolved_gemini_backend: str | None = None
 
     skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
         skills,
@@ -1417,9 +1429,9 @@ def execute_single_run(
             extra_args=extra_args,
         )
     elif prov == "codex":
-        codex_bin = resolve_codex_bin()
+        assert runner_bin is not None
         cmd = build_codex_command(
-            codex_bin=codex_bin,
+            codex_bin=runner_bin,
             prompt=final_prompt,
             model=effective_model,
             effort=eff,
@@ -1439,22 +1451,19 @@ def execute_single_run(
             extra_args=extra_args,
         )
     else:
-        resolved_gemini_backend, gbin = select_gemini_backend(gemini_backend)
-        if resolved_gemini_backend == "agy":
-            cmd = build_agy_command(
-                agy_bin=gbin,
-                prompt=final_prompt,
-                model=effective_model,
-                effort=eff,
-                restricted=restricted,
-                add_dirs=add_dirs,
-                resume=resume,
-                lean=lean,
-                json_schema=json_schema,
-                extra_args=extra_args,
-            )
-        else:
-            raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
+        assert runner_bin is not None
+        cmd = build_agy_command(
+            agy_bin=runner_bin,
+            prompt=final_prompt,
+            model=effective_model,
+            effort=eff,
+            restricted=restricted,
+            add_dirs=add_dirs,
+            resume=resume,
+            lean=lean,
+            json_schema=json_schema,
+            extra_args=extra_args,
+        )
 
     if dry_run:
         preview: dict[str, Any] = {
@@ -2101,6 +2110,14 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             plan = futures[future]
             try:
                 results.append(future.result())
+            except QuotaExhausted as exc:
+                results.append({
+                    "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
+                    "model": plan["model"], "effort": plan["effort"], "cwd": str(plan["cwd"]),
+                    "ok": False, "returncode": None, "skipped": True, "skip_reason": str(exc),
+                    "rate_limited": True, "rate_limit_reason": str(exc), "failure_stage": "before_start",
+                    "recommended_action": "fallback_now",
+                })
             except Exception as exc:  # pragma: no cover
                 results.append(
                     {
@@ -2255,7 +2272,12 @@ def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> d
 
 
 def route_report(task: str, complexity: str = "standard", author: str | None = None,
-                 outside: bool = True, effort: str | None = None) -> dict[str, Any]:
+                 outside: bool = True, effort: str | None = None, *,
+                 allowed_providers: list[str] | None = None, cwd: Path | None = None,
+                 check_quota: bool = True,
+                 quota_reads: dict[str, ProviderQuota] | None = None) -> dict[str, Any]:
+    if quota_reads is None:
+        quota_reads = {}
     chain, default = routing_chain(task, complexity, author)
     level = validate_effort(effort or default)
     cooldowns = load_active_cooldowns()
@@ -2266,31 +2288,40 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
         provider = info["provider"]
         reason = None
         backend = None
+        runner_bin = None
+        quota = ProviderQuota()
         try:
+            if allowed_providers is not None and provider not in allowed_providers:
+                raise ValueError(f"{provider} is outside the allowed provider list.")
             check_model(provider, model, level, cache)
             if provider in cooldowns:
                 raise ValueError(f"{provider} is on cooldown.")
             if provider == "claude":
                 resolve_claude_bin()
             elif provider == "codex":
-                resolve_codex_bin()
+                runner_bin = resolve_codex_bin()
             elif outside:
-                backend, _ = select_gemini_backend(cooldowns=cooldowns)
+                backend, runner_bin = select_gemini_backend(cooldowns=cooldowns)
                 if backend != "agy":
                     raise ValueError("Gemini CLI cannot enforce the requested reasoning effort. Use agy.")
+            if runner_bin and check_quota:
+                if provider not in quota_reads:
+                    quota_reads[provider] = read_provider_quota(provider, runner_bin, cwd or Path.cwd())
+                quota = quota_reads[provider]
+                require_quota(provider, quota)
         except (ValueError, FileNotFoundError, RuntimeError) as exc:
             reason = str(exc)
         candidates.append({
             **info, "model": model, "effort": level, "available": reason is None,
             "execution": "cli" if outside else info["execution"],
             "antigravity_tier": None if outside else info.get("antigravity_tier"),
-            "gemini_backend": backend, "unavailable_reason": reason,
+            "gemini_backend": backend, "unavailable_reason": reason, "quota": quota.report(),
         })
     selected = next((item for item in candidates if item["available"]), None)
     return {
         "task_type": task, "complexity": complexity, "author_provider": author,
         "environment": "outside_antigravity" if outside else "antigravity",
-        "reason": "First eligible candidate in local preference order. Remote access is unverified.",
+        "reason": "First eligible candidate in preference order. Quota is a snapshot.",
         "selected": selected, "fallback_chain": candidates, "active_cooldowns": cooldowns,
     }
 
@@ -2298,14 +2329,15 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
 def cmd_route(args: argparse.Namespace) -> int:
     report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity)
     if args.compact and report["selected"]:
-        fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier")
+        fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier", "quota")
         print(json.dumps({"selected": {key: report["selected"][key] for key in fields}}))
     else:
         print(json.dumps(report, indent=2))
     return 0 if report["selected"] else 1
 
 
-def dispatch_plan(args: argparse.Namespace) -> list[tuple[str, str, str]]:
+def dispatch_plan(args: argparse.Namespace, cwd: Path,
+                  quota_reads: dict[str, ProviderQuota]) -> list[tuple[str, str, str]]:
     task = args.task_type
     if args.model:
         provider = MODEL_CATALOG[args.model]["provider"]
@@ -2321,32 +2353,36 @@ def dispatch_plan(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         return [(provider, args.model, level)]
     if args.effort:
         raise ValueError("Use --model to pin an effort for a single attempt.")
-    report = route_report(task, args.complexity, args.author_provider)
-    eligible = [item for item in report["fallback_chain"]
-                if item["available"] and item["provider"] in args.allow_provider]
+    def candidates(task_type: str, complexity: str, effort: str | None = None) -> list[dict[str, Any]]:
+        report = route_report(task_type, complexity, args.author_provider, effort=effort,
+                              allowed_providers=args.allow_provider, cwd=cwd,
+                              check_quota=not args.dry_run, quota_reads=quota_reads)
+        return report["fallback_chain"]
+
+    routes = candidates(task, args.complexity)
+    eligible = [item for item in routes if item["available"]]
     if not eligible:
-        raise ValueError("No eligible provider. Check route --outside-antigravity and cooldowns.")
+        reasons = dict.fromkeys(item["unavailable_reason"] for item in routes
+                                if item["provider"] in args.allow_provider)
+        detail = " ".join(reason for reason in reasons if reason)
+        raise ValueError(f"No eligible provider. {detail}".rstrip())
     first = eligible[0]
     plan = [(first["provider"], first["model"], first["effort"])]
     if args.max_attempts == 1:
         return plan
     if args.complexity == "extreme" or task == "extreme_debug":
-        higher = route_report(task, args.complexity, args.author_provider, effort="xhigh")
-        eligible = [item for item in higher["fallback_chain"]
-                    if item["available"] and item["provider"] in args.allow_provider]
+        eligible = [item for item in candidates(task, args.complexity, "xhigh") if item["available"]]
     elif first["effort"] == "medium":
-        high = route_report(task, "complex", args.author_provider)
-        eligible = [item for item in high["fallback_chain"]
-                    if item["available"] and item["provider"] in args.allow_provider]
+        eligible = [item for item in candidates(task, "complex") if item["available"]]
     for item in eligible:
         step = (item["provider"], item["model"], item["effort"])
         if step not in plan:
             plan.append(step)
     if task in ("coding", "tests_fast") and first["effort"] == "medium" and len(plan) >= 3:
-        advanced = route_report("architecture_refactor" if task == "tests_fast" else "migration_terminal")
-        alternate = next((item for item in advanced["fallback_chain"]
-                          if item["available"] and item["provider"] in args.allow_provider
-                          and item["provider"] != first["provider"]), None)
+        advanced = candidates("architecture_refactor" if task == "tests_fast" else "migration_terminal",
+                              "standard")
+        alternate = next((item for item in advanced
+                          if item["available"] and item["provider"] != first["provider"]), None)
         if alternate:
             plan[2] = (alternate["provider"], alternate["model"], alternate["effort"])
     return plan[:args.max_attempts]
@@ -2358,7 +2394,8 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     verify = verification_command(args.verify_json)
     cwd = resolve_dir(args.cwd)
     prompt = read_prompt(args.prompt, args.prompt_file)
-    plan = dispatch_plan(args)
+    quota_reads: dict[str, ProviderQuota] = {}
+    plan = dispatch_plan(args, cwd, quota_reads)
     if args.model:
         provider, model, effort = plan[0]
         execution_settings(provider, model, effort, None, cwd, None)
@@ -2372,8 +2409,6 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "plan": plan, "verify": verify}, indent=2))
         return 0
-    if args.worktree:
-        cwd = prepare_tree(cwd, args.worktree, False)
     attempts = []
     original_prompt = prompt
     worker: dict[str, Any] = {}
@@ -2391,10 +2426,13 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
             provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
             task=args.task_type, author=args.author_provider, complexity=args.complexity,
             resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
+            worktree=args.worktree if not attempts else None,
+            route_quota=quota_reads.get(provider) if not attempts else None,
             recovery_task=(original_prompt, args.skill),
             restricted=args.restricted or args.task_type == "review",
             include_default_guardrails=True, timeout=args.timeout,
         )
+        cwd = Path(worker["cwd"]).resolve()
         check = execute_subprocess(verify, cwd, timeout=args.timeout) if rc == 0 else None
         attempts.append({**attempt_record(worker, check), "verification_expected": True})
         if not check or check["returncode"] != 1:
@@ -2814,6 +2852,8 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
+    if prov == "codex":
+        require_quota(prov, read_provider_quota(prov, cmd[0], cwd))
     res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
     diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,

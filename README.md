@@ -27,6 +27,8 @@ The router checks local CLI availability, the Codex model cache, model effort li
 - Use `--author-provider` for independent reviews. The router excludes that provider even when all other providers are unavailable.
 - Use `resume` with a session ID. The runner restores the saved directory, model and effort. For older sessions, supply the original directory, model and effort.
 - Use `--worktree` for parallel editing. The runner creates a detached Git worktree from HEAD under the local cache. Uncommitted changes stay in the original directory. Keep the reported path until you integrate your changes.
+- Routing checks live included quota through the Codex app server and the Antigravity CLI. It skips a provider that reports exhaustion and selects the next allowed model. An explicit run stops before launch if the provider reports exhaustion. The `route` response includes each candidate's quota status, remaining percentage, and reset time when available.
+- Quota reads use the provider CLI's existing sign-in and time out after five seconds for Codex or 15 seconds for Antigravity. Exact exhaustion blocks a launch. A failed or unsupported read gives `unknown`, so the provider can still run. Claude and native Gemini inside Antigravity use the local cooldown check. Dry runs use local checks. Explicit worker arguments that can change the account or backend skip the live read.
 - A rate limit stops the worker. Follow the reported recommendation. Wait only for a resumable session with a known reset under 30 minutes. Review the handoff packet before sharing it with another provider.
 
 ## Verified execution

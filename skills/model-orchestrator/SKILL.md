@@ -18,7 +18,8 @@ Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outsid
 ## Choose a job
 
 - Prefer one direct runner call. Reserve a model-worker subagent for a separate context. Honor the requested provider. Use only approved providers.
-- Use route --task-type TYPE --compact for the local recommendation. Types include orchestration, ui_prototype, coding, tests_fast, scan_triage, visual_budget, migration_terminal, architecture_refactor, security_long_context, review and extreme_debug.
+- Use route --task-type TYPE --compact for the routing recommendation. Types include orchestration, ui_prototype, coding, tests_fast, scan_triage, visual_budget, migration_terminal, architecture_refactor, security_long_context, review and extreme_debug.
+- Routing skips providers with a local cooldown or a supported CLI that reports exhausted included quota. Codex and outside-Antigravity Gemini support live quota reads. An unknown quota can still route. The full route report shows why a model was skipped. Dry runs use local checks.
 - Never use low. Use medium for routine work. Use high for complex or extreme jobs. Reserve xhigh or max for extreme cases after high fails or on explicit request.
 - Use a separate review only for high-risk changes or by request. Supply --author-provider and choose a different reviewer. Use --restricted for read-only jobs.
 - Keep lean mode. Use --skill NAME only for a necessary skill. Check compatibility with skills search. Use --full-context only for required MCP servers or plugins.

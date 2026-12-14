@@ -173,6 +173,7 @@ class CodexJsonlAndDiagnosticsTests(unittest.TestCase):
         )
 
 
+@mock.patch.object(oj, "read_provider_quota", new=lambda *args, **kwargs: oj.ProviderQuota())
 class CooldownRoutingAndHandoffTests(unittest.TestCase):
     def test_cooldown_persistence_and_route_skip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -495,6 +496,7 @@ class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
             # Explicit override allowed
             oj.enforce_not_nested_worker(allow_nested=True)
 
+    @mock.patch.object(oj, "read_provider_quota", new=lambda *args, **kwargs: oj.ProviderQuota())
     @mock.patch.object(oj, "resolve_claude_bin", new=lambda: "claude")
     def test_route_outside_antigravity_skips_cooled_gemini_without_api_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -1,0 +1,200 @@
+"""Read quota through the same provider CLIs that launch workers."""
+from __future__ import annotations
+
+import asyncio
+from dataclasses import dataclass
+from datetime import datetime, timezone
+import json
+from pathlib import Path
+import subprocess
+
+from worker_output import maybe_parse_json
+
+
+CODEX_QUOTA_TIMEOUT = 5
+AGY_QUOTA_TIMEOUT = 15
+
+
+@dataclass(frozen=True)
+class QuotaWindow:
+    name: str
+    remaining_percent: float
+    resets_at: datetime | None
+
+    def report(self) -> dict[str, str | float | None]:
+        return {
+            "name": self.name,
+            "remaining_percent": self.remaining_percent,
+            "resets_at": self.resets_at.isoformat() if self.resets_at else None,
+        }
+
+
+@dataclass(frozen=True)
+class ProviderQuota:
+    windows: tuple[QuotaWindow, ...] = ()
+    denied: bool = False
+
+    @property
+    def status(self) -> str:
+        if self.denied or any(window.remaining_percent == 0 for window in self.windows):
+            return "exhausted"
+        return "reported" if self.windows else "unknown"
+
+    def report(self) -> dict[str, object]:
+        return {"status": self.status, "windows": [window.report() for window in self.windows]}
+
+    def unavailable_reason(self, provider: str) -> str | None:
+        if self.status != "exhausted":
+            return None
+        empty = [window for window in self.windows if window.remaining_percent == 0]
+        if not empty:
+            return f"{provider} reports that included usage is unavailable."
+        detail = ", ".join(
+            f"{window.name} resets at {window.resets_at.isoformat()}"
+            if window.resets_at else window.name for window in empty
+        )
+        return f"{provider} quota exhausted ({detail})."
+
+
+class QuotaExhausted(ValueError):
+    """The provider reported exhaustion before the worker started."""
+
+
+def require_quota(provider: str, quota: ProviderQuota) -> None:
+    reason = quota.unavailable_reason(provider)
+    if reason:
+        raise QuotaExhausted(reason)
+
+
+def _mapping(value: object) -> dict[str, object]:
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value: object, maximum: float) -> float | None:
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= maximum:
+        return float(value)
+    return None
+
+
+def _reset_time(value: object) -> datetime | None:
+    try:
+        if type(value) is int and value > 0:
+            return datetime.fromtimestamp(value, tz=timezone.utc)
+        if isinstance(value, str):
+            parsed = datetime.fromisoformat(value.removesuffix("Z") + "+00:00"
+                                            if value.endswith("Z") else value)
+            if parsed.tzinfo is not None and parsed.year > 1970:
+                return parsed.astimezone(timezone.utc)
+    except (ValueError, OverflowError, OSError):
+        return None
+    return None
+
+
+def parse_codex_quota(result: object) -> ProviderQuota:
+    data = _mapping(result)
+    # Catalogued Codex models use the ordinary account bucket. Other product buckets
+    # can be exhausted independently.
+    buckets = _mapping(data.get("rateLimitsByLimitId"))
+    bucket = _mapping(buckets.get("codex")) or _mapping(data.get("rateLimits"))
+    if bucket.get("limitId") not in (None, "codex"):
+        bucket = {}
+    windows = []
+    for key in ("primary", "secondary"):
+        window = _mapping(bucket.get(key))
+        used = _number(window.get("usedPercent"), 100)
+        if used is not None:
+            duration = window.get("windowDurationMins")
+            name = f"{duration}-minute window" if type(duration) is int and duration > 0 else key
+            windows.append(QuotaWindow(name, 100 - used, _reset_time(window.get("resetsAt"))))
+    spend = _mapping(bucket.get("individualLimit"))
+    remaining = _number(spend.get("remainingPercent"), 100)
+    if remaining is not None:
+        windows.append(QuotaWindow("spend limit", remaining, _reset_time(spend.get("resetsAt"))))
+    denied = data.get("ordinaryUsageAllowed") is False or bucket.get("spendControlReached") is True
+    return ProviderQuota(tuple(windows), denied)
+
+
+def parse_agy_quota(result: object) -> ProviderQuota:
+    root = _mapping(result)
+    command = _mapping(root.get("command"))
+    groups = _mapping(command.get("data")).get("groups")
+    if root.get("status") != "SUCCESS" or command.get("name") != "usage" or not isinstance(groups, list):
+        return ProviderQuota()
+    windows = []
+    for group in groups:
+        buckets = _mapping(group).get("buckets")
+        if not isinstance(buckets, list):
+            continue
+        for item in buckets:
+            bucket = _mapping(item)
+            # Ignore other pools such as Antigravity's hosted Claude and GPT models.
+            bucket_id = bucket.get("id")
+            if not isinstance(bucket_id, str):
+                continue
+            name = {"gemini-5h": "5-hour window", "gemini-weekly": "weekly window"}.get(bucket_id)
+            remaining = _number(bucket.get("remaining_fraction"), 1)
+            if name is not None and remaining is not None:
+                windows.append(QuotaWindow(name, 100 * remaining, _reset_time(bucket.get("reset_time"))))
+    return ProviderQuota(tuple(windows))
+
+
+async def _rpc_result(reader: asyncio.StreamReader, request_id: int) -> object:
+    while line := await reader.readline():
+        message = _mapping(json.loads(line))
+        if type(message.get("id")) is int and message["id"] == request_id:
+            return message.get("result")
+    return None
+
+
+async def _read_codex_account(binary: str, cwd: Path, lean: bool) -> object:
+    command = [binary, "app-server", "--listen", "stdio://"]
+    if lean:
+        # The app server has no --ignore-user-config flag. Lean exec uses the built-in provider.
+        command.extend(["-c", 'model_provider="openai"', "--disable", "plugins", "--disable", "apps"])
+    process = await asyncio.create_subprocess_exec(
+        *command, cwd=cwd, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, limit=1024 * 1024,
+    )
+    try:
+        assert process.stdin is not None and process.stdout is not None
+        initialize = {
+            "id": 0, "method": "initialize",
+            "params": {"clientInfo": {"name": "model_orchestrator", "version": "1"}},
+        }
+        process.stdin.write((json.dumps(initialize) + "\n").encode())
+        await process.stdin.drain()
+        if await _rpc_result(process.stdout, 0) is None:
+            return None
+        process.stdin.write(
+            b'{"method":"initialized"}\n{"id":1,"method":"account/rateLimits/read"}\n'
+        )
+        await process.stdin.drain()
+        return await _rpc_result(process.stdout, 1)
+    finally:
+        if process.returncode is None:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+        await process.communicate()
+
+
+async def _codex_account_with_timeout(binary: str, cwd: Path, lean: bool) -> object:
+    return await asyncio.wait_for(_read_codex_account(binary, cwd, lean), CODEX_QUOTA_TIMEOUT)
+
+
+def read_provider_quota(provider: str, binary: str, cwd: Path, *, lean: bool = True) -> ProviderQuota:
+    try:
+        if provider == "codex":
+            return parse_codex_quota(asyncio.run(_codex_account_with_timeout(binary, cwd, lean)))
+        if provider == "gemini":
+            result = subprocess.run(
+                [binary, "usage", "--json"], cwd=cwd, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=AGY_QUOTA_TIMEOUT, check=False,
+            )
+            if result.returncode == 0:
+                return parse_agy_quota(maybe_parse_json(result.stdout.decode("utf-8")))
+    except (OSError, ValueError, TimeoutError, asyncio.TimeoutError, subprocess.TimeoutExpired):
+        # A failed quota operation is unknown. Raw CLI output can contain account data.
+        return ProviderQuota()
+    return ProviderQuota()
