@@ -35,7 +35,7 @@ python3 skills/model-orchestrator/scripts/orchestrator_job.py route --task-type 
 
 ## Adding or Updating Models
 
-1. Update `MODEL_CATALOG`, `TASK_ROUTES`, and `suggest_fallback_models()` in `skills/model-orchestrator/scripts/orchestrator_job.py`.
+1. Update `MODEL_CATALOG`, `TASK_ROUTES` and `LIMITS` in `skills/model-orchestrator/scripts/routing.py`.
 2. Keep `rules/AGENTS.md`, `agents/model-worker.md`, `skills/model-orchestrator/SKILL.md`, and `README.md` in sync.
 3. Add or update unit tests in `skills/model-orchestrator/scripts/test_orchestrator_job.py`.
 4. Never commit personal paths, local cache files, API keys, or secrets.

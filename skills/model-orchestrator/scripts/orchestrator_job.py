@@ -17,6 +17,8 @@ Uses Python standard library only.
 from __future__ import annotations
 
 import argparse
+from uuid import uuid4
+
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta, timezone
 import json
@@ -30,10 +32,23 @@ import threading
 import time
 from typing import Any
 
+from shared_skills import discover_skills, resolve_skills_for_injection
+from worker_output import (
+    _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
+    extract_claude_usage, maybe_parse_json, parse_agy_json, parse_codex_jsonl,
+)
+from verification import attempt_record, metrics_report, save_metrics, verification_command
+from routing import (
+    DEFAULT_EFFORT, DEFAULT_MODEL_BY_PROVIDER, MODEL_CATALOG, TASK_ROUTES,
+    check_model, routing_chain, validate_effort, infer_task,
+)
+from runtime_state import (
+    Snapshot, atomic_json, changed_files, cooldown_lock, get_cache_dir,
+    prepare_tree, session_file, session_settings, snapshot,
+)
+
 VALID_PROVIDERS = ("claude", "codex", "gemini")
 VALID_GEMINI_BACKENDS = ("auto", "agy", "gemini-cli")
-VALID_EFFORTS = ("medium", "high", "xhigh", "max")
-DEFAULT_EFFORT = "medium"
 WAIT_RESUME_THRESHOLD_MINUTES = 30
 WORKER_ENV_FLAG = "AGY_ORCHESTRATOR_WORKER"
 
@@ -75,249 +90,11 @@ DEFAULT_GUARDRAILS = (
 
 ACTIVE_BG_STATES = {"running", "working", "starting", "queued", "active"}
 
-# Exact verified late-2026 model catalog
-MODEL_CATALOG: dict[str, dict[str, Any]] = {
-    # Native Antigravity Gemini 4 models
-    "gemini-4-hydrogen": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "flash",
-        "display_name": "Gemini 4 Hydrogen",
-        "input_per_1m": 1.50,
-        "output_per_1m": 7.50,
-    },
-    "gemini-4-neon": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "inherit",
-        "display_name": "Gemini 4 Neon",
-        "input_per_1m": 3.00,
-        "output_per_1m": 15.00,
-    },
-    "gemini-4-carbon": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "pro",
-        "display_name": "Gemini 4 Carbon",
-        "input_per_1m": 4.00,
-        "output_per_1m": 20.00,
-    },
-    # Claude CLI models
-    "claude-haiku-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Haiku 5.5",
-        "input_per_1m": 0.10,
-        "output_per_1m": 0.50,
-    },
-    "claude-sonnet-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Sonnet 5.5",
-        "input_per_1m": 2.00,
-        "output_per_1m": 10.00,
-    },
-    "claude-opus-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Opus 5.5",
-        "input_per_1m": 8.00,
-        "output_per_1m": 40.00,
-    },
-    "claude-fable-5-2": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Fable 5.2",
-        "input_per_1m": None,
-        "output_per_1m": None,
-    },
-    # Codex CLI / OpenAI GPT-6 models
-    "gpt-6-luna": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6 Luna",
-        "input_per_1m": 0.10,
-        "output_per_1m": 0.50,
-    },
-    "gpt-6.1-terra": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.1 Terra",
-        "input_per_1m": 1.00,
-        "output_per_1m": 5.00,
-    },
-    "gpt-6.2-sol": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.2 Sol",
-        "input_per_1m": 2.00,
-        "output_per_1m": 10.00,
-    },
-    "gpt-6.3-astra": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.3 Astra",
-        "input_per_1m": 8.00,
-        "output_per_1m": 40.00,
-    },
-}
-
-DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
-    "claude": "claude-sonnet-5-5",
-    "codex": "gpt-6.2-sol",
-    "gemini": "gemini-4-neon",
-}
-
-TASK_ROUTES: dict[str, dict[str, Any]] = {
-    "orchestration": {
-        "effort": "medium",
-        "reason": "Native Gemini 4 Neon has zero CLI overhead and direct access to Antigravity tools, MCP, GCP/Firebase, and git.",
-        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
-    },
-    "ui_prototype": {
-        "effort": "medium",
-        "reason": "Native Gemini 4 Neon excels at rapid multimodal UI/CSS/SVG prototyping; Claude Sonnet 5.5 backs stateful UI logic.",
-        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.1-terra"],
-    },
-    "coding": {
-        "effort": "medium",
-        "reason": "Claude Sonnet 5.5 leads multi-file coding and low-regression debugging loops; GPT-6.2 Sol is a fast equal-cost peer.",
-        "chain": ["claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon"],
-    },
-    "tests_fast": {
-        "effort": "medium",
-        "reason": "GPT-6.2 Sol delivers fast, economical unit tests, scripts, and parallel coding batches.",
-        "chain": ["gpt-6.2-sol", "claude-sonnet-5-5", "gemini-4-hydrogen"],
-    },
-    "scan_triage": {
-        "effort": "medium",
-        "reason": "Claude Haiku 5.5 and GPT-6 Luna ($0.10/$0.50) handle scans, extraction, and triage cheaply with a medium reasoning floor.",
-        "chain": ["claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"],
-    },
-    "visual_budget": {
-        "effort": "medium",
-        "reason": "GPT-6.1 Terra ($1/$5) is tuned for visual understanding and screenshot inspection at half mid-tier cost.",
-        "chain": ["gpt-6.1-terra", "gemini-4-neon", "claude-sonnet-5-5"],
-    },
-    "migration_terminal": {
-        "effort": "high",
-        "reason": "GPT-6.3 Astra leads terminal automation, large code migrations, and data/math pipelines with low token burn per task.",
-        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-    "architecture_refactor": {
-        "effort": "high",
-        "reason": "Claude Opus 5.5 excels at clean multi-file architectural refactors and nuanced iterative design.",
-        "chain": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-carbon"],
-    },
-    "security_long_context": {
-        "effort": "high",
-        "reason": "Native Gemini 4 Carbon leads cybersecurity vulnerability auditing and deep 1M-token long-context retrieval.",
-        "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
-    },
-    "review": {
-        "effort": "high",
-        "reason": "Cross-provider second-opinion review catches blind spots from the authoring model.",
-        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-    "extreme_debug": {
-        "effort": "xhigh",
-        "reason": "Reserved for extreme deadlocks, gnarly concurrency, security proofs, or bugs where high reasoning failed.",
-        "chain": ["claude-fable-5-2", "gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-}
-
-RATE_LIMIT_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"\b(?:you'?ve\s+hit\s+your|hit\s+your|exceeded\s+your|reached\s+your)\s+(?:(?:usage|spending|claude|chatgpt|codex|session|5-hour|weekly|monthly|extra\s+usage)\s+)?limit\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:usage|spending|claude|codex|5-hour|weekly|monthly)\s+(?:limit|cap)\s+(?:reached|exceeded)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\blimit\s+reached\s*[·•-]\s*resets\b", re.IGNORECASE),
-    re.compile(
-        r"\b(?:rate_limit_error|rate_limit_exceeded|usage_limit_reached|rate\s+limit\s+(?:exceeded|reached)|too\s+many\s+requests)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(
-        r"\b(?:credit\s+balance\s+is\s+too\s+low|insufficient[_\s](?:credits|quota|funds)|quota[_\s]exceeded|out\s+of\s+(?:credits|(?:extra\s+)?usage)|no\s+(?:claude|codex|openai)?\s*credits\s+remaining)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\boverloaded_error\b", re.IGNORECASE),
-    re.compile(
-        r"(?:\b(?:http|status|error)\s*[:=]?\s*(?:402|429|529)\b|\b(?:429|529)\b[^\n]{0,60}\b(?:rate|limit|too\s+many|quota|throttl|overload))",
-        re.IGNORECASE,
-    ),
-)
-
-RATE_LIMIT_ERROR_CODES = {
-    "rate_limit",
-    "rate_limit_error",
-    "rate_limit_exceeded",
-    "usage_limit_reached",
-    "overloaded_error",
-    "billing_error",
-    "quota_exceeded",
-    "insufficient_quota",
-    "insufficient_credits",
-}
-
-RATE_LIMIT_HTTP_STATUSES = {402, 429, 529}
-
-AUTH_ERROR_PATTERNS: tuple[re.Pattern[str], ...] = (
-    re.compile(
-        r"\b(?:not\s+logged\s+in|please\s+run\s+(?:/login|claude\s+auth\s+login|codex\s+login)|authentication_error|invalid[_\s-]api[_\s-]?key|oauth\s+token\s+(?:expired|invalid|revoked)|unauthorized|login\s+required)\b",
-        re.IGNORECASE,
-    ),
-    re.compile(r"\b(?:http|status|error)\s*[:=]?\s*401\b", re.IGNORECASE),
-)
-
-AUTH_ERROR_CODES = {
-    "authentication_error",
-    "invalid_api_key",
-    "unauthorized",
-    "not_logged_in",
-}
-
-BUDGET_ERROR_SUBTYPES = {
-    "error_max_budget_usd",
-    "max_budget_usd",
-}
-
 CODEX_APPROVAL_BLOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bapproval\s+request(?:s)?\s+(?:rejected|denied|blocked)\b", re.IGNORECASE),
     re.compile(r"\bcommand\s+(?:rejected|denied)\s+by\s+(?:approval|policy|reviewer)\b", re.IGNORECASE),
     re.compile(r"\brequires\s+user\s+approval\b", re.IGNORECASE),
 )
-
-CLAUDE_ONLY_SKILL_NAMES = {
-    "claude-code-expert",
-    "claude-code-guide",
-    "claude-in-chrome-troubleshooting",
-    "claude-monitor",
-    "claude-settings-audit",
-    "claude-speed-reader",
-}
-
-CLAUDE_ONLY_CONTENT_MARKERS = (
-    "mcp__claude-in-chrome__",
-    "~/.claude/settings.json",
-    ".claude/settings.json",
-    "claude_job.py",
-    "claude-code-hooks",
-)
-
-CONTAINER_SYMLINK_SKIP = {"claude-local", "claude-synced", "claude-marketplaces"}
-
-
-def get_cache_dir() -> Path:
-    """Return the orchestrator runtime cache directory."""
-    override = os.environ.get("AGY_ORCHESTRATOR_CACHE_DIR")
-    if override:
-        return Path(override).expanduser().resolve()
-    return (Path.home() / ".cache" / "agy-orchestrator").resolve()
-
 
 def get_cooldowns_path() -> Path:
     return get_cache_dir() / "cooldowns.json"
@@ -325,21 +102,6 @@ def get_cooldowns_path() -> Path:
 
 def get_handoffs_dir() -> Path:
     return get_cache_dir() / "handoffs"
-
-
-def validate_effort(effort: str | None) -> str:
-    """Validate reasoning effort, strictly forbidding `low`."""
-    resolved = (effort or DEFAULT_EFFORT).strip().lower()
-    if resolved == "low":
-        raise ValueError(
-            "Reasoning effort 'low' is forbidden by orchestrator policy. "
-            "Use 'medium' (default), 'high', or reserve 'xhigh'/'max' for extreme problems."
-        )
-    if resolved not in VALID_EFFORTS:
-        raise ValueError(
-            f"Invalid reasoning effort '{effort}'. Allowed values: {', '.join(VALID_EFFORTS)}."
-        )
-    return resolved
 
 
 def validate_provider(provider: str) -> str:
@@ -460,6 +222,8 @@ def select_gemini_backend(
     active_cd = cooldowns if cooldowns is not None else load_active_cooldowns()
     agy_cooled = ("gemini" in active_cd) or ("agy" in active_cd)
 
+    if choice == "agy" and agy_cooled:
+        raise RuntimeError("Antigravity is on cooldown.")
     if choice == "agy":
         return "agy", resolve_agy_bin()
 
@@ -489,7 +253,7 @@ def select_gemini_backend(
             pass
 
     if agy_bin:
-        return "agy", agy_bin
+        raise RuntimeError("Antigravity is on cooldown.")
 
     raise FileNotFoundError(
         "No usable outside-Antigravity Gemini CLI backend found. "
@@ -559,7 +323,7 @@ def slugify(text: str) -> str:
 
 def read_codex_models_cache(cache_path: Path | None = None) -> dict[str, Any]:
     """Read available Codex models from ~/.codex/models_cache.json."""
-    target = cache_path or (Path.home() / ".codex" / "models_cache.json")
+    target = cache_path or (Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "models_cache.json")
     if not target.is_file():
         return {
             "exists": False,
@@ -583,6 +347,8 @@ def read_codex_models_cache(cache_path: Path | None = None) -> dict[str, Any]:
         }
 
     models_list = raw.get("models", []) if isinstance(raw, dict) else []
+    if not isinstance(models_list, list):
+        return {"exists": True, "path": str(target), "error": "Invalid Codex model list."}
     visible: list[str] = []
     all_slugs: list[str] = []
     details: dict[str, dict[str, Any]] = {}
@@ -596,10 +362,10 @@ def read_codex_models_cache(cache_path: Path | None = None) -> dict[str, Any]:
         vis = entry.get("visibility")
         if vis != "hide":
             visible.append(slug)
-        efforts = [
-            e.get("effort") if isinstance(e, dict) else str(e)
-            for e in (entry.get("supported_reasoning_levels") or [])
-        ]
+        levels = entry.get("supported_reasoning_levels") or []
+        if not isinstance(levels, list):
+            return {"exists": True, "path": str(target), "error": "Invalid Codex effort list."}
+        efforts = [e.get("effort") if isinstance(e, dict) else str(e) for e in levels]
         details[slug] = {
             "visibility": vis,
             "default_reasoning_level": entry.get("default_reasoning_level"),
@@ -701,10 +467,10 @@ def load_active_cooldowns(*, now: datetime | None = None) -> dict[str, dict[str,
         return {}
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return {}
+    except (OSError, json.JSONDecodeError) as exc:
+        raise RuntimeError("Cannot load cooldowns. Check the cache file.") from exc
     if not isinstance(data, dict):
-        return {}
+        raise ValueError("Invalid cooldown data.")
 
     current = now or datetime.now(timezone.utc)
     if current.tzinfo is None:
@@ -762,257 +528,33 @@ def record_cooldown(
         current = current.replace(tzinfo=timezone.utc)
     path = get_cooldowns_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    existing = load_active_cooldowns(now=current)
-    entry = {
-        "provider": provider,
-        "reason": (reason or "rate_limited")[:240],
-        "recorded_at": current.isoformat(),
-        "reset_at": reset_at,
-        "reset_in_minutes": reset_in_minutes,
-    }
-    existing[provider] = entry
-    path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-    return entry
+    with cooldown_lock():
+        existing = load_active_cooldowns(now=current)
+        entry = {
+            "provider": provider,
+            "reason": (reason or "rate_limited")[:240],
+            "recorded_at": current.isoformat(),
+            "reset_at": reset_at,
+            "reset_in_minutes": reset_in_minutes,
+        }
+        existing[provider] = entry
+        atomic_json(path, existing)
+        return entry
 
 
 def clear_cooldowns(provider: str | None = None) -> dict[str, Any]:
     """Clear all or one provider's cooldown."""
     path = get_cooldowns_path()
-    if not path.is_file():
-        return {"cleared": provider or "all", "remaining": {}}
-    if provider is None:
-        path.unlink(missing_ok=True)
-        return {"cleared": "all", "remaining": {}}
-    existing = load_active_cooldowns()
-    existing.pop(provider, None)
-    path.write_text(json.dumps(existing, indent=2), encoding="utf-8")
-    return {"cleared": provider, "remaining": existing}
-
-
-# ---------------------------------------------------------------------------
-# On-demand shared skill discovery & injection
-# ---------------------------------------------------------------------------
-
-
-def parse_skill_frontmatter(text: str) -> tuple[dict[str, str], str]:
-    """Split optional YAML frontmatter from a SKILL.md document."""
-    if not text.startswith("---"):
-        return {}, text
-    lines = text.splitlines()
-    end_idx = None
-    for idx in range(1, min(len(lines), 80)):
-        if lines[idx].strip() == "---":
-            end_idx = idx
-            break
-    if end_idx is None:
-        return {}, text
-
-    meta: dict[str, str] = {}
-    current_key: str | None = None
-    for line in lines[1:end_idx]:
-        if ":" in line and not line.startswith((" ", "\t")):
-            key, val = line.split(":", 1)
-            key = key.strip()
-            val = val.strip().strip('"').strip("'")
-            if val in (">-", ">", "|", "|-"):
-                val = ""
-            meta[key] = val
-            current_key = key
-        elif current_key and line.startswith((" ", "\t")):
-            meta[current_key] = (meta[current_key] + " " + line.strip()).strip()
-    body = "\n".join(lines[end_idx + 1 :]).strip()
-    return meta, body
-
-
-def classify_skill_compatibility(name: str, text: str) -> str:
-    """Tag a skill as `claude-only` or `all` (portable across Gemini, Claude, Codex)."""
-    lowered_name = name.strip().lower()
-    if lowered_name in CLAUDE_ONLY_SKILL_NAMES:
-        return "claude-only"
-    lowered_text = text.lower()
-    if any(marker in lowered_text for marker in CLAUDE_ONLY_CONTENT_MARKERS):
-        return "claude-only"
-    return "all"
-
-
-def get_skill_search_roots() -> list[tuple[str, Path, bool]]:
-    """Return ordered (source_label, directory, recursive_marketplace) tuples."""
-    override = os.environ.get("AGY_ORCHESTRATOR_SKILL_ROOTS")
-    if override:
-        roots: list[tuple[str, Path, bool]] = []
-        for idx, raw in enumerate(override.split(os.pathsep)):
-            if raw.strip():
-                roots.append((f"custom-{idx}", Path(raw.strip()).expanduser(), False))
-        return roots
-
-    home = Path.home()
-    return [
-        ("agents", home / ".agents" / "skills", False),
-        ("claude", home / ".claude" / "skills", False),
-        ("gemini", home / ".gemini" / "config" / "skills", False),
-        ("gemini-plugins", home / ".gemini" / "config" / "plugins", True),
-        ("claude-marketplaces", home / ".claude" / "plugins" / "marketplaces", True),
-    ]
-
-
-def _scan_direct_skill_dir(root: Path, source: str, seen: dict[str, dict[str, Any]]) -> None:
-    if not root.is_dir():
-        return
-    try:
-        children = sorted(root.iterdir(), key=lambda p: p.name.lower())
-    except OSError:
-        return
-    for child in children:
-        if child.name.startswith(".") or child.name in CONTAINER_SYMLINK_SKIP:
-            continue
-        # Guard against broken or self-referential symlinks
-        try:
-            if not child.exists() or not child.is_dir():
-                continue
-        except OSError:
-            continue
-        skill_md = child / "SKILL.md"
-        if not skill_md.is_file():
-            continue
-        try:
-            content = skill_md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        meta, _ = parse_skill_frontmatter(content)
-        skill_name = (meta.get("name") or child.name).strip()
-        key = skill_name.lower()
-        if key in seen:
-            continue
-        seen[key] = {
-            "name": skill_name,
-            "dir_name": child.name,
-            "source": source,
-            "path": str(skill_md.resolve()),
-            "description": (meta.get("description") or "")[:200],
-            "compatibility": classify_skill_compatibility(skill_name, content),
-        }
-
-
-def _scan_recursive_skills(
-    root: Path, source: str, seen: dict[str, dict[str, Any]], *, max_depth: int = 5
-) -> None:
-    if not root.is_dir():
-        return
-    base_parts = len(root.parts)
-    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
-        current = Path(dirpath)
-        depth = len(current.parts) - base_parts
-        dirnames[:] = [
-            d for d in sorted(dirnames) if not d.startswith(".") and d not in ("node_modules", "__pycache__")
-        ]
-        if depth >= max_depth:
-            dirnames[:] = []
-        if "SKILL.md" not in filenames:
-            continue
-        skill_md = current / "SKILL.md"
-        try:
-            content = skill_md.read_text(encoding="utf-8", errors="replace")
-        except OSError:
-            continue
-        meta, _ = parse_skill_frontmatter(content)
-        skill_name = (meta.get("name") or current.name).strip()
-        key = skill_name.lower()
-        if key in seen:
-            continue
-        seen[key] = {
-            "name": skill_name,
-            "dir_name": current.name,
-            "source": source,
-            "path": str(skill_md.resolve()),
-            "description": (meta.get("description") or "")[:200],
-            "compatibility": classify_skill_compatibility(skill_name, content),
-        }
-
-
-def discover_skills(*, include_marketplaces: bool = False) -> list[dict[str, Any]]:
-    """Discover deduplicated skills across local roots."""
-    seen: dict[str, dict[str, Any]] = {}
-    for source, root, is_recursive in get_skill_search_roots():
-        if source == "claude-marketplaces" and not include_marketplaces:
-            continue
-        if is_recursive:
-            max_depth = 4 if source == "gemini-plugins" else 5
-            _scan_recursive_skills(root, source, seen, max_depth=max_depth)
-        else:
-            _scan_direct_skill_dir(root, source, seen)
-    return sorted(seen.values(), key=lambda item: item["name"].lower())
-
-
-def resolve_skills_for_injection(
-    skill_names: list[str],
-    *,
-    provider: str,
-    allow_claude_only: bool = False,
-    max_chars_per_skill: int = 24000,
-) -> tuple[str, list[dict[str, Any]], list[str]]:
-    """Resolve requested skills by name and build a compact prompt injection block."""
-    if not skill_names:
-        return "", [], []
-
-    catalog = {s["name"].lower(): s for s in discover_skills(include_marketplaces=False)}
-    by_dir = {s["dir_name"].lower(): s for s in catalog.values()}
-
-    missing = [
-        name for name in skill_names if name.strip().lower() not in catalog and name.strip().lower() not in by_dir
-    ]
-    if missing:
-        # Lazily scan marketplaces only when a requested skill is not in primary roots
-        full = discover_skills(include_marketplaces=True)
-        catalog = {s["name"].lower(): s for s in full}
-        by_dir = {s["dir_name"].lower(): s for s in full}
-
-    blocks: list[str] = []
-    attached: list[dict[str, Any]] = []
-    warnings: list[str] = []
-    for raw_name in skill_names:
-        lookup = raw_name.strip().lower()
-        entry = catalog.get(lookup) or by_dir.get(lookup)
-        if not entry:
-            raise FileNotFoundError(
-                f"Skill '{raw_name}' was not found in local skill roots. "
-                "Run `orchestrator_job.py skills search <query>` to check available skill names."
-            )
-        if entry["compatibility"] == "claude-only" and provider != "claude":
-            if not allow_claude_only:
-                raise ValueError(
-                    f"Skill '{entry['name']}' is tagged 'claude-only' and incompatible with provider '{provider}'. "
-                    "Pass --allow-claude-only-skill to force injection."
-                )
-            warnings.append(
-                f"Injected claude-only skill '{entry['name']}' into provider '{provider}'."
-            )
-
-        raw_text = Path(entry["path"]).read_text(encoding="utf-8", errors="replace")
-        _, body = parse_skill_frontmatter(raw_text)
-        truncated = False
-        if len(body) > max_chars_per_skill:
-            body = body[:max_chars_per_skill] + "\n...[truncated by orchestrator_job.py]..."
-            truncated = True
-        blocks.append(
-            f'<attached_skill name="{entry["name"]}" source="{entry["source"]}" path="{entry["path"]}">\n'
-            f"{body}\n"
-            "</attached_skill>"
-        )
-        attached.append(
-            {
-                "name": entry["name"],
-                "source": entry["source"],
-                "path": entry["path"],
-                "compatibility": entry["compatibility"],
-                "truncated": truncated,
-            }
-        )
-
-    header = (
-        "The orchestrator attached the following skill instructions on demand. "
-        "Follow them where they apply to this task:\n\n"
-    )
-    return header + "\n\n".join(blocks), attached, warnings
+    with cooldown_lock():
+        if not path.is_file():
+            return {"cleared": provider or "all", "remaining": {}}
+        if provider is None:
+            path.unlink(missing_ok=True)
+            return {"cleared": "all", "remaining": {}}
+        existing = load_active_cooldowns()
+        existing.pop(provider, None)
+        atomic_json(path, existing)
+        return {"cleared": provider, "remaining": existing}
 
 
 # ---------------------------------------------------------------------------
@@ -1269,7 +811,7 @@ def build_codex_command(
             cmd.extend(["--add-dir", str(resolved)])
     else:
         if effective_sandbox == "read-only":
-            cmd.extend(["-c", 'approval_policy="never"'])
+            cmd.extend(["-c", 'sandbox_mode="read-only"', "-c", 'approval_policy="never"'])
         elif approval_policy:
             if approval_policy not in VALID_CODEX_APPROVAL_POLICIES:
                 raise ValueError(f"Invalid Codex approval policy: {approval_policy}")
@@ -1316,7 +858,9 @@ def build_agy_command(
     validated_effort = validate_effort(effort)
     model_slug = resolve_agy_model_slug(model, validated_effort)
 
-    cmd: list[str] = [agy_bin, "--model", model_slug, "--output-format", "json"]
+    check_model("gemini", model or DEFAULT_MODEL_BY_PROVIDER["gemini"], validated_effort, {})
+    cmd: list[str] = [agy_bin, "--model", model_slug, "--output-format", "json",
+                      "--effort", validated_effort]
     if restricted:
         cmd.extend(["--mode", "plan"])
     else:
@@ -1336,88 +880,6 @@ def build_agy_command(
         cmd.extend(extra_args)
     cmd.extend(["-p", prompt])
     return cmd
-
-
-def build_gemini_cli_command(
-    *,
-    gemini_bin: str,
-    prompt: str,
-    model: str | None = None,
-    effort: str = DEFAULT_EFFORT,
-    restricted: bool = False,
-    worktree: str | bool | None = None,
-    add_dirs: list[str] | None = None,
-    resume: str | None = None,
-    extra_args: list[str] | None = None,
-) -> list[str]:
-    """Build a verified `gemini` CLI headless command (requires GEMINI_API_KEY or Vertex auth)."""
-    validate_effort(effort)
-    effective_model = model or DEFAULT_MODEL_BY_PROVIDER["gemini"]
-    cmd: list[str] = [
-        gemini_bin,
-        "-m",
-        effective_model,
-        "-o",
-        "json",
-        "--skip-trust",
-        "--approval-mode",
-        "plan" if restricted else "auto_edit",
-    ]
-    if worktree is True or worktree == "__AUTO__":
-        cmd.append("-w")
-    elif isinstance(worktree, str) and worktree.strip():
-        cmd.extend(["-w", worktree.strip()])
-    if resume and resume.strip():
-        cmd.extend(["-r", resume.strip()])
-    for d in add_dirs or []:
-        resolved = resolve_dir(d, label="add-dir")
-        cmd.extend(["--include-directories", str(resolved)])
-    if extra_args:
-        cmd.extend(extra_args)
-    cmd.extend(["-p", prompt])
-    return cmd
-
-
-def parse_agy_json(stdout: str) -> dict[str, Any] | None:
-    """Normalize `agy --output-format json` payload into unified orchestrator diagnostics."""
-    parsed = maybe_parse_json(stdout)
-    if not isinstance(parsed, dict):
-        return None
-
-    def _as_int(val: Any) -> int:
-        return val if isinstance(val, int) and not isinstance(val, bool) else 0
-
-    status = str(parsed.get("status") or "").strip().upper()
-    is_error = bool(status and status != "SUCCESS") or bool(parsed.get("error"))
-    raw_usage = parsed.get("usage")
-    usage: dict[str, int] | None = None
-    if isinstance(raw_usage, dict):
-        inp = _as_int(raw_usage.get("input_tokens"))
-        cache_read = _as_int(raw_usage.get("cache_read_tokens") or raw_usage.get("cache_read_input_tokens"))
-        cache_create = _as_int(raw_usage.get("cache_creation_input_tokens"))
-        usage = {
-            "input_tokens": inp,
-            "cache_creation_input_tokens": cache_create,
-            "cache_read_input_tokens": cache_read,
-            "total_input_tokens": max(inp, cache_read + cache_create),
-            "output_tokens": _as_int(raw_usage.get("output_tokens")),
-            "thinking_tokens": _as_int(raw_usage.get("thinking_tokens")),
-        }
-
-    return {
-        "session_id": parsed.get("conversation_id") or parsed.get("session_id"),
-        "result": parsed.get("response") if parsed.get("response") is not None else parsed.get("result"),
-        "status": status or None,
-        "is_error": is_error,
-        "error": parsed.get("error"),
-        "num_turns": parsed.get("num_turns"),
-        "usage": usage,
-    }
-
-
-# ---------------------------------------------------------------------------
-# Subprocess execution, git inspection, and output parsing
-# ---------------------------------------------------------------------------
 
 
 def execute_subprocess(
@@ -1506,13 +968,18 @@ def inspect_git_dirty_files(cwd: Path, *, limit: int = 100) -> list[str] | None:
     return lines[:limit]
 
 
-def capture_git_diff(cwd: Path, *, max_chars: int = 24000) -> str | None:
+def capture_git_diff(cwd: Path, *, paths: list[str], max_chars: int = 24000) -> str | None:
     """Capture bounded tracked git diff for mid-task Handoff Packets."""
     if not cwd.exists() or not cwd.is_dir():
         return None
+    safe = [name for name in paths if re.fullmatch(r"[a-zA-Z0-9_./ -]+", name)
+            and not re.search(r"(?i)(\.en.*v|credential|secret|keystore|service[-_]?account|private|token|key|\.pem|\.p12|id_rsa)", name)]
+    if not safe:
+        return None
     try:
         proc = subprocess.run(
-            ["git", "diff", "HEAD"],
+            ["git", "diff", "--no-ext-diff", "HEAD", "--",
+             *[f":(top,literal){name}" for name in safe]],
             cwd=str(cwd),
             capture_output=True,
             text=True,
@@ -1529,352 +996,25 @@ def capture_git_diff(cwd: Path, *, max_chars: int = 24000) -> str | None:
     return diff_text
 
 
-def maybe_parse_json(text: str) -> Any | None:
-    stripped = text.strip()
-    if not stripped:
-        return None
-    try:
-        return json.loads(stripped)
-    except json.JSONDecodeError:
-        pass
-
-    fallback_obj: dict[str, Any] | None = None
-    for line in reversed(stripped.splitlines()):
-        candidate = line.strip()
-        if not candidate or not candidate.startswith("{"):
-            continue
-        try:
-            obj = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            if obj.get("type") == "result" or "session_id" in obj or "is_error" in obj:
-                return obj
-            if fallback_obj is None:
-                fallback_obj = obj
-    return fallback_obj
-
-
-def parse_codex_jsonl(stdout: str) -> dict[str, Any] | None:
-    """Parse `codex exec --json` JSONL events into a normalized result dict."""
-    if not stdout.strip():
-        return None
-
-    events: list[dict[str, Any]] = []
-    for line in stdout.splitlines():
-        candidate = line.strip()
-        if not candidate or not candidate.startswith("{"):
-            continue
-        try:
-            obj = json.loads(candidate)
-        except json.JSONDecodeError:
-            continue
-        if isinstance(obj, dict):
-            events.append(obj)
-
-    if not events:
-        return None
-
-    session_id: str | None = None
-    messages: list[str] = []
-    warnings: list[str] = []
-    errors: list[str] = []
-    turn_completed = 0
-    turn_failed = False
-    usage_totals = {
-        "input_tokens": 0,
-        "cache_creation_input_tokens": 0,
-        "cache_read_input_tokens": 0,
-        "output_tokens": 0,
-        "thinking_tokens": 0,
-    }
-    has_usage = False
-
-    def _as_int(val: Any) -> int:
-        return val if isinstance(val, int) and not isinstance(val, bool) else 0
-
-    for ev in events:
-        ev_type = str(ev.get("type") or "")
-        if ev_type == "thread.started" and ev.get("thread_id"):
-            session_id = str(ev["thread_id"])
-        elif ev_type == "turn.completed":
-            turn_completed += 1
-            raw_usage = ev.get("usage")
-            if isinstance(raw_usage, dict):
-                has_usage = True
-                usage_totals["input_tokens"] += _as_int(raw_usage.get("input_tokens"))
-                usage_totals["cache_read_input_tokens"] += _as_int(raw_usage.get("cached_input_tokens"))
-                usage_totals["cache_creation_input_tokens"] += _as_int(raw_usage.get("cache_write_input_tokens"))
-                usage_totals["output_tokens"] += _as_int(raw_usage.get("output_tokens"))
-                usage_totals["thinking_tokens"] += _as_int(raw_usage.get("reasoning_output_tokens"))
-        elif ev_type in ("turn.failed", "error"):
-            turn_failed = True
-            err_obj = ev.get("error")
-            if isinstance(err_obj, dict):
-                msg = str(err_obj.get("message") or err_obj.get("type") or err_obj)
-                errors.append(msg)
-            elif isinstance(err_obj, str) and err_obj.strip():
-                errors.append(err_obj.strip())
-            elif ev.get("message"):
-                errors.append(str(ev["message"]))
-        elif ev_type == "item.completed":
-            item = ev.get("item")
-            if not isinstance(item, dict):
-                continue
-            item_type = str(item.get("type") or "")
-            if item_type == "agent_message" and isinstance(item.get("text"), str):
-                messages.append(item["text"])
-            elif item_type == "error" and isinstance(item.get("message"), str):
-                msg = item["message"]
-                # Non-fatal advisory warnings (e.g. skills context budget) are kept separate unless fatal
-                if "Exceeded skills context budget" in msg or "Under-development features enabled" in msg:
-                    warnings.append(msg)
-                else:
-                    warnings.append(msg)
-
-    usage: dict[str, int] | None = None
-    if has_usage:
-        usage = dict(usage_totals)
-        # Note: Codex input_tokens already includes cached_input_tokens on Responses API;
-        # expose total_input_tokens cleanly as max(input_tokens, input + cache).
-        usage["total_input_tokens"] = max(
-            usage["input_tokens"],
-            usage["cache_read_input_tokens"] + usage["cache_creation_input_tokens"],
-        )
-
-    return {
-        "session_id": session_id,
-        "result": messages[-1] if messages else "",
-        "messages": messages,
-        "warnings": warnings,
-        "errors": errors,
-        "is_error": turn_failed,
-        "num_turns": turn_completed if turn_completed > 0 else None,
-        "usage": usage,
-        "event_count": len(events),
-    }
-
-
-def _find_pattern_match(text: str, patterns: tuple[re.Pattern[str], ...]) -> str | None:
-    if not text:
-        return None
-    for line in text.splitlines():
-        cleaned = line.strip()
-        if not cleaned:
-            continue
-        for pattern in patterns:
-            if pattern.search(cleaned):
-                return cleaned[:240]
-    return None
-
-
-def _extract_error_context(parsed: Any, *, ok: bool | None) -> tuple[bool, list[str], int | None]:
-    is_error = ok is False
-    structured_texts: list[str] = []
-    api_status: int | None = None
-
-    if isinstance(parsed, dict):
-        if parsed.get("is_error") is True or parsed.get("type") == "error":
-            is_error = True
-        raw_status = parsed.get("api_error_status")
-        if isinstance(raw_status, int) and not isinstance(raw_status, bool):
-            api_status = raw_status
-            if raw_status >= 400:
-                is_error = True
-
-        err_val = parsed.get("error")
-        if isinstance(err_val, str) and err_val.strip():
-            is_error = True
-            structured_texts.append(err_val)
-        elif isinstance(err_val, dict):
-            is_error = True
-            for k in ("type", "code", "message"):
-                v = str(err_val.get(k) or "").strip()
-                if v:
-                    structured_texts.append(v)
-
-        errors_list = parsed.get("errors")
-        if isinstance(errors_list, list):
-            for item in errors_list:
-                if item:
-                    is_error = True
-                    structured_texts.append(str(item))
-
-        if is_error:
-            for key in ("result", "message", "subtype", "terminal_reason"):
-                val = parsed.get(key)
-                if isinstance(val, str) and val.strip():
-                    structured_texts.append(val)
-            warnings_list = parsed.get("warnings")
-            if isinstance(warnings_list, list):
-                for w in warnings_list:
-                    if w:
-                        structured_texts.append(str(w))
-
-    return is_error, structured_texts, api_status
-
-
-def detect_rate_limit(
-    parsed: Any = None,
-    *,
-    ok: bool | None = None,
-    stdout: str = "",
-    stderr: str = "",
-    logs: str = "",
-) -> dict[str, Any]:
-    is_error, structured_texts, api_status = _extract_error_context(parsed, ok=ok)
-
-    if isinstance(parsed, dict):
-        err_val = parsed.get("error")
-        if isinstance(err_val, str) and err_val.strip().lower() in RATE_LIMIT_ERROR_CODES:
-            detail = parsed.get("result") or parsed.get("message") or err_val
-            return {"rate_limited": True, "rate_limit_reason": str(detail).strip()[:240]}
-        if isinstance(err_val, dict):
-            err_type = str(err_val.get("type") or err_val.get("code") or "").strip().lower()
-            err_msg = str(err_val.get("message") or "").strip()
-            if err_type in RATE_LIMIT_ERROR_CODES:
-                return {"rate_limited": True, "rate_limit_reason": (err_msg or err_type)[:240]}
-        if api_status in RATE_LIMIT_HTTP_STATUSES:
-            detail = parsed.get("result") or parsed.get("message") or f"API error status {api_status}"
-            return {"rate_limited": True, "rate_limit_reason": str(detail).strip()[:240]}
-
-    candidates: list[str] = list(structured_texts)
-    if stderr:
-        candidates.append(stderr)
-    if is_error and stdout:
-        candidates.append(stdout)
-    if logs:
-        candidates.append(logs)
-
-    for text in candidates:
-        matched = _find_pattern_match(text, RATE_LIMIT_PATTERNS)
-        if matched:
-            return {"rate_limited": True, "rate_limit_reason": matched}
-
-    return {"rate_limited": False, "rate_limit_reason": None}
-
-
-def detect_auth_error(
-    parsed: Any = None,
-    *,
-    ok: bool | None = None,
-    stdout: str = "",
-    stderr: str = "",
-    logs: str = "",
-) -> dict[str, Any]:
-    is_error, structured_texts, api_status = _extract_error_context(parsed, ok=ok)
-
-    if isinstance(parsed, dict):
-        err_val = parsed.get("error")
-        if isinstance(err_val, str) and err_val.strip().lower() in AUTH_ERROR_CODES:
-            detail = parsed.get("result") or parsed.get("message") or err_val
-            return {"auth_error": True, "auth_error_reason": str(detail).strip()[:240]}
-        if isinstance(err_val, dict):
-            err_type = str(err_val.get("type") or err_val.get("code") or "").strip().lower()
-            err_msg = str(err_val.get("message") or "").strip()
-            if err_type in AUTH_ERROR_CODES:
-                return {"auth_error": True, "auth_error_reason": (err_msg or err_type)[:240]}
-        if api_status == 401:
-            detail = parsed.get("result") or parsed.get("message") or "API authentication error (401)"
-            return {"auth_error": True, "auth_error_reason": str(detail).strip()[:240]}
-
-    candidates: list[str] = list(structured_texts)
-    if stderr:
-        candidates.append(stderr)
-    if is_error and stdout:
-        candidates.append(stdout)
-    if logs:
-        candidates.append(logs)
-
-    for text in candidates:
-        matched = _find_pattern_match(text, AUTH_ERROR_PATTERNS)
-        if matched:
-            return {"auth_error": True, "auth_error_reason": matched}
-
-    return {"auth_error": False, "auth_error_reason": None}
-
-
-def detect_budget_exceeded(parsed: Any = None) -> bool:
-    if not isinstance(parsed, dict):
-        return False
-    subtype = str(parsed.get("subtype") or "").strip().lower()
-    terminal = str(parsed.get("terminal_reason") or "").strip().lower()
-    return subtype in BUDGET_ERROR_SUBTYPES or terminal in BUDGET_ERROR_SUBTYPES
-
-
-def extract_claude_usage(parsed: Any) -> dict[str, int] | None:
-    if not isinstance(parsed, dict):
-        return None
-    raw_usage = parsed.get("usage")
-    if not isinstance(raw_usage, dict):
-        return None
-
-    def _as_int(value: Any) -> int:
-        return value if isinstance(value, int) and not isinstance(value, bool) else 0
-
-    input_tokens = _as_int(raw_usage.get("input_tokens"))
-    cache_creation = _as_int(raw_usage.get("cache_creation_input_tokens"))
-    cache_read = _as_int(raw_usage.get("cache_read_input_tokens"))
-    output_tokens = _as_int(raw_usage.get("output_tokens"))
-    output_details = raw_usage.get("output_tokens_details")
-    thinking_tokens = (
-        _as_int(output_details.get("thinking_tokens")) if isinstance(output_details, dict) else 0
-    )
-    return {
-        "input_tokens": input_tokens,
-        "cache_creation_input_tokens": cache_creation,
-        "cache_read_input_tokens": cache_read,
-        "total_input_tokens": input_tokens + cache_creation + cache_read,
-        "output_tokens": output_tokens,
-        "thinking_tokens": thinking_tokens,
-    }
-
-
 def recommend_limit_action(
-    *, failure_stage: str | None, reset_in_minutes: float | None
+    *, failure_stage: str | None, reset_in_minutes: float | None, resumable: bool = True
 ) -> str | None:
     """Apply the smart limit policy: before_start -> fallback_now; mid_task < 30m -> wait_and_resume; else handoff_fallback."""
     if failure_stage is None:
         return None
     if failure_stage == "before_start":
         return "fallback_now"
-    if reset_in_minutes is not None and reset_in_minutes < WAIT_RESUME_THRESHOLD_MINUTES:
+    if resumable and reset_in_minutes is not None and reset_in_minutes < WAIT_RESUME_THRESHOLD_MINUTES:
         return "wait_and_resume"
     return "handoff_fallback"
 
 
-def suggest_fallback_models(provider: str, model: str | None) -> list[dict[str, str]]:
-    """Suggest equal-tier fallback models across other providers."""
-    m = (model or "").strip().lower()
-    mapping: dict[str, list[str]] = {
-        "claude-haiku-5-5": ["gpt-6-luna", "gemini-4-hydrogen"],
-        "claude-sonnet-5-5": ["gpt-6.2-sol", "gemini-4-neon"],
-        "claude-opus-5-5": ["gpt-6.3-astra", "gemini-4-carbon"],
-        "claude-fable-5-2": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-        "gpt-6-luna": ["claude-haiku-5-5", "gemini-4-hydrogen"],
-        "gpt-6.1-terra": ["gemini-4-neon", "claude-sonnet-5-5"],
-        "gpt-6.2-sol": ["claude-sonnet-5-5", "gemini-4-neon"],
-        "gpt-6.3-astra": ["claude-opus-5-5", "gemini-4-carbon"],
-    }
-    if m in mapping:
-        candidates = mapping[m]
-    elif provider == "claude":
-        candidates = ["gpt-6.2-sol", "gemini-4-neon"]
-    else:
-        candidates = ["claude-sonnet-5-5", "gemini-4-neon"]
-
-    result: list[dict[str, str]] = []
-    for slug in candidates:
-        info = MODEL_CATALOG.get(slug, {})
-        result.append(
-            {
-                "model": slug,
-                "provider": str(info.get("provider") or "unknown"),
-                "execution": str(info.get("execution") or "cli"),
-                "display_name": str(info.get("display_name") or slug),
-            }
-        )
-    return result
+def suggest_fallback_models(provider: str, model: str | None, effort: str = "medium",
+                            task: str | None = None, author: str | None = None,
+                            complexity: str = "standard") -> list[dict[str, Any]]:
+    report = route_report(task or infer_task(model), complexity, author, effort=effort)
+    return [item for item in report["fallback_chain"]
+            if item["available"] and item["provider"] != provider]
 
 
 def save_handoff_packet(
@@ -1888,23 +1028,27 @@ def save_handoff_packet(
     session_id: str | None,
     resumable: bool,
     dirty_files: list[str] | None,
-    stdout: str,
-    stderr: str,
     failure_reason: str | None,
     reset_at: str | None,
     reset_in_minutes: float | None,
     recommended_action: str | None,
+    fallbacks: list[dict[str, Any]],
+    task: str | None,
+    author: str | None,
+    complexity: str,
+    restricted: bool,
+    baseline: Snapshot | None,
 ) -> str:
     """Persist a compact mid-task Handoff Packet JSON file and return its path."""
     handoffs_dir = get_handoffs_dir()
     handoffs_dir.mkdir(parents=True, exist_ok=True)
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-    handoff_id = f"{stamp}_{provider}_{slugify(cwd.name)}"
+    handoff_id = f"{stamp}_{provider}_{slugify(cwd.name)}_{uuid4().hex}"
     path = handoffs_dir / f"{handoff_id}.json"
 
-    combined_logs = "\n".join(part for part in (stdout.strip(), stderr.strip()) if part)
-    tail_lines = combined_logs.splitlines()[-40:] if combined_logs else []
-    diff_text = capture_git_diff(cwd)
+    # Do not export pre-existing edits, raw worker logs or secret-bearing files.
+    paths = [line[3:] for line in dirty_files or [] if line[3:] not in (baseline or {})]
+    diff_text = capture_git_diff(cwd, paths=paths)
 
     packet = {
         "handoff_id": handoff_id,
@@ -1919,14 +1063,17 @@ def save_handoff_packet(
         "skills": skills,
         "dirty_files": dirty_files or [],
         "git_diff": diff_text or "",
-        "worker_log_tail": "\n".join(tail_lines),
+        "task_type": task,
+        "author_provider": author,
+        "complexity": complexity,
+        "restricted": restricted,
         "failure_reason": failure_reason,
         "reset_at": reset_at,
         "reset_in_minutes": reset_in_minutes,
         "recommended_action": recommended_action,
-        "suggested_fallbacks": suggest_fallback_models(provider, model),
+        "suggested_fallbacks": fallbacks,
     }
-    path.write_text(json.dumps(packet, indent=2), encoding="utf-8")
+    atomic_json(path, packet)
     return str(path)
 
 
@@ -1945,6 +1092,11 @@ def extract_run_diagnostics(
     original_prompt: str | None = None,
     skills: list[str] | None = None,
     persist_state: bool = True,
+    restricted: bool = False,
+    baseline: Snapshot | None = None,
+    task: str | None = None,
+    author: str | None = None,
+    complexity: str = "standard",
 ) -> dict[str, Any]:
     """Normalize diagnostics across Claude and Codex runs, recording cooldowns and Handoff Packets."""
     rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr)
@@ -1970,6 +1122,8 @@ def extract_run_diagnostics(
 
     if isinstance(parsed, dict):
         session_id = parsed.get("session_id")
+        if not isinstance(session_id, str) or not session_id.strip():
+            session_id = None
         num_turns = parsed.get("num_turns")
         if provider == "claude":
             raw_denials = parsed.get("permission_denials")
@@ -1993,7 +1147,11 @@ def extract_run_diagnostics(
 
     blocked = len(denials) > 0
     dirty_files: list[str] | None = None
-    if cwd is not None and (not effective_ok or blocked or timed_out):
+    if blocked or timed_out:
+        effective_ok = False
+    if cwd is not None and baseline is not None:
+        dirty_files = changed_files(cwd, baseline)
+    elif cwd is not None and not effective_ok:
         dirty_files = inspect_git_dirty_files(cwd)
 
     has_dirty = bool(dirty_files)
@@ -2003,15 +1161,9 @@ def extract_run_diagnostics(
         and not isinstance(total_cost_usd, bool)
         and total_cost_usd > 0
     )
-    has_codex_tokens = (
-        provider == "codex"
-        and isinstance(usage, dict)
-        and int(usage.get("output_tokens", 0)) > 0
-        and isinstance(num_turns, int)
-        and num_turns >= 1
-        and has_dirty
-    )
-    partial_work = has_dirty or has_turns or has_spend or has_codex_tokens
+    output_tokens = usage.get("output_tokens") if usage else None
+    has_output = isinstance(output_tokens, int) and output_tokens > 0
+    partial_work = (baseline is not None and has_dirty) or has_turns or has_spend or has_output
 
     failure_stage: str | None = None
     if not effective_ok:
@@ -2031,6 +1183,7 @@ def extract_run_diagnostics(
         recommended_action = recommend_limit_action(
             failure_stage=failure_stage,
             reset_in_minutes=reset_in_minutes,
+            resumable=resumable,
         )
         if persist_state:
             record_cooldown(
@@ -2040,6 +1193,8 @@ def extract_run_diagnostics(
                 reset_in_minutes=reset_in_minutes,
             )
 
+    fallbacks = (suggest_fallback_models(provider, model, effort, task, author, complexity)
+                 if rate_info["rate_limited"] or auth_info["auth_error"] or budget_exceeded or timed_out else [])
     if (
         persist_state
         and cwd is not None
@@ -2057,8 +1212,8 @@ def extract_run_diagnostics(
             session_id=session_id,
             resumable=resumable,
             dirty_files=dirty_files,
-            stdout=stdout,
-            stderr=stderr,
+            fallbacks=fallbacks, task=task, author=author, complexity=complexity, baseline=baseline,
+            restricted=restricted,
             failure_reason=rate_info.get("rate_limit_reason")
             or ("budget_exceeded" if budget_exceeded else "timed_out"),
             reset_at=reset_at,
@@ -2087,11 +1242,7 @@ def extract_run_diagnostics(
         "reset_in_minutes": reset_in_minutes,
         "recommended_action": recommended_action,
         "handoff_file": handoff_file,
-        "suggested_fallbacks": (
-            suggest_fallback_models(provider, model)
-            if (rate_info["rate_limited"] or auth_info["auth_error"] or budget_exceeded)
-            else []
-        ),
+        "suggested_fallbacks": fallbacks,
         **rate_info,
         **auth_info,
     }
@@ -2102,13 +1253,31 @@ def extract_run_diagnostics(
 # ---------------------------------------------------------------------------
 
 
+def execution_settings(provider: str, model: str | None, effort: str | None,
+                       resume: str | None, cwd: Path, extra: list[str] | None) -> tuple[str, str, Path]:
+    saved = session_settings(provider, resume)
+    if resume and not saved and not (model and effort):
+        raise ValueError("No saved session settings. Supply both --model and --effort.")
+    if any(re.search(r"(^-m|^--(model|effort|worktree)|model_reasoning_effort|^model\s*=)", arg)
+           for arg in extra or []):
+        raise ValueError("Use the dedicated model, effort and worktree options.")
+    if provider in load_active_cooldowns():
+        raise ValueError(f"{provider} is on cooldown. Check cooldowns or clear a stale entry.")
+    selected = model or saved.get("model") or DEFAULT_MODEL_BY_PROVIDER[provider]
+    level = validate_effort(effort or saved.get("effort"))
+    check_model(provider, selected, level, read_codex_models_cache() if provider == "codex" else {})
+    if saved:
+        cwd = resolve_dir(saved["cwd"])
+    return selected, level, cwd
+
+
 def execute_single_run(
     *,
     provider: str,
     cwd: Path,
     prompt: str,
     model: str | None,
-    effort: str,
+    effort: str | None,
     skills: list[str],
     allow_claude_only_skill: bool,
     lean: bool,
@@ -2158,12 +1327,33 @@ def execute_single_run(
     gemini_backend: str = "auto",
     extra_args: list[str] | None = None,
     wrap_json: bool = True,
+    task: str | None = None,
+    author: str | None = None,
+    complexity: str = "standard",
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
-    eff = validate_effort(effort)
-    effective_model = model or DEFAULT_MODEL_BY_PROVIDER[prov]
+    if continue_last and not (model and effort):
+        raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
+    saved = session_settings(prov, resume)
+    if saved:
+        task = saved.get("task") or task
+        author = saved.get("author") or author
+        complexity = saved.get("complexity") or complexity
+        restricted = restricted or saved.get("restricted") == "yes"
+    if task == "review":
+        if not author or author == prov:
+            raise ValueError("Independent review requires a different author provider.")
+        restricted = True
+    effective_model, eff, cwd = execution_settings(prov, model, effort, resume, cwd, extra_args)
+    if fallback_model:
+        check_model("claude", fallback_model, eff, {})
+    if worktree:
+        if resume or continue_last:
+            raise ValueError("Resume in the existing worktree.")
+        cwd = prepare_tree(cwd, worktree, dry_run)
+        worktree = None
     resolved_gemini_backend: str | None = None
 
     skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
@@ -2180,7 +1370,7 @@ def execute_single_run(
 
     if prov == "claude":
         claude_bin = resolve_claude_bin()
-        eff_output_format = output_format or ("json" if wrap_json else None)
+        eff_output_format = output_format or "json"
         cmd = build_claude_command(
             claude_bin=claude_bin,
             mode="print",
@@ -2258,17 +1448,7 @@ def execute_single_run(
                 extra_args=extra_args,
             )
         else:
-            cmd = build_gemini_cli_command(
-                gemini_bin=gbin,
-                prompt=final_prompt,
-                model=effective_model,
-                effort=eff,
-                restricted=restricted,
-                worktree=worktree,
-                add_dirs=add_dirs,
-                resume=resume,
-                extra_args=extra_args,
-            )
+            raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
 
     if dry_run:
         preview: dict[str, Any] = {
@@ -2286,15 +1466,14 @@ def execute_single_run(
             preview["gemini_backend"] = resolved_gemini_backend
         return 0, preview
 
+    baseline = snapshot(cwd)
     result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True)
     if prov == "claude":
         parsed = maybe_parse_json(result["stdout"])
     elif prov == "codex":
         parsed = parse_codex_jsonl(result["stdout"])
-    elif resolved_gemini_backend == "agy":
-        parsed = parse_agy_json(result["stdout"])
     else:
-        parsed = maybe_parse_json(result["stdout"])
+        parsed = parse_agy_json(result["stdout"])
 
     diag = extract_run_diagnostics(
         parsed,
@@ -2309,8 +1488,15 @@ def execute_single_run(
         no_session_persistence=no_session_persistence or ephemeral,
         original_prompt=prompt,
         skills=skills,
-        persist_state=True,
+        persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
+        restricted=restricted or sandbox == "read-only",
     )
+    if diag["resumable"]:
+        atomic_json(session_file(prov, diag["session_id"]), {
+            "cwd": str(cwd), "model": effective_model, "effort": eff,
+            "task": task or "", "author": author or "", "complexity": complexity,
+            "restricted": "yes" if restricted or sandbox == "read-only" else "no",
+        })
     effective_ok = bool(diag.pop("effective_ok"))
 
     payload: dict[str, Any] = dict(result)
@@ -2322,6 +1508,8 @@ def execute_single_run(
         payload["skill_warnings"] = skill_warnings
     if parsed is not None:
         payload["parsed"] = parsed
+    if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
+        payload["stdout"] = parsed.get("result") or result["stdout"]
     payload.update(diag)
     rc = 0 if effective_ok else int(result["returncode"] or 1)
     return rc, payload
@@ -2390,6 +1578,8 @@ def cmd_run(args: argparse.Namespace) -> int:
         wrap_json=args.wrap_json,
     )
 
+    if args.worktree and not args.dry_run and not args.wrap_json:
+        print(f"Worker directory: {payload['cwd']}", file=sys.stderr)
     if args.dry_run or args.wrap_json:
         print(json.dumps(payload, indent=2))
     else:
@@ -2409,7 +1599,6 @@ def build_handoff_prompt(packet: dict[str, Any], extra_note: str | None = None) 
     dirty = packet.get("dirty_files") or []
     dirty_block = "\n".join(dirty) if dirty else "(no tracked/untracked dirty files reported)"
     diff_block = (packet.get("git_diff") or "").strip() or "(no tracked diff)"
-    log_tail = (packet.get("worker_log_tail") or "").strip() or "(no log tail)"
     parts = [
         "MID-TASK HANDOFF FROM ANOTHER MODEL.",
         f"Previous worker: {packet.get('source_provider')} / {packet.get('source_model')} "
@@ -2420,7 +1609,6 @@ def build_handoff_prompt(packet: dict[str, Any], extra_note: str | None = None) 
         f"## Original Task\n{packet.get('original_prompt', '').strip()}",
         f"## Current Dirty Files (`git status --porcelain`)\n```\n{dirty_block}\n```",
         f"## Current Tracked Diff (`git diff HEAD`)\n```diff\n{diff_block}\n```",
-        f"## Previous Worker Log Tail\n```\n{log_tail}\n```",
     ]
     if extra_note and extra_note.strip():
         parts.append(f"## Additional Orchestrator Guidance\n{extra_note.strip()}")
@@ -2435,8 +1623,32 @@ def cmd_handoff(args: argparse.Namespace) -> int:
     packet = json.loads(packet_path.read_text(encoding="utf-8"))
     if not isinstance(packet, dict):
         raise ValueError("Handoff Packet must be a JSON object.")
+    for key in ("source_provider", "source_model", "source_effort", "cwd", "original_prompt"):
+        if not isinstance(packet.get(key), str) or not packet[key].strip():
+            raise ValueError(f"Missing or invalid handoff field: {key}")
+    for key in ("author_provider", "task_type", "complexity", "git_diff"):
+        if packet.get(key) is not None and not isinstance(packet[key], str):
+            raise ValueError(f"Invalid handoff field: {key}")
+    for key in ("skills", "dirty_files"):
+        values = packet.get(key, [])
+        if not isinstance(values, list) or not all(isinstance(item, str) for item in values):
+            raise ValueError(f"Invalid handoff list: {key}")
 
     cwd = resolve_dir(args.cwd or packet.get("cwd"))
+    args.restricted = args.restricted or bool(packet.get("restricted"))
+    source = validate_provider(packet.get("source_provider") or "")
+    task = packet.get("task_type") or infer_task(packet.get("source_model"))
+    author = packet.get("author_provider")
+    complexity = packet.get("complexity", "standard")
+    effort = validate_effort(args.effort or packet.get("source_effort"))
+    candidates = suggest_fallback_models(source, packet.get("source_model"), effort, task, author, complexity)
+    match = next((item for item in candidates if item["provider"] == args.provider), None)
+    if task == "review" and author == args.provider:
+        raise ValueError("The author cannot provide the independent review.")
+    if source == args.provider:
+        raise ValueError("Use resume to continue with the same provider.")
+    if not match and not args.model:
+        raise ValueError("No eligible handoff model for the requested provider.")
     handoff_prompt = build_handoff_prompt(packet, extra_note=args.note)
     skills = args.skill if args.skill else normalize_str_list(packet.get("skills"))
 
@@ -2444,8 +1656,8 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         provider=args.provider,
         cwd=cwd,
         prompt=handoff_prompt,
-        model=args.model,
-        effort=args.effort,
+        model=args.model or (match["model"] if match else None),
+        effort=effort, task=task, author=author, complexity=complexity,
         skills=skills,
         allow_claude_only_skill=args.allow_claude_only_skill,
         lean=not args.full_context,
@@ -2517,9 +1729,18 @@ def cmd_bg(args: argparse.Namespace) -> int:
     """Launch a detached Claude background session (`claude --bg`)."""
     enforce_not_nested_worker(allow_nested=getattr(args, "allow_nested", False))
     validate_positive(args.timeout, "--timeout")
-    effort = validate_effort(args.effort)
     claude_bin = resolve_claude_bin()
-    cwd = resolve_dir(args.cwd)
+    model, effort, cwd = execution_settings("claude", args.model, args.effort, args.resume,
+                                            resolve_dir(args.cwd), args.extra_arg)
+    if args.fallback_model:
+        check_model("claude", args.fallback_model, effort, {})
+    if session_settings("claude", args.resume).get("restricted") == "yes":
+        args.restricted = True
+    if args.worktree:
+        if args.resume:
+            raise ValueError("Resume in the existing worktree.")
+        cwd = prepare_tree(cwd, args.worktree, args.dry_run)
+        args.worktree = None
     prompt = read_prompt(args.prompt, args.prompt_file) if (args.prompt or args.prompt_file) else None
     if prompt is None and not args.resume:
         raise ValueError("Provide --prompt / --prompt-file, or pass --resume <session-id>.")
@@ -2547,7 +1768,7 @@ def cmd_bg(args: argparse.Namespace) -> int:
         allowed_tools=args.allowed_tools,
         disallowed_tools=args.disallowed_tools,
         tools=args.tools,
-        model=args.model or DEFAULT_MODEL_BY_PROVIDER["claude"],
+        model=model,
         fallback_model=args.fallback_model,
         effort=effort,
         worktree=args.worktree,
@@ -2588,7 +1809,7 @@ def cmd_bg(args: argparse.Namespace) -> int:
         )
         return 0
 
-    result = execute_subprocess(cmd, cwd, timeout=args.timeout)
+    result = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     session_id = parse_bg_session_id(result["stdout"]) or parse_bg_session_id(result["stderr"])
     rate_info = detect_rate_limit(ok=result["ok"], stdout=result["stdout"], stderr=result["stderr"])
     auth_info = detect_auth_error(ok=result["ok"], stdout=result["stdout"], stderr=result["stderr"])
@@ -2603,9 +1824,13 @@ def cmd_bg(args: argparse.Namespace) -> int:
             reset_at=reset_at,
             reset_in_minutes=reset_min,
         )
+    if session_id and effective_ok:
+        atomic_json(session_file("claude", session_id), {"cwd": str(cwd), "model": model, "effort": effort,
+                                                       "restricted": "yes" if args.restricted else "no"})
     payload = {
         "ok": effective_ok,
         "provider": "claude",
+        "model": model, "effort": effort,
         "returncode": result["returncode"],
         "session_id": session_id,
         "name": args.name,
@@ -2649,14 +1874,16 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     enforce_not_nested_worker(allow_nested=args.allow_nested)
     validate_positive(args.max_workers, "--max-workers")
     validate_positive(args.timeout, "--timeout")
-    default_effort = validate_effort(args.effort)
+    default_effort = args.effort
     specs = load_jobs_spec(args)
 
     plans: list[dict[str, Any]] = []
     for idx, spec in enumerate(specs):
         prov = validate_provider(str(spec.get("provider") or args.provider))
-        eff = validate_effort(spec.get("effort") or default_effort)
+        eff = spec.get("effort") or default_effort
         cwd = resolve_dir(spec.get("cwd") or args.default_cwd)
+        selected, eff, cwd = execution_settings(prov, spec.get("model") or args.model, eff,
+                                                spec.get("resume"), cwd, normalize_str_list(spec.get("extra_args")))
         prompt = read_prompt(spec.get("prompt"), spec.get("prompt_file"))
         skills = normalize_str_list(spec.get("skills") or spec.get("skill"))
         lean = not bool(spec.get("full_context")) if "full_context" in spec else (not args.full_context)
@@ -2665,7 +1892,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "index": idx,
                 "name": str(spec.get("name") or f"{prov}-job-{idx + 1}"),
                 "provider": prov,
-                "model": spec.get("model") or args.model or DEFAULT_MODEL_BY_PROVIDER[prov],
+                "model": selected,
                 "effort": eff,
                 "cwd": cwd,
                 "prompt": prompt,
@@ -2975,10 +2202,9 @@ def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> d
         preferred_backend = "agy"
         ready = True
     elif gemini_bin and api_key_ready:
-        preferred_backend = "gemini-cli"
-        ready = True
+        reason = "Gemini CLI cannot enforce reasoning effort. Use agy."
     elif agy_bin and agy_cooled:
-        reason = "Antigravity CLI (`agy`) is on cooldown and GEMINI_API_KEY is unset."
+        reason = "Antigravity CLI is on cooldown."
     else:
         reason = (
             "Neither `agy` nor API-key-authenticated `gemini` CLI is available "
@@ -2996,91 +2222,145 @@ def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> d
     }
 
 
-def cmd_route(args: argparse.Namespace) -> int:
-    """Offline smart routing recommender respecting live models, environment, and cooldowns."""
-    task_type = args.task_type
-    route_def = TASK_ROUTES[task_type]
-    effort = route_def["effort"]
-    if args.complexity == "complex" and effort == "medium":
-        effort = "high"
-    elif args.complexity == "extreme":
-        effort = "xhigh"
-
-    chain = list(route_def["chain"])
-    if task_type == "review" and args.author_provider:
-        author = args.author_provider.strip().lower()
-        other = [m for m in chain if MODEL_CATALOG[m]["provider"] != author]
-        same = [m for m in chain if MODEL_CATALOG[m]["provider"] == author]
-        chain = other + same
-
+def route_report(task: str, complexity: str = "standard", author: str | None = None,
+                 outside: bool = True, effort: str | None = None) -> dict[str, Any]:
+    chain, default = routing_chain(task, complexity, author)
+    level = validate_effort(effort or default)
     cooldowns = load_active_cooldowns()
-    codex_cache = read_codex_models_cache()
-    codex_available = set(codex_cache.get("all_models") or [])
-    outside_agy = bool(args.outside_antigravity)
-    gemini_cli_status = _probe_outside_antigravity_gemini(cooldowns) if outside_agy else None
-
-    evaluated: list[dict[str, Any]] = []
-    selected: dict[str, Any] | None = None
-    for slug in chain:
-        info = MODEL_CATALOG[slug]
-        prov = info["provider"]
-        cooldown = cooldowns.get(prov)
-        available = True
-        unavailable_reason: str | None = None
-        execution = info["execution"]
-        gemini_backend: str | None = None
-
-        if prov == "gemini" and outside_agy:
-            execution = "cli"
-            assert gemini_cli_status is not None
-            if gemini_cli_status["ready"]:
-                gemini_backend = gemini_cli_status["preferred_backend"]
-            else:
-                available = False
-                unavailable_reason = gemini_cli_status["reason"]
-        elif cooldown is not None:
-            available = False
-            rem = cooldown.get("reset_in_minutes")
-            unavailable_reason = (
-                f"Provider '{prov}' is on cooldown (resets in {rem} min)."
-                if rem is not None
-                else f"Provider '{prov}' is on cooldown."
-            )
-        elif prov == "codex" and codex_cache.get("exists") and codex_available and slug not in codex_available:
-            available = False
-            unavailable_reason = (
-                f"Model '{slug}' is not listed in local ~/.codex/models_cache.json."
-            )
-
-        item: dict[str, Any] = {
-            "model": slug,
-            "display_name": info["display_name"],
-            "provider": prov,
-            "execution": execution,
-            "antigravity_tier": None if outside_agy else info.get("antigravity_tier"),
-            "effort": effort,
-            "available": available,
-            "unavailable_reason": unavailable_reason,
-            "input_per_1m": info.get("input_per_1m"),
-            "output_per_1m": info.get("output_per_1m"),
-        }
-        if gemini_backend:
-            item["gemini_backend"] = gemini_backend
-        evaluated.append(item)
-        if available and selected is None:
-            selected = item
-
-    report = {
-        "task_type": task_type,
-        "complexity": args.complexity,
-        "environment": "outside_antigravity" if outside_agy else "antigravity",
-        "reason": route_def["reason"],
-        "selected": selected,
-        "fallback_chain": evaluated,
-        "active_cooldowns": cooldowns,
+    cache = read_codex_models_cache()
+    candidates = []
+    for model in chain:
+        info = MODEL_CATALOG[model]
+        provider = info["provider"]
+        reason = None
+        backend = None
+        try:
+            check_model(provider, model, level, cache)
+            if provider in cooldowns:
+                raise ValueError(f"{provider} is on cooldown.")
+            if provider == "claude":
+                resolve_claude_bin()
+            elif provider == "codex":
+                resolve_codex_bin()
+            elif outside:
+                backend, _ = select_gemini_backend(cooldowns=cooldowns)
+                if backend != "agy":
+                    raise ValueError("Gemini CLI cannot enforce the requested reasoning effort. Use agy.")
+        except (ValueError, FileNotFoundError, RuntimeError) as exc:
+            reason = str(exc)
+        candidates.append({
+            **info, "model": model, "effort": level, "available": reason is None,
+            "execution": "cli" if outside else info["execution"],
+            "antigravity_tier": None if outside else info.get("antigravity_tier"),
+            "gemini_backend": backend, "unavailable_reason": reason,
+        })
+    selected = next((item for item in candidates if item["available"]), None)
+    return {
+        "task_type": task, "complexity": complexity, "author_provider": author,
+        "environment": "outside_antigravity" if outside else "antigravity",
+        "reason": "First eligible candidate in local preference order. Remote access is unverified.",
+        "selected": selected, "fallback_chain": candidates, "active_cooldowns": cooldowns,
     }
+
+
+def cmd_route(args: argparse.Namespace) -> int:
+    report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity)
     print(json.dumps(report, indent=2))
-    return 0 if selected is not None else 1
+    return 0 if report["selected"] else 1
+
+
+def dispatch_plan(args: argparse.Namespace) -> list[tuple[str, str, str]]:
+    task = args.task_type
+    if args.model:
+        provider = MODEL_CATALOG[args.model]["provider"]
+        if provider not in args.allow_provider:
+            raise ValueError("The pinned model requires an allowed provider.")
+        _, default = routing_chain(task, args.complexity, args.author_provider)
+        if task == "review" and provider == args.author_provider:
+            raise ValueError("The author cannot provide the independent review.")
+        level = validate_effort(args.effort or default)
+        if level in ("xhigh", "max") and default != "xhigh":
+            raise ValueError("Reserve xhigh and max for extreme tasks.")
+        check_model(provider, args.model, level, read_codex_models_cache() if provider == "codex" else {})
+        return [(provider, args.model, level)]
+    if args.effort:
+        raise ValueError("Use --model to pin an effort for a single attempt.")
+    report = route_report(task, args.complexity, args.author_provider)
+    eligible = [item for item in report["fallback_chain"]
+                if item["available"] and item["provider"] in args.allow_provider]
+    if not eligible:
+        raise ValueError("No eligible provider. Check route --outside-antigravity and cooldowns.")
+    first = eligible[0]
+    plan = [(first["provider"], first["model"], first["effort"])]
+    if first["effort"] == "medium":
+        high = route_report(task, "complex", args.author_provider)
+        eligible = [item for item in high["fallback_chain"]
+                    if item["available"] and item["provider"] in args.allow_provider]
+    for item in eligible:
+        step = (item["provider"], item["model"], item["effort"])
+        if step not in plan:
+            plan.append(step)
+    if task in ("coding", "tests_fast") and first["effort"] == "medium" and len(plan) >= 3:
+        advanced = route_report("architecture_refactor" if task == "tests_fast" else "migration_terminal")
+        alternate = next((item for item in advanced["fallback_chain"]
+                          if item["available"] and item["provider"] in args.allow_provider
+                          and item["provider"] != first["provider"]), None)
+        if alternate:
+            plan[2] = (alternate["provider"], alternate["model"], alternate["effort"])
+    return plan[:args.max_attempts]
+
+
+def cmd_dispatch(args: argparse.Namespace) -> int:
+    enforce_not_nested_worker()
+    validate_positive(args.timeout, "--timeout")
+    verify = verification_command(args.verify_json)
+    cwd = resolve_dir(args.cwd)
+    prompt = read_prompt(args.prompt, args.prompt_file)
+    plan = dispatch_plan(args)
+    if args.model:
+        provider, model, effort = plan[0]
+        execution_settings(provider, model, effort, None, cwd, None)
+        if provider == "gemini":
+            if select_gemini_backend()[0] != "agy":
+                raise ValueError("Gemini CLI cannot enforce reasoning effort. Use agy.")
+        elif provider == "claude":
+            resolve_claude_bin()
+        else:
+            resolve_codex_bin()
+    if args.dry_run:
+        print(json.dumps({"dry_run": True, "plan": plan, "verify": verify}, indent=2))
+        return 0
+    if args.worktree:
+        cwd = prepare_tree(cwd, args.worktree, False)
+    attempts = []
+    original_prompt = prompt
+    worker: dict[str, Any] = {}
+    check = None
+    for provider, model, effort in plan:
+        rc, worker = execute_single_run(
+            provider=provider, model=model, effort=effort, cwd=cwd, prompt=prompt,
+            task=args.task_type, author=args.author_provider, complexity=args.complexity,
+            skills=args.skill, allow_claude_only_skill=False, lean=True,
+            restricted=args.restricted or args.task_type == "review",
+            include_default_guardrails=True, timeout=args.timeout,
+        )
+        check = execute_subprocess(verify, cwd, timeout=args.timeout) if rc == 0 else None
+        attempts.append(attempt_record(worker, check))
+        if not check or check["returncode"] != 1:
+            break
+        prompt = (original_prompt + "\nThe previous attempt failed verification. Inspect the changes "
+                  "and correct the failure. Preserve valid edits. The orchestrator will run the check.")
+    if args.record_metrics:
+        save_metrics(args.task_type, attempts)
+    verified = attempts[-1]["verified"]
+    print(json.dumps({"verified": verified, "attempts": attempts, "worker": worker,
+                      "verification": check}, indent=2))
+    return 0 if verified else 1
+
+
+def cmd_metrics(args: argparse.Namespace) -> int:
+    print(json.dumps(metrics_report(), indent=2))
+    return 0
 
 
 def cmd_preflight(args: argparse.Namespace) -> int:
@@ -3129,8 +2409,8 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             codex_report["version"] = ver["stdout"].strip()
         login = execute_subprocess([xbin, "login", "status"], Path.cwd(), timeout=10)
         status_text = (login["stdout"] + " " + login["stderr"]).strip()
-        codex_report["login_status"] = status_text
         codex_report["logged_in"] = login["ok"] and ("logged in" in status_text.lower())
+        codex_report["login_status"] = "logged_in" if codex_report["logged_in"] else "unavailable"
         if not codex_report["logged_in"]:
             codex_report["errors"].append("Codex CLI is not logged in. Run `codex login`.")
         cache = read_codex_models_cache()
@@ -3157,6 +2437,10 @@ def cmd_preflight(args: argparse.Namespace) -> int:
 
     cooldowns = load_active_cooldowns()
     gemini_outside = _probe_outside_antigravity_gemini(cooldowns)
+    for name, status in (("claude", claude_report), ("codex", codex_report)):
+        if name in cooldowns:
+            status["ready"] = False
+            status["errors"].append("Provider is on cooldown.")
     report = {
         "ready": bool(
             (claude_report["ready"] or codex_report["ready"] or gemini_outside["ready"]) and cwd_ok
@@ -3438,20 +2722,26 @@ def cmd_review(args: argparse.Namespace) -> int:
     validate_positive(args.timeout, "--timeout")
     cwd = resolve_dir(args.cwd)
     prov = validate_provider(args.provider)
+    enforce_not_nested_worker()
+    if args.author_provider == prov:
+        raise ValueError("Choose a reviewer from a different provider.")
+    model, eff, cwd = execution_settings(prov, args.model or (
+        "claude-opus-5-5" if prov == "claude" else "gpt-6.3-astra"), args.effort, None, cwd, None)
     if prov == "claude":
-        claude_bin = resolve_claude_bin()
-        cmd = [claude_bin, "ultrareview"]
-        if args.target:
-            cmd.append(args.target)
+        cmd = build_claude_command(
+            claude_bin=resolve_claude_bin(), mode="print", model=model, effort=eff,
+            restricted=True, permission_mode=None,
+            prompt="Review the changes without editing files. Report defects with locations. Target: "
+                   + (args.target or "current changes"),
+        )
     else:
         codex_bin = resolve_codex_bin()
-        eff = validate_effort(args.effort or "high")
         cmd = [
             codex_bin,
             "exec",
             "review",
             "-m",
-            args.model or "gpt-6.3-astra",
+            model,
             "-c",
             f'model_reasoning_effort="{eff}"',
             "--ignore-user-config",
@@ -3466,7 +2756,7 @@ def cmd_review(args: argparse.Namespace) -> int:
     if args.dry_run:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
-    res = execute_subprocess(cmd, cwd, timeout=args.timeout)
+    res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     if res["stdout"]:
         sys.stdout.write(res["stdout"])
         if not res["stdout"].endswith("\n"):
@@ -3510,7 +2800,7 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     parser.add_argument("--model", help="Exact model ID (e.g. claude-sonnet-5-5, gpt-6.2-sol, gpt-6.3-astra).")
     parser.add_argument(
         "--effort",
-        default=DEFAULT_EFFORT,
+        default=None,
         help="Reasoning effort (medium, high, xhigh, max). 'low' is rejected.",
     )
     parser.add_argument(
@@ -3530,7 +2820,7 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
         nargs="?",
         const="__AUTO__",
         default=None,
-        help="Run inside an isolated git worktree (optional name for Claude; managed flag for Codex).",
+        help="Create a detached Git worktree with an optional label.",
     )
     parser.add_argument("--restricted", action="store_true", help="Read-only restricted execution.")
     parser.add_argument(
@@ -3634,6 +2924,27 @@ def build_parser() -> argparse.ArgumentParser:
     )
     p_route.set_defaults(func=cmd_route)
 
+    dispatch = sub.add_parser("dispatch", help="Run a routed job and verify the result.")
+    dispatch.add_argument("--task-type", choices=sorted(TASK_ROUTES), required=True)
+    dispatch.add_argument("--complexity", choices=("standard", "complex", "extreme"), default="standard")
+    dispatch.add_argument("--author-provider", choices=VALID_PROVIDERS)
+    dispatch.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS, required=True)
+    dispatch.add_argument("--model", choices=sorted(MODEL_CATALOG), help="Pin a single attempt for comparison.")
+    dispatch.add_argument("--effort", help="Reasoning level for a pinned model.")
+    dispatch.add_argument("--verify-json", required=True, help="Trusted local command as JSON argv. Exit 1 retries.")
+    dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3), default=3)
+    dispatch.add_argument("--timeout", type=int, default=900)
+    dispatch.add_argument("--prompt")
+    dispatch.add_argument("--prompt-file")
+    dispatch.add_argument("--cwd")
+    dispatch.add_argument("--worktree", nargs="?", const="__AUTO__")
+    dispatch.add_argument("--skill", action="append", default=[])
+    dispatch.add_argument("--restricted", action="store_true")
+    dispatch.add_argument("--record-metrics", action="store_true")
+    dispatch.add_argument("--dry-run", action="store_true")
+    dispatch.set_defaults(func=cmd_dispatch)
+    sub.add_parser("metrics", help="Summarize local verification records.").set_defaults(func=cmd_metrics)
+
     # run
     p_run = sub.add_parser("run", help="Run a single foreground job on Claude, Codex, or outside-Antigravity Gemini.")
     add_common_execution_args(p_run, include_provider=True)
@@ -3654,7 +2965,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_ho.add_argument("handoff_file", help="Path to saved Handoff Packet JSON.")
     p_ho.add_argument("--provider", choices=VALID_PROVIDERS, required=True)
     p_ho.add_argument("--model", help="Exact fallback model ID.")
-    p_ho.add_argument("--effort", default=DEFAULT_EFFORT, help="medium, high, xhigh, or max (no low).")
+    p_ho.add_argument("--effort", default=None, help="medium, high, xhigh, or max (no low).")
     p_ho.add_argument("--cwd", help="Override working directory from Handoff Packet.")
     p_ho.add_argument("--note", help="Extra orchestrator instructions for the fallback worker.")
     p_ho.add_argument("--skill", action="append", default=[])
@@ -3683,7 +2994,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_par.add_argument("--default-cwd", help="Default working directory when omitted.")
     p_par.add_argument("--permission-mode", choices=VALID_CLAUDE_PERMISSION_MODES, default=DEFAULT_CLAUDE_PERMISSION_MODE)
     p_par.add_argument("--model", help="Default model when omitted.")
-    p_par.add_argument("--effort", default=DEFAULT_EFFORT, help="Default effort (medium, high, xhigh, max).")
+    p_par.add_argument("--effort", default=None, help="Default effort (medium, high, xhigh, max).")
     p_par.add_argument("--gemini-backend", choices=VALID_GEMINI_BACKENDS, default="auto")
     p_par.add_argument("--allow-nested", action="store_true")
     p_par.add_argument("--full-context", action="store_true")
@@ -3758,9 +3069,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_rm.add_argument("--dry-run", action="store_true")
     p_rm.set_defaults(func=cmd_rm)
 
-    p_rev = sub.add_parser("review", help="Run Claude ultrareview or Codex exec review.")
+    p_rev = sub.add_parser("review", help="Run restricted Claude review or Codex exec review.")
     p_rev.add_argument("target", nargs="?")
     p_rev.add_argument("--provider", choices=("claude", "codex"), default="codex")
+    p_rev.add_argument("--author-provider", choices=VALID_PROVIDERS)
     p_rev.add_argument("--model")
     p_rev.add_argument("--effort", default="high")
     p_rev.add_argument("--cwd")
@@ -3776,7 +3088,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         return int(args.func(args))
-    except (FileNotFoundError, NotADirectoryError, ValueError, json.JSONDecodeError, RuntimeError) as exc:
+    except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"Error: {exc}", file=sys.stderr)
         return 2
 

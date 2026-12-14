@@ -11,7 +11,7 @@ description: >-
 
 # Model Orchestrator
 
-Coordinate **Gemini 4** (native inside Antigravity, or via `agy` / API-key `gemini` CLI when orchestrating outside Antigravity), **Claude CLI**, and **Codex CLI** with one runner, strict reasoning rules (no `low`), lean token defaults, on-demand shared skill injection, and zero-waste mid-task limit recovery.
+Coordinate **Gemini 4** (native inside Antigravity, or via `agy` when orchestrating outside Antigravity), **Claude CLI**, and **Codex CLI** with one runner, strict reasoning rules (no `low`), lean token defaults, on-demand shared skill injection, and mid-task limit recovery.
 
 Runner script (Python stdlib only — works inside Antigravity, Claude Code, Codex CLI, or any terminal):
 
@@ -24,9 +24,23 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 - **Inside Antigravity**: Gemini 4 (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`) runs natively. Never spawn `agy` or `gemini` CLI from inside Antigravity.
 - **Outside Antigravity (Claude Code, Codex CLI, or terminal)**:
   - Check available backends with `python3 "$RUNNER" preflight` and route with `python3 "$RUNNER" route --outside-antigravity --task-type <type>`.
-  - To delegate to Gemini 4 from Claude Code or Codex CLI, use `--provider gemini` (`--gemini-backend auto` selects `agy -p` when Antigravity quota is available, or `gemini -p` when `GEMINI_API_KEY` / Vertex AI auth is configured; personal Google OAuth on `gemini-cli` is unsupported by Google).
-  - If Antigravity quota is at 0 and `GEMINI_API_KEY` is unset, `route --outside-antigravity` skips Gemini automatically and routes all tasks between Claude 5.5 / Fable 5.2 and GPT-6.
+  - Use `--provider gemini --gemini-backend agy`. The standalone Gemini CLI cannot enforce reasoning effort. Skip Gemini when agy is unavailable or on cooldown.
   - **No nested recursion**: `orchestrator_job.py` sets `AGY_ORCHESTRATOR_WORKER=1` on child runs. If you are executing as a delegated worker, finish the task directly and do not invoke `orchestrator_job.py` recursively.
+
+## Verified execution
+
+Use `dispatch` outside Antigravity with a trusted local verification command. Include only authorized providers. Inside Antigravity, allow only Claude and Codex for CLI jobs. Use native Gemini for local orchestration.
+
+```bash
+python3 "$RUNNER" dispatch --task-type coding --allow-provider claude --allow-provider codex \
+  --verify-json '["python3","-m","unittest","discover"]' --prompt "Fix the failing tests" --dry-run
+```
+
+Remove `--dry-run` only after checking the plan. The verifier runs with local user permissions. Exit code 1 permits another attempt. All other failures stop execution. Cap retries with `--max-attempts` (1 to 3). Pin one model with `--model` and `--effort` for comparisons. Use `--record-metrics` and `metrics` for optional local measurements.
+
+Supply the author provider for a review. A review must use a different provider. A complex scan uses the coding tier. Extreme tasks use the extreme debugging chain. Use this tier only for an extreme problem or after an unsuccessful high-effort attempt.
+
+Worktrees start at HEAD. Use the returned directory for verification and integration. Resume restores saved settings. For older sessions, supply the original directory, model and effort.
 
 ## Subcommands Overview
 
@@ -35,7 +49,7 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 | Zero-token health, auth, Codex models, and cooldown check | `python3 "$RUNNER" preflight [--cwd <dir>]` |
 | Recommend best model, effort, and fallback chain | `python3 "$RUNNER" route --task-type <type> [--complexity standard\|complex\|extreme]` |
 | Run one foreground job (Claude or Codex) | `python3 "$RUNNER" run --provider <claude\|codex> --model <id> --effort <medium\|high\|xhigh\|max> --cwd <dir> --wrap-json --prompt "..."` |
-| Reuse a warm session (prompt cache stays warm) | `python3 "$RUNNER" resume --provider <claude\|codex> <session_id> --cwd <dir> --wrap-json --prompt "..."` |
+| Reuse a saved session | `python3 "$RUNNER" resume --provider <claude\|codex> <session_id> --cwd <dir> --wrap-json --prompt "..."` |
 | Continue partial mid-task edits on a fallback provider | `python3 "$RUNNER" handoff <handoff_file> --provider <claude\|codex> --model <id> --effort <level> --wrap-json` |
 | Run mixed Claude + Codex jobs in parallel worktrees | `python3 "$RUNNER" parallel --jobs-json '[...]'` |
 | Discover or inspect shared skills across Claude/Agents/Gemini | `python3 "$RUNNER" skills list` or `skills search <query>` |
@@ -48,9 +62,9 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 
 | Provider | Exact Models | Default Effort | Hard / Complex | Extreme (Strictly Reserved) |
 | --- | --- | --- | --- | --- |
-| **Gemini (Native Antigravity)** | `Gemini 4 Hydrogen` (`flash`), `Gemini 4 Neon` (`inherit`), `Gemini 4 Carbon` (`pro`) | Medium | High | `xhigh` (Carbon) |
-| **Claude CLI** | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` | `medium` | `high` | `xhigh` / `max` |
-| **Codex CLI** | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` | `medium` | `high` | `xhigh` / `max` |
+| **Gemini (Native Antigravity)** | `Gemini 4 Hydrogen` (`flash`), `Gemini 4 Neon` (`inherit`), `Gemini 4 Carbon` (`pro`) | Medium | High | `xhigh` (Neon only) |
+| **Claude CLI** | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` | `medium` | `high` | `xhigh` / `max` (check model limits) |
+| **Codex CLI** | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` | `medium` | `high` | `xhigh` / `max` (check model limits) |
 
 ### Supported `--task-type` Values for `route`
 
@@ -100,11 +114,11 @@ Each skill is tagged automatically:
 
 When a worker hits a usage or rate limit:
 1. `orchestrator_job.py` parses reset times (e.g., "resets in 18m", "resets 2:30pm", "try again in 15 minutes") and writes provider cooldown state to `~/.cache/agy-orchestrator/cooldowns.json`.
-2. On `mid_task` (`partial_work: true`), it captures `git status --short`, a bounded `git diff`, the stopped worker's log tail, original prompt, `session_id`, and `cwd` into `~/.cache/agy-orchestrator/handoffs/<id>.json`.
+2. On `mid_task` (`partial_work: true`), it captures `git status --short`, a bounded `git diff`, original prompt, `session_id`, and `cwd` into `~/.cache/agy-orchestrator/handoffs/<id>.json`.
 3. It sets `recommended_action`:
    - `before_start`: `"fallback_now"`
-   - `mid_task` with `reset_in_minutes < 30`: `"wait_and_resume"`
-   - `mid_task` with `reset_in_minutes >= 30` or unknown: `"handoff_fallback"`
+   - `mid_task` with a resumable session and `reset_in_minutes < 30`: `"wait_and_resume"`
+   - `mid_task` with no resumable session or a reset of 30 minutes or more or unknown: `"handoff_fallback"`
 4. In interactive chat, Antigravity asks you on the spot (highlighting the recommended option). To hand off immediately to another provider on the same folder/worktree:
 
 ```bash

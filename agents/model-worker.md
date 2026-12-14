@@ -31,6 +31,8 @@ Read the `model-orchestrator` skill whenever you need exact flags or JSON schema
 ## Execution Rules
 
 1. **Pick the right subcommand**:
+   - Use `dispatch` for a routed job with an explicitly approved local check. Pass the approved providers with repeated `--allow-provider` flags. Only a verification exit code of 1 permits another attempt. Report `verified` and `attempts`.
+   - Use the returned worktree directory for checks. Preserve the directory for integration. Never wait for a session when `resumable` is false.
    - **Single foreground job**: `orchestrator_job.py run --provider <claude|codex> --model <exact-model> --effort <medium|high|xhigh|max> --cwd <dir> --wrap-json --prompt "..."` (use `--prompt-file` for large prompts).
    - **Warm follow-up**: Prefer `orchestrator_job.py resume --provider <claude|codex> <session_id> --cwd <dir> --wrap-json --prompt "..."` whenever the parent passes an existing `session_id`.
    - **Mid-task handoff**: `orchestrator_job.py handoff <handoff_file> --provider <claude|codex> --model <exact-model> --effort <medium|high|xhigh|max> --wrap-json`.

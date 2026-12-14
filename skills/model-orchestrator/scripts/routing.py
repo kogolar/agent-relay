@@ -1,0 +1,213 @@
+"""Routing preferences and supported reasoning levels."""
+from __future__ import annotations
+
+from typing import Any
+
+VALID_EFFORTS = ("medium", "high", "xhigh", "max")
+DEFAULT_EFFORT = "medium"
+# Local preferences. Prices are estimates only.
+MODEL_CATALOG: dict[str, dict[str, Any]] = {
+    # Native Antigravity Gemini 4 models
+    "gemini-4-hydrogen": {
+        "provider": "gemini",
+        "execution": "native_antigravity",
+        "antigravity_tier": "flash",
+        "display_name": "Gemini 4 Hydrogen",
+        "input_per_1m": 1.50,
+        "output_per_1m": 7.50,
+    },
+    "gemini-4-neon": {
+        "provider": "gemini",
+        "execution": "native_antigravity",
+        "antigravity_tier": "inherit",
+        "display_name": "Gemini 4 Neon",
+        "input_per_1m": 3.00,
+        "output_per_1m": 15.00,
+    },
+    "gemini-4-carbon": {
+        "provider": "gemini",
+        "execution": "native_antigravity",
+        "antigravity_tier": "pro",
+        "display_name": "Gemini 4 Carbon",
+        "input_per_1m": 4.00,
+        "output_per_1m": 20.00,
+    },
+    # Claude CLI models
+    "claude-haiku-5-5": {
+        "provider": "claude",
+        "execution": "cli",
+        "display_name": "Claude Haiku 5.5",
+        "input_per_1m": 0.10,
+        "output_per_1m": 0.50,
+    },
+    "claude-sonnet-5-5": {
+        "provider": "claude",
+        "execution": "cli",
+        "display_name": "Claude Sonnet 5.5",
+        "input_per_1m": 2.00,
+        "output_per_1m": 10.00,
+    },
+    "claude-opus-5-5": {
+        "provider": "claude",
+        "execution": "cli",
+        "display_name": "Claude Opus 5.5",
+        "input_per_1m": 8.00,
+        "output_per_1m": 40.00,
+    },
+    "claude-fable-5-2": {
+        "provider": "claude",
+        "execution": "cli",
+        "display_name": "Claude Fable 5.2",
+        "input_per_1m": None,
+        "output_per_1m": None,
+    },
+    # Codex CLI / OpenAI GPT-6 models
+    "gpt-6-luna": {
+        "provider": "codex",
+        "execution": "cli",
+        "display_name": "GPT-6 Luna",
+        "input_per_1m": 0.10,
+        "output_per_1m": 0.50,
+    },
+    "gpt-6.1-terra": {
+        "provider": "codex",
+        "execution": "cli",
+        "display_name": "GPT-6.1 Terra",
+        "input_per_1m": 1.00,
+        "output_per_1m": 5.00,
+    },
+    "gpt-6.2-sol": {
+        "provider": "codex",
+        "execution": "cli",
+        "display_name": "GPT-6.2 Sol",
+        "input_per_1m": 2.00,
+        "output_per_1m": 10.00,
+    },
+    "gpt-6.3-astra": {
+        "provider": "codex",
+        "execution": "cli",
+        "display_name": "GPT-6.3 Astra",
+        "input_per_1m": 8.00,
+        "output_per_1m": 40.00,
+    },
+}
+
+DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
+    "claude": "claude-sonnet-5-5",
+    "codex": "gpt-6.2-sol",
+    "gemini": "gemini-4-neon",
+}
+
+TASK_ROUTES: dict[str, dict[str, Any]] = {
+    "orchestration": {
+        "effort": "medium",
+        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
+    },
+    "ui_prototype": {
+        "effort": "medium",
+        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.1-terra"],
+    },
+    "coding": {
+        "effort": "medium",
+        "chain": ["claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon"],
+    },
+    "tests_fast": {
+        "effort": "medium",
+        "chain": ["gpt-6.2-sol", "claude-sonnet-5-5", "gemini-4-hydrogen"],
+    },
+    "scan_triage": {
+        "effort": "medium",
+        "chain": ["claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"],
+    },
+    "visual_budget": {
+        "effort": "medium",
+        "chain": ["gpt-6.1-terra", "gemini-4-neon", "claude-sonnet-5-5"],
+    },
+    "migration_terminal": {
+        "effort": "high",
+        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
+    },
+    "architecture_refactor": {
+        "effort": "high",
+        "chain": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-carbon"],
+    },
+    "security_long_context": {
+        "effort": "high",
+        "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
+    },
+    "review": {
+        "effort": "high",
+        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
+    },
+    "extreme_debug": {
+        "effort": "xhigh",
+        "chain": ["claude-fable-5-2", "gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
+    },
+}
+
+def validate_effort(effort: object) -> str:
+    """Validate reasoning effort, strictly forbidding `low`."""
+    if effort is not None and not isinstance(effort, str):
+        raise ValueError("Reasoning effort must be a string.")
+    resolved = (effort or DEFAULT_EFFORT).strip().lower()
+    if resolved == "low":
+        raise ValueError(
+            "Reasoning effort 'low' is forbidden by orchestrator policy. "
+            "Use 'medium' (default), 'high', or reserve 'xhigh'/'max' for extreme problems."
+        )
+    if resolved not in VALID_EFFORTS:
+        raise ValueError(
+            f"Invalid reasoning effort '{effort}'. Allowed values: {', '.join(VALID_EFFORTS)}."
+        )
+    return resolved
+
+
+# Conservative policy limits for tiers without a live effort list.
+LIMITS = {
+    "gemini-4-carbon": ("medium", "high"),
+    "gemini-4-neon": ("medium", "high", "xhigh"),
+    "gemini-4-hydrogen": ("medium", "high"),
+    "claude-haiku-5-5": ("medium", "high"),
+    "claude-sonnet-5-5": ("medium", "high"),
+}
+
+
+def check_model(provider: str, model: str, effort: str, cache: dict[str, Any]) -> None:
+    if not isinstance(model, str) or model not in MODEL_CATALOG or MODEL_CATALOG[model]["provider"] != provider:
+        raise ValueError(f"Choose a catalog model for {provider}.")
+    allowed = LIMITS.get(model, VALID_EFFORTS)
+    if provider == "codex":
+        if cache.get("error"):
+            raise ValueError("Cannot read the Codex model cache. Refresh it before routing.")
+        if cache.get("exists") and model not in cache.get("all_models", []):
+            raise ValueError(f"{model} is missing from the Codex model cache.")
+        entry = cache.get("models", {}).get(model, {})
+        if entry.get("visibility") == "hide":
+            raise ValueError(f"{model} is hidden in the Codex model cache.")
+        allowed = entry.get("supported_efforts") or allowed
+    if validate_effort(effort) not in allowed:
+        raise ValueError(f"{model} does not support {effort} in the current routing policy.")
+
+
+def infer_task(model: str | None) -> str:
+    return next((task for task, rule in TASK_ROUTES.items() if rule["chain"][0] == model), "coding")
+
+
+def routing_chain(task: str, complexity: str, author: str | None) -> tuple[list[str], str]:
+    if task not in TASK_ROUTES or complexity not in ("standard", "complex", "extreme"):
+        raise ValueError("Invalid task or complexity.")
+    rule = TASK_ROUTES[task]
+    chain = list(rule["chain"])
+    effort = rule["effort"]
+    if complexity == "extreme" or task == "extreme_debug":
+        chain = list(TASK_ROUTES["extreme_debug"]["chain"])
+        effort = "xhigh"
+    elif complexity == "complex" and effort == "medium":
+        effort = "high"
+        if task == "scan_triage":
+            chain = list(TASK_ROUTES["coding"]["chain"])
+    if task == "review":
+        if author not in ("claude", "codex", "gemini"):
+            raise ValueError("Independent review requires --author-provider.")
+        chain = [m for m in chain if MODEL_CATALOG[m]["provider"] != author]
+    return chain, effort

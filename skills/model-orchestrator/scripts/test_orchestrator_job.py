@@ -194,6 +194,8 @@ class CooldownRoutingAndHandoffTests(unittest.TestCase):
                 expired = oj.load_active_cooldowns(now=now + timedelta(minutes=25))
                 self.assertNotIn("claude", expired)
 
+    @mock.patch.object(oj, "resolve_claude_bin", new=lambda: "claude")
+    @mock.patch.object(oj, "resolve_codex_bin", new=lambda: "codex")
     def test_route_skips_cooled_provider_and_review_uses_opposite_family(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             fake_cache = Path(tmp) / "models_cache.json"
@@ -493,6 +495,7 @@ class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
             # Explicit override allowed
             oj.enforce_not_nested_worker(allow_nested=True)
 
+    @mock.patch.object(oj, "resolve_claude_bin", new=lambda: "claude")
     def test_route_outside_antigravity_skips_cooled_gemini_without_api_key(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": tmp}, clear=False), mock.patch.object(

@@ -1,0 +1,203 @@
+"""Integration tests use local Git repositories and simulated providers."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import redirect_stdout, redirect_stderr
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import orchestrator_job as oj
+from runtime_state import snapshot
+from verification import metrics_report
+
+
+class ExecutionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        base = Path(tmp.name)
+        self.repo = base / "repo"
+        self.repo.mkdir()
+        self.cache = base / "state"
+        fake = base / "claude"
+        fake.write_text(
+            "#!" + sys.executable + "\n" + """
+import json, sys
+from pathlib import Path
+level = sys.argv[sys.argv.index("--effort")+1]
+assert "--model" in sys.argv
+if "partial" in sys.argv[-1]:
+    Path("app.py").write_text("partial")
+    print(json.dumps({"session_id":"job1", "is_error": True, "error": "rate_limit_error"}))
+    print("Rate limit exceeded, try again in 15 minutes", file=sys.stderr)
+    sys.exit(1)
+if "stop" in sys.argv[-1]:
+    print(json.dumps({"is_error": True, "error": "rate_limit_error"}))
+    print("Rate limit exceeded, try again in 15 minutes", file=sys.stderr)
+    sys.exit(1)
+Path("app.py").write_text(level)
+print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2}))
+""", encoding="utf-8")
+        fake.chmod(0o700)
+        env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.cache),
+                                      "CLAUDE_BIN": str(fake), "CODEX_BIN": sys.executable})
+        env.start()
+        self.addCleanup(env.stop)
+        cache = patch.object(oj, "read_codex_models_cache", return_value={"exists": False})
+        cache.start()
+        self.addCleanup(cache.stop)
+        self.git("init")
+        (self.repo / "app.py").write_text("initial")
+        self.git("add", "app.py")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "initial")
+
+    def git(self, *args: str) -> None:
+        subprocess.run(["git", *args], cwd=self.repo, capture_output=True, check=True)
+
+    def cli(self, *args: str, expected: int = 0) -> dict:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = oj.main(list(args))
+        self.assertEqual(rc, expected, err.getvalue())
+        if expected == 2:
+            self.assertIn("Error:", err.getvalue())
+            return {}
+        return json.loads(out.getvalue())
+
+    def test_isolated_changes_and_resume(self) -> None:
+        result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",
+                          "claude-opus-5-5", "--effort", "high", "--worktree", "my-job",
+                          "--wrap-json", "--prompt", "edit")
+        self.assertEqual((self.repo / "app.py").read_text(), "initial")
+        self.assertEqual((Path(result["cwd"]) / "app.py").read_text(), "high")
+        self.assertEqual(result["dirty_files"], [" M app.py"])
+        resume = self.cli("resume", "local", "--provider", "claude", "--prompt", "continue", "--dry-run")
+        self.assertEqual((resume["model"], resume["effort"], resume["cwd"]),
+                         ("claude-opus-5-5", "high", result["cwd"]))
+        self.cli("resume", "unknown", "--provider", "claude", "--prompt", "go", "--dry-run", expected=2)
+
+    def test_preexisting_edits_and_nonresumable_limit(self) -> None:
+        (self.repo / "app.py").write_text("local")
+        baseline = snapshot(self.repo)
+        result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo),
+                          "--wrap-json", "--prompt", "stop", expected=1)
+        self.assertEqual(result["failure_stage"], "before_start")
+        self.assertEqual(result["recommended_action"], "fallback_now")
+        self.assertIsNone(result["handoff_file"])
+        (self.repo / "app.py").write_text("another edit")
+        self.assertIsNotNone(baseline)
+        diag = oj.extract_run_diagnostics(None, provider="claude", model="claude-opus-5-5", effort="high",
+                                          ok=False, cwd=self.repo, baseline=baseline, original_prompt="edit",
+                                          stderr="Rate limit exceeded, try again in 15 minutes")
+        self.assertEqual(diag["recommended_action"], "handoff_fallback")
+        packet = json.loads(Path(diag["handoff_file"]).read_text())
+        self.assertEqual(packet["git_diff"], "")
+        self.assertEqual(packet["dirty_files"], [" M app.py"])
+        self.assertEqual(packet["suggested_fallbacks"][0]["model"], "gpt-6.3-astra")
+        handoff = self.cli("handoff", diag["handoff_file"], "--provider", "codex", "--dry-run")
+        self.assertEqual((handoff["model"], handoff["effort"]), ("gpt-6.3-astra", "high"))
+
+    def test_concurrent_cooldowns(self) -> None:
+        def update(provider: str) -> None:
+            oj.record_cooldown(provider, reason="limit", reset_at=None, reset_in_minutes=None)
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            list(pool.map(update, ["claude", "codex", "gemini"] * 8))
+        self.assertEqual(set(oj.load_active_cooldowns()), {"claude", "codex", "gemini"})
+        oj.clear_cooldowns("codex")
+        self.assertEqual(set(oj.load_active_cooldowns()), {"claude", "gemini"})
+
+    def test_routing_capabilities_and_review(self) -> None:
+        extreme = oj.route_report("scan_triage", "extreme")
+        self.assertEqual(extreme["selected"]["model"], "claude-fable-5-2")
+        with patch.object(oj, "resolve_claude_bin", side_effect=FileNotFoundError("missing")):
+            self.assertEqual(oj.route_report("coding")["selected"]["provider"], "codex")
+            report = oj.route_report("review", author="codex", outside=False)
+            self.assertFalse(any(c["provider"] == "codex" for c in report["fallback_chain"]))
+            self.assertEqual(report["selected"]["provider"], "gemini")
+        with patch.object(oj, "read_codex_models_cache", return_value={
+            "models": {"gpt-6.2-sol": {"supported_efforts": ["high"]}}
+        }):
+            self.assertEqual(oj.route_report("tests_fast")["selected"]["provider"], "claude")
+            self.cli("run", "--provider", "codex", "--prompt", "test", "--dry-run", expected=2)
+        self.cli("review", "--provider", "claude", "--effort", "low", "--dry-run", expected=2)
+        self.cli("review", "--provider", "claude", "--author-provider", "claude", "--dry-run", expected=2)
+        review = self.cli("review", "--provider", "claude", "--dry-run")
+        self.assertIn("high", review["cmd"])
+        self.assertIn("--restricted", review["cmd"])
+        with self.assertRaises(ValueError):
+            oj.build_agy_command(agy_bin="agy", prompt="x", model="gemini-4-carbon", effort="xhigh")
+        with patch.object(oj, "select_gemini_backend", return_value=("gemini-cli", "gemini")):
+            self.cli("run", "--provider", "gemini", "--prompt", "test", "--dry-run", expected=2)
+
+    def dispatch(self, code: str, prompt: str = "edit", expected: int = 0) -> dict:
+        return self.cli("dispatch", "--allow-provider", "claude", "--task-type", "coding",
+                        "--prompt", prompt, "--cwd", str(self.repo), "--record-metrics",
+                        "--verify-json", json.dumps([sys.executable, "-c", code]), expected=expected)
+
+    def test_verification_escalates_on_test_failure_only(self) -> None:
+        result = self.dispatch("from pathlib import Path; assert Path('app.py').read_text() == 'high'")
+        self.assertTrue(result["verified"])
+        self.assertEqual([a["effort"] for a in result["attempts"]], ["medium", "high"])
+        self.assertEqual(sum(m["verified"] for m in metrics_report()), 1)
+        records = list((self.cache / "metrics").glob("*.json"))
+        self.assertNotIn("prompt", records[0].read_text())
+        self.assertEqual(len(self.dispatch("raise SystemExit(2)", expected=1)["attempts"]), 1)
+        blocked = self.dispatch("raise AssertionError()", prompt="stop", expected=1)
+        self.assertIsNone(blocked["verification"])
+        self.assertEqual(len(blocked["attempts"]), 1)
+
+    def test_dry_run_and_invalid_verifier(self) -> None:
+        args = ["dispatch", "--allow-provider", "claude", "--task-type", "coding", "--prompt", "edit",
+                "--dry-run", "--worktree", "--verify-json"]
+        self.cli(*args, "[]", expected=2)
+        result = self.cli(*args, '["true"]')
+        self.assertEqual(len(result["plan"]), 2)
+        self.assertFalse(self.cache.exists())
+
+    def test_pinned_benchmark_and_provider_boundary(self) -> None:
+        args = ["dispatch", "--allow-provider", "claude", "--task-type", "coding",
+                "--prompt", "edit", "--dry-run", "--verify-json", '["true"]']
+        self.cli(*args, "--model", "gpt-6.2-sol", expected=2)
+        self.cli(*args, "--model", "claude-opus-5-5", "--effort", "max", expected=2)
+        result = self.cli(*args, "--model", "claude-opus-5-5", "--effort", "high")
+        self.assertEqual(result["plan"], [["claude", "claude-opus-5-5", "high"]])
+        routed = self.cli(*args, "--allow-provider", "codex")
+        self.assertEqual(routed["plan"][-1], ["codex", "gpt-6.3-astra", "high"])
+
+    def test_review_exhaustion_and_codex_resume(self) -> None:
+        with patch.object(oj, "resolve_claude_bin", side_effect=FileNotFoundError("missing")), \
+                patch.object(oj, "select_gemini_backend", side_effect=FileNotFoundError("missing")):
+            self.assertIsNone(oj.route_report("review", author="codex")["selected"])
+        oj.atomic_json(oj.session_file("codex", "abc"), {
+            "cwd": str(self.repo), "model": "gpt-6.3-astra", "effort": "xhigh", "restricted": "yes",
+        })
+        result = self.cli("resume", "abc", "--provider", "codex", "--dry-run", "--prompt", "continue")
+        self.assertIn('sandbox_mode="read-only"', result["cmd"])
+        self.assertIn('model_reasoning_effort="xhigh"', result["cmd"])
+        self.assertIn("gpt-6.3-astra", result["cmd"])
+
+    def test_partial_worktree_handoff_and_recovery(self) -> None:
+        (self.repo / "app.py").write_text("unrelated")
+        result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",
+                          "claude-opus-5-5", "--effort", "high", "--worktree", "interrupted",
+                          "--wrap-json", "--prompt", "partial", expected=1)
+        self.assertEqual(result["recommended_action"], "wait_and_resume")
+        packet = json.loads(Path(result["handoff_file"]).read_text())
+        self.assertEqual(packet["cwd"], result["cwd"])
+        self.assertNotEqual(Path(packet["cwd"]), self.repo)
+        self.assertIn("+partial", packet["git_diff"])
+        self.assertNotIn("unrelated", packet["git_diff"])
+        self.assertEqual((self.repo / "app.py").read_text(), "unrelated")
+        handoff = self.cli("handoff", result["handoff_file"], "--provider", "codex", "--dry-run")
+        self.assertEqual(handoff["cwd"], packet["cwd"])
+        oj.clear_cooldowns("claude")
+        resume = self.cli("resume", "job1", "--provider", "claude", "--prompt", "finish", "--wrap-json")
+        self.assertEqual((Path(packet["cwd"]) / "app.py").read_text(), "high")
+        self.assertEqual(resume["model"], "claude-opus-5-5")

@@ -5,18 +5,41 @@
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
-## Why Model Orchestrator?
+## Execution policy
 
-- **Right model for each task**: Routes planning, UI/CSS, browser/MCP, security audits, and 1M-context synthesis to native Antigravity **Gemini 4**; everyday multi-file coding and clean refactors to **Claude 5.5**; fast unit tests, heavy terminal automation, and large code migrations to **GPT-6**; and adversarial second-opinion reviews to an **opposite model family**.
-- **Never uses `low` reasoning**: Strictly rejects `low` reasoning in code and explicitly passes `-c model_reasoning_effort="medium"` (or higher) to Codex—overriding Codex's hidden `low` default on `gpt-6.3-astra`, `gpt-6.2-sol`, and `gpt-6.1-terra`. Reserves `xhigh` and `max` for extreme problems only.
-- **Leaner than IDE extensions**: Runs both `claude` and `codex` in lean mode by default (skipping global MCP server, plugin, and app bloat), reuses warm sessions (`resume`) to keep prompt caches hot, and reports normalized token telemetry.
-- **Shared skills on demand (`--skill`)**: Lets Gemini, Claude, and Codex share your existing local `SKILL.md` files (`~/.agents/skills`, `~/.claude/skills`, `~/.gemini/config/skills`, and Claude marketplaces) **without** preloading hundreds of skills into every prompt. Automatically tags `all` vs `claude-only` skills.
-- **Zero wasted work on usage limits**: Detects quota/rate limits for both Claude and Codex, parses reset times, saves local provider cooldowns, preserves uncommitted edits and `session_id`, and creates a compact **Handoff Packet** (`goal + git status + git diff + log tail`).
-  - `before_start` limit: fails over immediately to the next equal-tier model.
-  - `mid_task` limit: lets you choose on the spot in Antigravity chat—recommending **wait and auto-resume** when reset is `< 30 min` (to preserve warm cache and code continuity), or **Handoff Packet fallback** when reset is `>= 30 min` or unknown.
-- **Mixed-provider parallel worktrees**: Fan out Claude and Codex jobs concurrently across isolated git worktrees with **per-provider circuit breakers** (a Claude rate limit skips only remaining Claude jobs while Codex jobs finish normally).
+The router checks local CLI availability, the Codex model cache, model effort limits and provider cooldowns. Run `preflight` to check login status. The route table gives preferences. Remote access, prices and comparative quality require separate checks.
 
----
+- Use `run` for one explicit job. Use `dispatch` for a verified job with bounded retries.
+- Use `--author-provider` for independent reviews. The router excludes that provider even when all other providers are unavailable.
+- Use `resume` with a session ID. The runner restores the saved directory, model and effort. For older sessions, supply the original directory, model and effort.
+- Use `--worktree` for parallel editing. The runner creates a detached Git worktree from HEAD under the local cache. Uncommitted changes stay in the original directory. Keep the reported path until you integrate your changes.
+- A rate limit stops the worker. Follow the reported recommendation. Wait only for a resumable session with a known reset under 30 minutes. Review the handoff packet before sharing it with another provider.
+
+## Verified execution
+
+Preview the plan first. Use only providers that you have permission to use.
+
+```bash
+RUNNER=skills/model-orchestrator/scripts/orchestrator_job.py
+python3 "$RUNNER" dispatch --task-type coding \
+  --allow-provider claude --allow-provider codex \
+  --verify-json '["python3","-m","unittest","discover","-s","skills/model-orchestrator/scripts"]' \
+  --prompt "Fix the failing tests and preserve existing behavior." \
+  --record-metrics --dry-run
+python3 "$RUNNER" metrics
+```
+
+Remove `--dry-run` to execute. The verifier runs locally in the worker directory with your permissions. Supply trusted arguments only. The runner starts the command directly without a shell. Use exit code 0 for success, 1 for a quality failure and another code for a setup failure. If your test tool uses 1 for setup errors, wrap it or set `--max-attempts 1`.
+
+The runner stops on worker errors and verifier setup failures. Only a verifier exit code of 1 permits another attempt. The limit is three attempts. A typical coding job uses Sonnet medium, Sonnet high and Astra high. The same worktree carries the edits between attempts. A check proves only what it tests.
+
+### Compare models
+
+Use `--model` and `--effort` with `dispatch` to pin one attempt. Compare candidates on the same 30 to 50 tasks in fresh worktrees at the same commit. Use identical checks and include regression tests. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` per benchmark to keep results separate from normal jobs.
+
+The optional metrics files contain the task type, model, effort, check result, duration, token counts and reported cost. The summary groups attempts by task, model and effort. Missing costs and token counts stay null. Compare first-pass rates separately from retries. Include all attempts when calculating total cost per completed task. Provider quota usage requires separate measurement.
+
+The runner stores sessions, cooldowns, handoffs, worktrees and optional metrics under `~/.cache/agy-orchestrator/`. Keep active worktrees when you clean the cache. Local records can contain file paths and task information.
 
 ## Architecture
 
@@ -45,7 +68,7 @@ flowchart TD
 ## Requirements
 
 - [Google Antigravity](https://antigravity.google) (runs Gemini 4 natively—no `gemini` CLI required)
-- Python 3.10+ (standard library only; zero `pip` dependencies)
+- Python 3.10+ on macOS or Linux (standard library only)
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`, logged in via `claude auth login`)
 - [OpenAI Codex CLI](https://github.com/openai/codex) (`codex`, logged in via `codex login`)
 
@@ -103,7 +126,7 @@ To uninstall:
 | `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` -> **Gemini 4 Carbon** |
 | `security_long_context` | **Gemini 4 Carbon** (native) | `high` | `gpt-6.3-astra` -> `claude-opus-5-5` |
 | `review` | Opposite family from author | `high` | Third unused family |
-| `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `xhigh` / `max` | `claude-opus-5-5` -> **Gemini 4 Carbon** |
+| `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `xhigh` / `max` | `claude-opus-5-5` |
 
 ---
 
@@ -115,7 +138,7 @@ RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scr
 # 1. Zero-token health, auth, Codex model cache, and cooldown check
 python3 "$RUNNER" preflight
 
-# 2. Ask the offline router for the optimal model + fallback chain
+# 2. Check the local model preference and fallback order
 python3 "$RUNNER" route --task-type migration_terminal
 python3 "$RUNNER" route --task-type review --author-provider claude
 
@@ -149,10 +172,7 @@ python3 "$RUNNER" skills search review
 
 1. Install with `./install.sh --all-clis` (or `./install.sh --symlink --all-clis`) so Claude Code and Codex CLI also see the `model-orchestrator` skill.
 2. Run `python3 "$RUNNER" route --outside-antigravity --task-type <type>` to route across available CLI backends.
-3. Reaching **Gemini 4** from outside Antigravity (`--provider gemini --gemini-backend auto`):
-   - Uses **`agy -p`** (Antigravity CLI) when Antigravity quota is available, reaching `gemini-4-neon`, `gemini-4-carbon`, and `gemini-4-hydrogen`.
-   - Falls back to **`gemini -p`** automatically if you configure an independent `GEMINI_API_KEY` (Google AI Studio) or Vertex AI env vars (works even at 0 Antigravity quota; personal Google OAuth on `gemini-cli` is unsupported for individuals).
-   - If Antigravity is at 0 quota and `GEMINI_API_KEY` is unset, `route --outside-antigravity` automatically skips Gemini and routes all tasks between **Claude 5.5 / Fable 5.2** and **GPT-6**.
+3. Use `--provider gemini --gemini-backend agy` outside Antigravity. The runner skips the standalone Gemini CLI because it cannot enforce the requested effort. Use another eligible provider during an Antigravity cooldown.
 4. **Recursion protection**: Every spawned worker receives `AGY_ORCHESTRATOR_WORKER=1`, blocking accidental nested orchestrator loops.
 
 ---
