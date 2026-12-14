@@ -38,7 +38,7 @@ code,.mono{font: .85em ui-monospace,SFMono-Regular,Consolas,monospace;overflow-w
 .connection[data-live="true"]::before{color:#77dbc5}
 main{padding-block:1.8rem 2.5rem}
 .heading,.toolbar,.paging,.section-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
-.nav{display:flex;gap:.35rem}
+.nav{display:flex;flex-wrap:wrap;gap:.35rem}
 [aria-pressed="true"]{background:var(--teal-bg);border-color:#9bbfba;color:var(--teal);font-weight:650}
 .totals{display:grid;grid-template-columns:repeat(4,1fr);margin:1.2rem 0 1.35rem;background:var(--paper);border:1px solid var(--line);border-radius:8px;overflow:hidden}
 .total{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:68px;padding:.75rem 1rem;border:0;border-right:1px solid var(--line);border-radius:0;text-align:left;background:white}
@@ -92,7 +92,14 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
 #job-feedback:empty,#command-message:empty{display:none}
 #job-feedback,#command-message{padding:.5rem 1rem;margin-top:.6rem;background:var(--teal-bg);border-radius:6px}
 .command-view{margin-top:1.2rem}
-.command-form,.command-history{padding:1rem}
+.command-form,.command-history,#settings-view{padding:1rem}
+#settings-view{margin-top:1.2rem}
+#settings-cache{overflow-wrap:anywhere}
+#settings-form fieldset{margin:1rem 0 0;padding:.8rem;border:1px solid var(--line);border-radius:6px;min-width:0}
+#settings-form fieldset .command-grid{margin-top:0}
+.provider-options{display:flex;flex-wrap:wrap;gap:.6rem}
+.provider-options label{display:flex;align-items:center;gap:.25rem}
+#settings-message:empty{display:none}
 .command-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.8rem;margin-top:1rem}
 .field{display:grid;align-content:start;gap:.2rem}
 .field input:not([type=checkbox]),.field textarea,.field select{width:100%;min-width:0}
@@ -120,6 +127,7 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
    <button id="show-jobs" type="button" aria-pressed="true">Jobs</button>
    <button id="show-records" type="button" aria-pressed="false">Stored records</button>
    <button id="show-commands" type="button" aria-pressed="false">Commands</button>
+   <button id="show-settings" type="button" aria-pressed="false">Settings</button>
   </nav>
  </div>
  <div id="jobs-view">
@@ -183,12 +191,39 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
    <div id="command-runs"></div>
   </section>
  </div>
+ <section class="panel" id="settings-view" aria-label="Settings" hidden>
+  <h2>Job defaults</h2>
+  <p>These defaults apply to new commands in the dashboard and CLI. Command options take precedence.</p>
+  <p class="muted">Active cache <span class="mono" id="settings-cache"></span></p>
+  <p class="muted" id="settings-environment" hidden></p>
+  <p id="settings-message" role="status"></p>
+  <form id="settings-form" hidden>
+   <fieldset>
+    <legend>Routing</legend>
+    <div class="command-grid" id="settings-routing"></div>
+   </fieldset>
+   <fieldset>
+    <legend>Dispatch limits</legend>
+    <div class="command-grid" id="settings-limits"></div>
+    <p class="muted">Token and cost limits are checked between attempts. A single attempt can exceed them.</p>
+   </fieldset>
+   <fieldset>
+    <legend>Parallel jobs and usage records</legend>
+    <div class="command-grid" id="settings-execution"></div>
+   </fieldset>
+   <div class="actions">
+    <button class="primary" type="submit">Save settings</button>
+    <button id="clear-settings" type="button">Clear form</button>
+   </div>
+  </form>
+ </section>
 </main>
 <script>
 const byId = id => document.getElementById(id);
 const jobsView = byId('jobs-view');
 const recordsView = byId('records-view');
 const commandsView = byId('commands-view');
+const settingsView = byId('settings-view');
 const statusFilter = byId('status');
 const search = byId('search');
 const list = byId('job-rows');
@@ -584,8 +619,9 @@ function switchView(view) {
  jobsView.hidden = view !== 'jobs';
  recordsView.hidden = view !== 'records';
  commandsView.hidden = view !== 'commands';
- for (const name of ['jobs','records','commands']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
- byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands'}[view];
+ settingsView.hidden = view !== 'settings';
+ for (const name of ['jobs','records','commands','settings']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
+ byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands',settings:'Settings'}[view];
  if (view !== 'commands') clearTimeout(commandsTimer);
 }
 byId('show-jobs').addEventListener('click', () => switchView('jobs'));
@@ -595,6 +631,118 @@ byId('show-records').addEventListener('click', () => {
 });
 byId('refresh-records').addEventListener('click', refreshRecords);
 byId('show-commands').addEventListener('click', () => openCommands());
+
+const settingsForm = byId('settings-form');
+const settingsMessage = byId('settings-message');
+const settingsHints = {
+ '--allow-provider':'For Route, Plan, Dispatch and Benchmark. Some commands require at least one provider.',
+ '--host-reserve-percent':'20% by default when you select a host provider.',
+ '--model':'Applies to Plan and Dispatch. A pinned model uses a single attempt.',
+ '--max-attempts':'1 by default.',
+ '--max-workers':'2 by default.',
+ '--record-metrics':'On by default.'
+};
+let settingsFields = [];
+function drawSettings(data) {
+ settingsFields = data.fields;
+ byId('settings-cache').textContent = data.cache;
+ const environment = byId('settings-environment');
+ environment.hidden = !data.host_environment;
+ environment.textContent = data.host_environment ?
+  'The terminal sets the host provider to ' + data.host_environment + ' for this dashboard.' : '';
+ const groups = {routing:[],limits:[],execution:[]};
+ for (const field of settingsFields) {
+  const value = data.values[field.name];
+  const wrapper = node(field.kind === 'multiple' ? 'div' : 'label', undefined, 'field');
+  const labelText = node('span',field.label);
+  wrapper.append(labelText);
+  if (field.kind === 'multiple') {
+   const providers = node('div',undefined,'provider-options');
+   labelText.id = 'settings-provider-label';
+   providers.setAttribute('role','group');
+   providers.setAttribute('aria-labelledby',labelText.id);
+   for (const option of field.options) {
+    const label = node('label');
+    const input = node('input');
+    input.type = 'checkbox';
+    input.name = field.name;
+    input.value = option;
+    input.checked = value?.includes(option) || false;
+    label.append(input,document.createTextNode(option));
+    providers.append(label);
+   }
+   wrapper.append(providers);
+  } else {
+   const input = node(field.kind === 'choice' ? 'select' : 'input');
+   input.name = field.name;
+   if (field.kind === 'choice') {
+    input.append(new Option('Use default',''), ...field.options.map(value => new Option(value,value)));
+   } else {
+    input.type = 'number';
+    input.step = field.kind === 'decimal' ? 'any' : '1';
+    input.min = field.kind === 'decimal' ? '0' : field.options[0];
+    if (field.options[1] !== null && field.options[1] !== undefined) input.max = field.options[1];
+    input.placeholder = 'Use default';
+   }
+   input.value = value ?? '';
+   wrapper.append(input);
+  }
+  if (settingsHints[field.name]) wrapper.append(node('span',settingsHints[field.name],'muted'));
+  let group = 'routing';
+  if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
+  else if (field.name.startsWith('--max-') || field.name === '--timeout') group = 'limits';
+  groups[group].push(wrapper);
+ }
+ for (const [group, fields] of Object.entries(groups)) byId('settings-' + group).replaceChildren(...fields);
+ settingsForm.hidden = false;
+ settingsMessage.textContent = data.error || '';
+}
+byId('show-settings').addEventListener('click', async () => {
+ if (!settingsView.hidden) return;
+ switchView('settings');
+ if (settingsFields.length) return;
+ settingsMessage.textContent = 'Loading settings…';
+ try {
+  drawSettings(await request('/api/settings'));
+ } catch {
+  settingsMessage.textContent = 'Could not load settings. Open the Settings tab again to retry.';
+ }
+});
+byId('clear-settings').addEventListener('click', () => {
+ for (const input of settingsForm.querySelectorAll('input,select')) {
+  if (input.type === 'checkbox') input.checked = false;
+  else input.value = '';
+ }
+ settingsMessage.textContent = 'Select Save settings to use the built-in defaults.';
+});
+settingsForm.addEventListener('submit',async event => {
+ event.preventDefault();
+ const form = new FormData(settingsForm);
+ const values = {};
+ for (const field of settingsFields) {
+  const value = form.get(field.name);
+  if (value === null || value === '') continue;
+  if (field.kind === 'multiple') values[field.name] = form.getAll(field.name);
+  else values[field.name] = field.kind === 'choice' ? value : Number(value);
+ }
+ const save = event.submitter;
+ const clear = byId('clear-settings');
+ const sections = [...settingsForm.querySelectorAll('fieldset')];
+ save.disabled = true;
+ clear.disabled = true;
+ sections.forEach(section => { section.disabled = true; });
+ try {
+  drawSettings(await post('/api/settings',values));
+  resetPrepared();
+  settingsMessage.textContent = 'Settings saved.';
+ } catch (error) {
+  settingsMessage.textContent = error.message;
+ } finally {
+  save.disabled = false;
+  clear.disabled = false;
+  sections.forEach(section => { section.disabled = false; });
+ }
+});
 
 function resetPrepared() {
  formRevision += 1;
@@ -614,7 +762,8 @@ function drawCommand(name, jobId) {
   'Prepare a terminal command for this operation.';
  const fields = command.fields.map(field => {
   const wrapper = node('label', undefined, 'field');
-  wrapper.append(node('span', field.name + (field.required ? ' (required)' : '')));
+  const useSavedProviders = field.name === '--allow-provider';
+  wrapper.append(node('span', field.name + (field.required && !useSavedProviders ? ' (required)' : '')));
   const choices = field.kind === 'toggle' ? ['on','off'] : field.choices;
   let input;
   if (field.kind !== 'lines' && choices.length && field.kind !== 'flag') {
@@ -628,7 +777,8 @@ function drawCommand(name, jobId) {
    input.type = field.kind === 'flag' ? 'checkbox' : 'text';
   }
   input.name = field.name;
-  input.required = field.required;
+  input.required = field.required && !useSavedProviders;
+  if (useSavedProviders) input.placeholder = 'One provider per line, or use saved defaults';
   input.autocomplete = 'off';
   if (jobId && field.name === 'job_id') input.value = jobId;
   wrapper.append(input);
@@ -697,7 +847,7 @@ byId('command-form').addEventListener('submit', async event => {
  try {
   const result = await post('/api/commands', {operation:'preview',command,values});
   if (revision !== formRevision) return;
-  prepared = {command,values};
+  prepared = {command,values,preview_id:result.preview_id};
   byId('command-output').hidden = false;
   byId('command-output').textContent = result.command;
   byId('run-command').hidden = !result.browser;

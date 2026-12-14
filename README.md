@@ -161,6 +161,8 @@ Run `dashboard --live` in a second terminal and open the URL it prints. The **Jo
 
 Open **Commands** to prepare a runner command. Check the command before you run it. The browser asks for confirmation before starting supported commands. Commands that need a terminal, such as raw logs and destructive removal, have a **Copy for terminal** action. Run a command in the terminal if you need its full output. The dashboard records the state and exit code of commands it starts. It keeps this list until you stop the dashboard.
 
+Open **Settings** to save defaults for routing, allowed providers, the host quota reserve, dispatch model and effort, job limits, parallel workers, and usage records. The dashboard and CLI read the same `settings.json` in the active cache. A command option takes precedence over a saved setting. The host environment variable takes precedence over the saved host provider. Empty fields use the built-in defaults. Select **Clear form**, then **Save settings**, to reset the defaults. Use `--ignore-settings` on a supported command to bypass the saved defaults for that command.
+
 Open **Stored records** to see usage, job performance, benchmark trials, saved session settings, provider cooldowns, and the cache inventory. The inventory lists handoff files and worktrees. It shows their names only. The dashboard reads one local cache. Start it with the same `AGY_ORCHESTRATOR_CACHE_DIR` as the jobs you want to inspect. Press Ctrl+C in the dashboard terminal to stop it.
 
 ### Single-model comparisons

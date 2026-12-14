@@ -11,6 +11,7 @@ from unittest.mock import patch
 import dashboard
 from dashboard_commands import CommandPanel, FormParser
 import orchestrator_job as oj
+import orchestrator_settings as settings
 from job_state import Job
 from runtime_state import atomic_json
 from performance import benchmark_path, evidence
@@ -27,6 +28,44 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def dispatch(self, code: str = "pass") -> list[str]:
         return ["--task-type", "coding", "--allow-provider", "claude", "--prompt", "fixture",
                 "--cwd", str(self.repo), "--verify-json", json.dumps([sys.executable, "-c", code])]
+
+    def test_saved_settings_apply_to_cli_with_explicit_overrides(self) -> None:
+        settings.save({"--allow-provider": ["claude", "codex"], "--host-provider": "codex",
+                       "--host-reserve-percent": 42, "--routing-policy": "economy",
+                       "--max-attempts": 2, "--timeout": 30, "--max-job-seconds": 20,
+                       "--max-input-tokens": 100, "--max-output-tokens": 200,
+                       "--max-job-cost-usd": 1.5, "--max-workers": 4, "--record-metrics": "off"})
+        args = [value for index, value in enumerate(self.dispatch()) if index not in (2, 3)]
+        plan = self.cli("plan", *args)
+        self.assertEqual(plan["routing_policy"], "economy")
+        self.assertEqual(plan["host_reserve_percent"], 42)
+        self.assertEqual(plan["allowed_providers"], ["claude", "codex"])
+        self.assertEqual(plan["limits"], {"input_tokens": 100, "output_tokens": 200, "cost_usd": 1.5})
+        self.assertEqual(plan["max_job_seconds"], 20)
+
+        plan = self.cli("plan", *args, "--allow-provider", "claude",
+                        "--host-reserve-percent", "5", "--routing-policy", "quality")
+        self.assertEqual(plan["host_reserve_percent"], 5)
+        self.assertEqual(plan["allowed_providers"], ["claude"])
+        self.assertEqual(plan["routing_policy"], "quality")
+        with patch.dict("os.environ", {"AGY_ORCHESTRATOR_HOST_PROVIDER": "gemini"}):
+            plan = self.cli("plan", *args, "--allow-provider", "claude")
+            self.assertEqual(plan["host_provider"], "gemini")
+
+        parallel = settings.parse_args(oj.build_parser(), ["parallel", "--no-record-metrics"])
+        self.assertEqual(parallel.max_workers, 4)
+        self.assertFalse(parallel.record_metrics)
+        self.assertTrue(settings.parse_args(oj.build_parser(), ["parallel", "--record-metrics"]).record_metrics)
+        self.assertEqual(self.cli("plan", *self.dispatch(), "--ignore-settings")["limits"], {})
+
+    def test_saved_pin_accepts_an_explicit_effort_or_model(self) -> None:
+        settings.save({"--model": "claude-sonnet-5-5", "--effort": "high"})
+        self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
+                         [["claude", "claude-sonnet-5-5", "high"]])
+        self.assertEqual(self.cli("plan", *self.dispatch(), "--effort", "medium")["plan"],
+                         [["claude", "claude-sonnet-5-5", "medium"]])
+        self.assertEqual(self.cli("plan", *self.dispatch(), "--model", "claude-haiku-5-5")["plan"],
+                         [["claude", "claude-haiku-5-5", "medium"]])
 
     def test_policies_risk_and_capabilities(self) -> None:
         self.install_codex_fixture(10)
@@ -356,6 +395,24 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertEqual(status, 200)
                 self.assertFalse(preview["browser"])
                 self.assertTrue(preview["command"].endswith("logs 'fixture; text'"))
+
+                saved = {"--routing-policy": "economy", "--allow-provider": ["claude"]}
+                self.assertEqual(send("/api/settings", saved, Origin="http://other.example")[0], 403)
+                self.assertEqual(send("/api/settings", saved, **{"X-Dashboard-Token": "invalid"})[0], 403)
+                self.assertEqual(send("/api/settings", saved)[1]["values"], saved)
+                for invalid in ({"--max-workers": False}, {"--max-job-cost-usd": float("inf")},
+                                {"--effort": "medium"}, {"--extra-arg": "fixture"}):
+                    self.assertEqual(send("/api/settings", invalid)[0], 400)
+                    self.assertEqual(settings.load(), saved)
+                prepared = send("/api/commands", {**route, "operation": "preview"})[1]
+                self.assertIn("--routing-policy=economy", prepared["command"])
+                self.assertIn("--allow-provider=claude", prepared["command"])
+                self.assertEqual(send("/api/settings", {})[0], 200)
+                with patch("dashboard_commands.subprocess.Popen") as popen:
+                    self.assertEqual(send("/api/commands", {**route, "operation": "run", "confirmed": True,
+                                                           "preview_id": prepared["preview_id"]})[0], 400)
+                    popen.assert_not_called()
+                self.assertEqual(settings.load(), {})
             finally:
                 server.shutdown()
                 serving.join()

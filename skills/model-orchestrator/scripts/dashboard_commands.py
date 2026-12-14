@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import shlex
@@ -10,6 +11,8 @@ import sys
 import threading
 from typing import Any
 from uuid import uuid4
+
+import orchestrator_settings
 
 BROWSER_COMMANDS = {
     "preflight", "route", "plan", "dispatch", "recover", "retry", "capabilities",
@@ -121,6 +124,12 @@ class CommandPanel:
         fields = command_fields(parser)
         if set(values) - {field["name"] for field in fields}:
             raise ValueError("The form contains an unknown option.")
+        if command in orchestrator_settings.COMMANDS and not values.get("--ignore-settings"):
+            defaults = orchestrator_settings.defaults_for(command)
+            form_defaults = {name: "\n".join(value) if isinstance(value, list) else str(value)
+                             for name, value in defaults.items()}
+            values = orchestrator_settings.with_defaults(values, form_defaults)
+            values["--ignore-settings"] = True
         argv = list(prefix)
         browser = command in BROWSER_COMMANDS
         for field in fields:
@@ -174,14 +183,20 @@ class CommandPanel:
 
     def preview(self, command: str, values: dict[str, Any]) -> dict[str, Any]:
         argv, browser = self.arguments(command, values)
-        return {"command": shlex.join([*self.base, *argv]), "browser": browser}
+        command_line = shlex.join([*self.base, *argv])
+        return {"command": command_line, "browser": browser,
+                "preview_id": hashlib.sha256(command_line.encode()).hexdigest()}
 
     def history(self) -> list[dict[str, Any]]:
         with self.lock:
             return [dict(run) for run in self.runs]
 
-    def start(self, command: str, values: dict[str, Any]) -> dict[str, Any]:
+    def start(self, command: str, values: dict[str, Any], *, preview_id: str | None = None) -> dict[str, Any]:
         argv, browser = self.arguments(command, values)
+        if preview_id is not None:
+            current_id = hashlib.sha256(shlex.join([*self.base, *argv]).encode()).hexdigest()
+            if preview_id != current_id:
+                raise ValueError("The command has changed. Prepare it again before running it.")
         if not browser:
             raise ValueError("Use the prepared terminal command for these options.")
         with self.lock:

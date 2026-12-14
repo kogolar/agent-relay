@@ -13,6 +13,7 @@ import secrets
 import sys
 from typing import Any
 
+import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
 from dashboard_data import job_details, records
 from job_state import ACTIVE, control
@@ -178,14 +179,15 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             host = f"127.0.0.1:{port}"
             api = re.fullmatch(r"/api/dashboard(?:\?job=([a-f0-9]{32}))?", self.path)
             is_records = self.path == "/api/records"
+            is_settings = self.path == "/api/settings"
             is_command = self.path == "/api/commands" and commands is not None
             if (self.headers.get_all("Host") != [host]
                     or self.headers.get("Origin") not in (None, f"http://{host}")
-                    or ((api or is_records or is_command)
+                    or ((api or is_records or is_command or is_settings)
                         and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
                 self.respond(403, "text/plain", "Open the dashboard from the URL printed in your terminal.")
                 return
-            if self.path != "/" and not api and not is_records and not is_command:
+            if self.path != "/" and not api and not is_records and not is_command and not is_settings:
                 self.respond(404, "text/plain", "Dashboard page not found.")
                 return
             if self.path == "/":
@@ -197,9 +199,12 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 }, allow_nan=False))
                 return
             try:
-                view = records(load_cooldowns) if is_records else snapshot(
-                    limit, load_cooldowns(), live=True, selected=api[1] if api else None,
-                )
+                if is_settings:
+                    view = orchestrator_settings.view()
+                elif is_records:
+                    view = records(load_cooldowns)
+                else:
+                    view = snapshot(limit, load_cooldowns(), live=True, selected=api[1] if api else None)
                 body = json.dumps(view, allow_nan=False)
             except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                 print("Dashboard could not read local job state.", file=sys.stderr)
@@ -219,7 +224,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                     or not submitted.isascii() or not secrets.compare_digest(submitted, token)):
                 self.json_response(403, {"error": "Open the dashboard from the URL printed in your terminal."})
                 return
-            if self.path not in ("/api/job-action", "/api/commands"):
+            if self.path not in ("/api/job-action", "/api/commands", "/api/settings"):
                 self.json_response(404, {"error": "Unknown dashboard action."})
                 return
             lengths = self.headers.get_all("Content-Length", [])
@@ -238,6 +243,15 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 return
             if self.path == "/api/job-action":
                 self.change_job(payload)
+            elif self.path == "/api/settings":
+                try:
+                    orchestrator_settings.save(payload)
+                except ValueError as exc:
+                    self.json_response(400, {"error": str(exc)})
+                except OSError:
+                    self.json_response(500, {"error": "Could not save local settings. Check the cache directory permissions."})
+                else:
+                    self.json_response(200, orchestrator_settings.view())
             else:
                 self.command_request(payload)
 
@@ -270,7 +284,15 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 self.json_response(400, {"error": "Confirm the command before running it."})
                 return
             try:
-                result = commands.start(command, values) if operation == "run" else commands.preview(command, values)
+                if operation == "preview":
+                    result = commands.preview(command, values)
+                elif "preview_id" in payload:
+                    preview_id = payload["preview_id"]
+                    if not isinstance(preview_id, str) or not re.fullmatch(r"[a-f0-9]{64}", preview_id):
+                        raise ValueError("Prepare the command again before running it.")
+                    result = commands.start(command, values, preview_id=preview_id)
+                else:
+                    result = commands.start(command, values)
             except ValueError as exc:
                 self.json_response(400, {"error": str(exc)})
                 return

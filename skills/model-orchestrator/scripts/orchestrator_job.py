@@ -20,6 +20,7 @@ import argparse
 from uuid import uuid4
 
 import dashboard
+import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
 from workflow import BaselineStopped, check_summary, compare_checks, dependencies, read_manifest, schedule, with_context
@@ -60,7 +61,7 @@ from runtime_state import (
     prepare_tree, session_file, session_settings, snapshot,
 )
 
-VALID_PROVIDERS = ("claude", "codex", "gemini")
+VALID_PROVIDERS = orchestrator_settings.PROVIDERS
 VALID_GEMINI_BACKENDS = ("auto", "agy", "gemini-cli")
 WAIT_RESUME_THRESHOLD_MINUTES = 30
 WORKER_ENV_FLAG = "AGY_ORCHESTRATOR_WORKER"
@@ -3668,13 +3669,16 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
                              help="Protect this percentage of each host quota window (default 20).")
         command.add_argument("--allow-unknown-host-quota", action="store_true",
                              help="Explicitly allow a shared worker when host quota is unknown.")
+    for name in sorted(orchestrator_settings.COMMANDS - {"plan"}):
+        sub.choices[name].add_argument("--ignore-settings", action="store_true",
+                                       help="Use command flags, environment, and built-in defaults.")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
-    args = parser.parse_args(argv)
     try:
+        args = orchestrator_settings.parse_args(parser, sys.argv[1:] if argv is None else argv)
         if args.subcommand == "plan":
             args.dry_run = True
         if hasattr(args, "host_provider"):
