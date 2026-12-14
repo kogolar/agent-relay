@@ -97,6 +97,7 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
 #settings-cache{overflow-wrap:anywhere}
 #settings-form fieldset{margin:1rem 0 0;padding:.8rem;border:1px solid var(--line);border-radius:6px;min-width:0}
 #settings-form fieldset .command-grid{margin-top:0}
+#settings-roles{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:.8rem}
 .provider-options{display:flex;flex-wrap:wrap;gap:.6rem}
 .provider-options label{display:flex;align-items:center;gap:.25rem}
 #settings-message:empty{display:none}
@@ -201,6 +202,11 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
    <fieldset>
     <legend>Routing</legend>
     <div class="command-grid" id="settings-routing"></div>
+   </fieldset>
+   <fieldset>
+    <legend>Task roles</legend>
+    <p class="muted">Choose the first model to try for each task in Route, Plan, and Dispatch. The options show the standard settings for balanced routing.</p>
+    <div id="settings-roles"></div>
    </fieldset>
    <fieldset>
     <legend>Worker models</legend>
@@ -667,6 +673,14 @@ function drawSettings(data) {
  environment.textContent = data.host_environment ?
   'The terminal sets the host provider to ' + data.host_environment + ' for this dashboard.' : '';
  const groups = {routing:[],models:[],limits:[],execution:[]};
+ const roleFields = new Map(data.roles.flatMap(role => [[role.model, role], [role.effort, role]]));
+ const roleGroups = new Map(data.roles.map(role => {
+  const section = node('fieldset');
+  section.append(node('legend',label(role.task)));
+  const fields = node('div',undefined,'command-grid');
+  section.append(fields);
+  return [role.task, fields];
+ }));
  for (const field of settingsFields) {
   const value = data.values[field.name];
   const wrapper = node(field.kind === 'multiple' ? 'div' : 'label', undefined, 'field');
@@ -705,6 +719,11 @@ function drawSettings(data) {
    wrapper.append(input);
   }
   if (field.name === '--model') wrapper.append(node('span',pinnedModelHint,'muted'));
+  const role = roleFields.get(field.name);
+  if (role) {
+   roleGroups.get(role.task).append(wrapper);
+   continue;
+  }
   let group = 'routing';
   if (/^--(claude|codex|gemini)-(model|effort)$/.test(field.name)) group = 'models';
   else if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
@@ -712,10 +731,12 @@ function drawSettings(data) {
   groups[group].push(wrapper);
  }
  for (const [group, fields] of Object.entries(groups)) byId('settings-' + group).replaceChildren(...fields);
- for (const prefix of ['--', '--claude-', '--codex-', '--gemini-']) {
-  const model = settingsForm.elements.namedItem(prefix + 'model');
-  const effort = settingsForm.elements.namedItem(prefix + 'effort');
-  linkEffort(model, effort, data.models, [], true);
+ byId('settings-roles').replaceChildren(...[...roleGroups.values()].map(fields => fields.parentElement));
+ const pairs = ['--', '--claude-', '--codex-', '--gemini-'].map(prefix =>
+  [prefix + 'model', prefix + 'effort']);
+ for (const {model,effort} of data.roles) pairs.push([model,effort]);
+ for (const [model,effort] of pairs) {
+  linkEffort(settingsForm.elements.namedItem(model), settingsForm.elements.namedItem(effort), data.models, [], true);
  }
  settingsForm.hidden = false;
  settingsMessage.textContent = data.error || '';
@@ -790,8 +811,10 @@ function drawCommand(name, jobId) {
   const wrapper = node('label', undefined, 'field');
   const useSavedProviders = field.name === '--allow-provider';
   const modelField = field.name === '--model';
-  const effortField = field.name === '--effort';
-  const label = modelField ? 'Model' : effortField ? 'Reasoning effort' : field.name;
+  const label = {
+   '--model':'Model', '--effort':'Reasoning effort', '--preferred-model':'Preferred model',
+   '--preferred-effort':'Preferred reasoning effort'
+  }[field.name] || field.name;
   wrapper.append(node('span', label + (field.required && !useSavedProviders ? ' (required)' : '')));
   const choices = modelField ? Object.keys(commandModels) : field.kind === 'toggle' ? ['on','off'] : field.choices;
   let input;
@@ -819,6 +842,12 @@ function drawCommand(name, jobId) {
  const model = container.querySelector('[name="--model"]');
  const effort = container.querySelector('[name="--effort"]');
  const provider = container.querySelector('[name="--provider"]');
+ const preferredModel = container.querySelector('[name="--preferred-model"]');
+ if (preferredModel) {
+  const preferredEffort = container.querySelector('[name="--preferred-effort"]');
+  linkEffort(preferredModel, preferredEffort, commandModels,
+   command.fields.find(field => field.name === '--preferred-effort').choices);
+ }
  if (model) {
   function updateModels() {
    const selected = provider?.value;

@@ -453,7 +453,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertTrue(preview["command"].endswith("logs 'fixture; text'"))
 
                 saved = {"--routing-policy": "economy", "--allow-provider": ["claude"],
-                         "--claude-model": "claude-haiku-5-5", "--claude-effort": "high"}
+                         "--claude-model": "claude-haiku-5-5", "--claude-effort": "high",
+                         "--coding-model": "claude-opus-5-5", "--coding-effort": "high"}
                 self.assertEqual(send("/api/settings", saved, Origin="http://other.example")[0], 403)
                 self.assertEqual(send("/api/settings", saved, **{"X-Dashboard-Token": "invalid"})[0], 403)
                 saved_view = send("/api/settings", saved)[1]
@@ -466,7 +467,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "claude": {"model": "claude-opus-5-5", "effort": "high"},
                     "codex": {"model": "gpt-6.3-astra", "effort": "high"},
                 })
-                defaults = {field["name"]: field["default_label"] for field in saved_view["fields"]}
+                role_fields = {role[key] for role in saved_view["roles"] for key in ("model", "effort")}
+                defaults = {field["name"]: field["default_label"] for field in saved_view["fields"]
+                            if field["name"] not in role_fields}
                 self.assertEqual(defaults, {
                     "--host-provider": "No host provider",
                     "--allow-provider": "Route can use any provider. Plan, Dispatch and Benchmark require a selection.",
@@ -499,6 +502,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 prepared = send("/api/commands", {**route, "operation": "preview"})[1]
                 self.assertIn("--routing-policy=economy", prepared["command"])
                 self.assertIn("--allow-provider=claude", prepared["command"])
+                self.assertIn("--preferred-model=claude-opus-5-5", prepared["command"])
+                self.assertIn("--preferred-effort=high", prepared["command"])
                 self.assertEqual(send("/api/settings", {})[0], 200)
                 with patch("dashboard_commands.subprocess.Popen") as popen:
                     self.assertEqual(send("/api/commands", {**route, "operation": "run", "confirmed": True,
