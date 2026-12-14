@@ -8,13 +8,22 @@ import sys
 from typing import Any
 
 from provider_quota import HostReserve
-from routing import MODEL_CATALOG, POLICIES, VALID_EFFORTS
+from routing import (
+    DEFAULT_EFFORT, DEFAULT_MODEL_BY_PROVIDER, DEFAULT_REVIEW_EFFORT,
+    DEFAULT_REVIEW_MODEL_BY_PROVIDER, MODEL_CATALOG, POLICIES, TASK_ROUTES, VALID_EFFORTS, capabilities,
+)
 from runtime_state import atomic_json, get_cache_dir
 
 
 PROVIDERS = ("claude", "codex", "gemini")
 ROUTED = ("route", "plan", "dispatch", "benchmark")
 DISPATCH = ("plan", "dispatch")
+DIRECT_WORKERS = ("run", "bg", "review")
+WORKER_MODEL_FIELDS = {provider: (f"--{provider}-model", f"--{provider}-effort") for provider in PROVIDERS}
+ROLE_COMMANDS = ("route", *DISPATCH)
+ROLE_MODEL_FIELDS = {task: (f"--{task}-model", f"--{task}-effort") for task in TASK_ROUTES}
+ROLE_FLAGS = ("--preferred-model", "--preferred-effort")
+MODEL_PAIRS = (("--model", "--effort"), *WORKER_MODEL_FIELDS.values(), *ROLE_MODEL_FIELDS.values())
 HOST_COMMANDS = (*ROUTED, "run", "resume", "unblock", "handoff", "parallel", "review", "bg")
 METRICS_COMMANDS = (*DISPATCH, "run", "resume", "unblock", "handoff", "parallel", "review")
 
@@ -32,6 +41,15 @@ FIELDS = (
     ("--host-reserve-percent", "Host quota reserve (%)", "integer", (0, 100), HOST_COMMANDS),
     ("--model", "Pinned dispatch model", "choice", tuple(sorted(MODEL_CATALOG)), DISPATCH),
     ("--effort", "Pinned model effort", "choice", VALID_EFFORTS, DISPATCH),
+    *(field for provider, (model, effort) in WORKER_MODEL_FIELDS.items() for field in (
+        (model, f"{provider.capitalize()} model", "choice",
+         tuple(sorted(model_id for model_id, info in MODEL_CATALOG.items() if info["provider"] == provider)), ()),
+        (effort, f"{provider.capitalize()} reasoning effort", "choice", VALID_EFFORTS, ()),
+    )),
+    *(field for model, effort in ROLE_MODEL_FIELDS.values() for field in (
+        (model, "Model", "choice", tuple(sorted(MODEL_CATALOG)), ()),
+        (effort, "Reasoning effort", "choice", VALID_EFFORTS, ()),
+    )),
     ("--max-attempts", "Dispatch attempts", "integer", (1, 3), DISPATCH),
     ("--timeout", "Dispatch attempt timeout (seconds)", "integer", (1, None), DISPATCH),
     ("--max-job-seconds", "Total dispatch time (seconds)", "integer", (1, None), DISPATCH),
@@ -64,8 +82,14 @@ def validate(values: dict[str, Any]) -> dict[str, Any]:
             valid = type(value) in (float, int) and 0 < value <= sys.float_info.max
         if not valid:
             raise ValueError(f"Check the value for {label}.")
-    if "--effort" in values and "--model" not in values:
-        raise ValueError("Select a pinned model before you set its effort.")
+    for model_key, effort_key in MODEL_PAIRS:
+        if effort_key not in values:
+            continue
+        model, effort = values.get(model_key), values[effort_key]
+        if model is None:
+            raise ValueError("Select a model before you set its effort.")
+        if effort not in capabilities(model, {})["supported_efforts"]:
+            raise ValueError(f"{model} does not support {effort}.")
     return values
 
 
@@ -81,6 +105,11 @@ def load() -> dict[str, Any]:
 
 def save(values: dict[str, Any]) -> None:
     atomic_json(get_cache_dir() / "settings.json", validate(values))
+
+
+def model_options() -> dict[str, dict[str, str | list[str]]]:
+    return {model: {"provider": info["provider"], "efforts": capabilities(model, {})["supported_efforts"]}
+            for model, info in sorted(MODEL_CATALOG.items())}
 
 
 def view() -> dict[str, Any]:
@@ -101,6 +130,16 @@ def view() -> dict[str, Any]:
         "--max-workers": str(DEFAULT_PARALLEL_WORKERS),
         "--record-metrics": "On" if DEFAULT_RECORD_METRICS else "Off",
     }
+    for provider, (model, effort) in WORKER_MODEL_FIELDS.items():
+        default_labels[model] = DEFAULT_MODEL_BY_PROVIDER[provider]
+        default_labels[effort] = DEFAULT_EFFORT.capitalize()
+    roles = []
+    for task, (model, effort) in ROLE_MODEL_FIELDS.items():
+        default_labels[model] = TASK_ROUTES[task]["chain"][0]
+        default_labels[effort] = TASK_ROUTES[task]["effort"].capitalize()
+        roles.append({"task": task, "model": model, "effort": effort})
+    review_defaults = {provider: {"model": model, "effort": DEFAULT_REVIEW_EFFORT}
+                       for provider, model in DEFAULT_REVIEW_MODEL_BY_PROVIDER.items()}
     fields = [{"name": name, "label": label, "kind": kind, "options": options,
                "default_label": default_labels[name]}
               for name, label, kind, options, _ in FIELDS]
@@ -111,7 +150,8 @@ def view() -> dict[str, Any]:
         values = {}
         error = str(exc)
     return {"fields": fields, "values": values, "error": error, "cache": str(get_cache_dir()),
-            "host_environment": host if host in PROVIDERS else None}
+            "host_environment": host if host in PROVIDERS else None, "models": model_options(),
+            "review_defaults": review_defaults, "roles": roles}
 
 
 def defaults_for(command: str) -> dict[str, Any]:
@@ -120,14 +160,43 @@ def defaults_for(command: str) -> dict[str, Any]:
     saved = load()
     defaults = {name: saved[name] for name, _, _, _, commands in FIELDS
                 if command in commands and name in saved}
+    if command in DIRECT_WORKERS:
+        defaults.update({key: saved[key] for pair in WORKER_MODEL_FIELDS.values() for key in pair if key in saved})
+    if command in ROLE_COMMANDS:
+        defaults.update({key: saved[key] for pair in ROLE_MODEL_FIELDS.values() for key in pair if key in saved})
     host = os.environ.get("AGY_ORCHESTRATOR_HOST_PROVIDER")
     if host and command in HOST_COMMANDS:
         defaults.pop("--host-provider", None)
     return defaults
 
 
-def with_defaults(explicit: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+def with_defaults(command: str, explicit: dict[str, Any], defaults: dict[str, Any]) -> dict[str, Any]:
+    defaults = defaults.copy()
+    if command in DIRECT_WORKERS:
+        provider = explicit.get("--provider") or {"bg": "claude", "review": "codex"}.get(command)
+        if isinstance(provider, str) and provider in WORKER_MODEL_FIELDS and not (
+            explicit.get("--resume") or explicit.get("--continue")
+        ):
+            for flag, key in zip(("--model", "--effort"), WORKER_MODEL_FIELDS[provider]):
+                if key in defaults:
+                    defaults[flag] = defaults[key]
+        for pair in WORKER_MODEL_FIELDS.values():
+            for key in pair:
+                defaults.pop(key, None)
+    if command in ROLE_COMMANDS:
+        task = explicit.get("--task-type")
+        if isinstance(task, str) and task in ROLE_MODEL_FIELDS and not (
+            explicit.get("--model") or defaults.get("--model")
+        ):
+            for flag, key in zip(ROLE_FLAGS, ROLE_MODEL_FIELDS[task]):
+                if key in defaults:
+                    defaults[flag] = defaults[key]
+        for pair in ROLE_MODEL_FIELDS.values():
+            for key in pair:
+                defaults.pop(key, None)
     merged = {**defaults, **explicit}
+    if ROLE_FLAGS[0] in explicit and ROLE_FLAGS[1] not in explicit:
+        merged.pop(ROLE_FLAGS[1], None)
     if "--model" in explicit and "--effort" not in explicit:
         merged.pop("--effort", None)
     if ("--host-provider" not in merged and "--host-reserve-percent" not in explicit
@@ -146,7 +215,12 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
     subcommands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
     selected = subcommands.choices[command]
     options = {flag: action for action in selected._actions for flag in action.option_strings}
-    managed = defaults.keys() | ({"--model", "--effort"} if "--model" in defaults else set())
+    has_model_default = "--model" in defaults or any(pair[0] in defaults for pair in WORKER_MODEL_FIELDS.values())
+    managed = defaults.keys() | ({"--model", "--effort"} if has_model_default else set())
+    if command in ROLE_COMMANDS and any(pair[0] in defaults for pair in ROLE_MODEL_FIELDS.values()):
+        managed |= set(ROLE_FLAGS)
+        if "--model" in options:
+            managed |= {"--model", "--effort"}
     if "--host-reserve-percent" in defaults:
         managed |= {"--host-provider"}
     managed = {name for name in managed if name in options}
@@ -160,7 +234,12 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
     parsed = parser.parse_args(argv)
     explicit = {name: getattr(parsed, options[name].dest) for name in managed
                 if hasattr(parsed, options[name].dest)}
-    resolved = with_defaults(explicit, defaults)
+    for flag in ("--provider", "--resume", "--continue"):
+        if command in DIRECT_WORKERS and flag in options:
+            explicit[flag] = getattr(parsed, options[flag].dest)
+    if command in ROLE_COMMANDS:
+        explicit["--task-type"] = parsed.task_type
+    resolved = with_defaults(command, explicit, defaults)
     for name in managed - explicit.keys():
         value = resolved.get(name, original[name])
         if name == "--record-metrics" and name in resolved:

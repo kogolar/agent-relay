@@ -67,6 +67,62 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(self.cli("plan", *self.dispatch(), "--model", "claude-haiku-5-5")["plan"],
                          [["claude", "claude-haiku-5-5", "medium"]])
 
+    def test_saved_worker_preferences_reach_command_preview_and_cli(self) -> None:
+        settings.save({"--claude-model": "claude-haiku-5-5", "--claude-effort": "high"})
+        fields = {"--provider": "claude", "--prompt": "fixture", "--cwd": str(self.repo), "--wrap-json": True}
+        panel = CommandPanel(oj.build_parser(parser_class=FormParser))
+        argv, _ = panel.arguments("run", fields)
+        self.assertIn("--model=claude-haiku-5-5", argv)
+        self.assertIn("--effort=high", argv)
+        self.assertEqual(self.cli(*argv)["model"], "claude-haiku-5-5")
+        self.assertEqual((self.repo / "app.py").read_text(encoding="utf-8"), "high")
+
+        direct = ("run", "--provider", "claude", "--prompt", "fixture", "--dry-run")
+        self.assertEqual(self.cli(*direct)["effort"], "high")
+        self.assertEqual(self.cli(*direct, "--model", "claude-sonnet-5-5")["effort"], "medium")
+        self.assertEqual(self.cli(*direct, "--ignore-settings")["model"], "claude-sonnet-5-5")
+
+        other, _ = panel.arguments("run", {**fields, "--provider": "codex"})
+        self.assertFalse(any(flag.startswith(("--model=", "--effort=")) for flag in other))
+        resumed, _ = panel.arguments("run", {**fields, "--resume": "existing"})
+        self.assertFalse(any(flag.startswith(("--model=", "--effort=")) for flag in resumed))
+
+    def test_model_settings_reject_incompatible_choices(self) -> None:
+        for invalid in (
+            {"--claude-model": "gpt-6.2-sol"},
+            {"--claude-model": "claude-haiku-5-5", "--claude-effort": "max"},
+            {"--model": "claude-haiku-5-5", "--effort": "max"},
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                settings.save(invalid)
+
+    def test_task_model_preferences_apply_to_route_and_dispatch(self) -> None:
+        settings.save({"--coding-model": "claude-opus-5-5", "--coding-effort": "high"})
+        route = ("route", "--task-type", "coding", "--allow-provider", "claude")
+        self.assertEqual(self.cli(*route)["selected"]["model"], "claude-opus-5-5")
+        self.assertEqual(self.cli(*route, "--ignore-settings")["selected"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
+                         [["claude", "claude-opus-5-5", "high"]])
+        self.assertEqual(self.cli("dispatch", *self.dispatch(), "--dry-run")["plan"],
+                         [["claude", "claude-opus-5-5", "high"]])
+        self.assertEqual(self.cli("plan", *self.dispatch(), "--model", "claude-haiku-5-5")["plan"],
+                         [["claude", "claude-haiku-5-5", "medium"]])
+        self.assertEqual(self.cli("route", "--task-type", "scan_triage", "--allow-provider", "claude")
+                         ["selected"]["model"], "claude-haiku-5-5")
+
+    def test_task_model_preference_respects_routing_constraints(self) -> None:
+        self.install_codex_fixture(10)
+        settings.save({"--review-model": "claude-opus-5-5", "--review-effort": "high",
+                       "--coding-model": "claude-fable-5-2", "--coding-effort": "max"})
+        review = self.cli("route", "--task-type", "review", "--author-provider", "claude",
+                          "--allow-provider", "codex")
+        self.assertEqual(review["selected"]["provider"], "codex")
+        self.assertNotIn("claude", [item["provider"] for item in review["fallback_chain"]])
+        self.assertEqual(self.cli("plan", *self.dispatch(), "--complexity", "extreme")["plan"],
+                         [["claude", "claude-fable-5-2", "max"]])
+        self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
+                         [["claude", "claude-sonnet-5-5", "medium"]])
+
     def test_policies_risk_and_capabilities(self) -> None:
         self.install_codex_fixture(10)
         common = ("route", "--task-type", "coding", "--allow-provider", "claude", "--allow-provider", "codex")
@@ -396,11 +452,20 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertFalse(preview["browser"])
                 self.assertTrue(preview["command"].endswith("logs 'fixture; text'"))
 
-                saved = {"--routing-policy": "economy", "--allow-provider": ["claude"]}
+                saved = {"--routing-policy": "economy", "--allow-provider": ["claude"],
+                         "--claude-model": "claude-haiku-5-5", "--claude-effort": "high"}
                 self.assertEqual(send("/api/settings", saved, Origin="http://other.example")[0], 403)
                 self.assertEqual(send("/api/settings", saved, **{"X-Dashboard-Token": "invalid"})[0], 403)
                 saved_view = send("/api/settings", saved)[1]
                 self.assertEqual(saved_view["values"], saved)
+                worker = {"command": "run", "values": {"--provider": "claude"}, "operation": "preview"}
+                preview = send("/api/commands", worker)[1]["command"]
+                self.assertIn("--model=claude-haiku-5-5", preview)
+                self.assertIn("--effort=high", preview)
+                self.assertEqual(saved_view["review_defaults"], {
+                    "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                    "codex": {"model": "gpt-6.3-astra", "effort": "high"},
+                })
                 defaults = {field["name"]: field["default_label"] for field in saved_view["fields"]}
                 self.assertEqual(defaults, {
                     "--host-provider": "No host provider",
@@ -409,6 +474,12 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--host-reserve-percent": "20% with a host provider",
                     "--model": "Automatic routing",
                     "--effort": "Set by routing",
+                    "--claude-model": "claude-sonnet-5-5",
+                    "--claude-effort": "Medium",
+                    "--codex-model": "gpt-6.2-sol",
+                    "--codex-effort": "Medium",
+                    "--gemini-model": "gemini-4-neon",
+                    "--gemini-effort": "Medium",
                     "--max-attempts": "1",
                     "--timeout": "900",
                     "--max-job-seconds": "No limit",

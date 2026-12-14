@@ -203,6 +203,12 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
     <div class="command-grid" id="settings-routing"></div>
    </fieldset>
    <fieldset>
+    <legend>Worker models</legend>
+    <p class="muted">The choices below show the defaults for Run and Claude background commands.</p>
+    <div class="command-grid" id="settings-models"></div>
+    <p class="muted" id="settings-review-defaults"></p>
+   </fieldset>
+   <fieldset>
     <legend>Dispatch limits</legend>
     <div class="command-grid" id="settings-limits"></div>
     <p class="muted">Token and cost limits are checked between attempts. A single attempt can exceed them.</p>
@@ -635,15 +641,32 @@ byId('show-commands').addEventListener('click', () => openCommands());
 const settingsForm = byId('settings-form');
 const settingsMessage = byId('settings-message');
 const pinnedModelHint = 'Applies to Plan and Dispatch. A pinned model uses a single attempt.';
-let settingsFields = [];
+let settingsFields = [], commandModels = {};
+function setChoices(input, choices) {
+ const selected = input.value;
+ input.replaceChildren(input.options[0], ...choices.map(value => new Option(value,value)));
+ input.value = choices.includes(selected) ? selected : '';
+}
+function linkEffort(model, effort, models, choices, requireModel = false) {
+ function update() {
+  setChoices(effort, models[model.value]?.efforts || choices);
+  effort.disabled = requireModel && !model.value;
+ }
+ model.addEventListener('change', update);
+ update();
+}
 function drawSettings(data) {
  settingsFields = data.fields;
  byId('settings-cache').textContent = data.cache;
+ const reviewDefaults = Object.values(data.review_defaults);
+ byId('settings-review-defaults').textContent =
+  'With empty fields, Review uses ' +
+  reviewDefaults.map(({model,effort}) => model + ' with ' + effort + ' effort').join(' or ') + '.';
  const environment = byId('settings-environment');
  environment.hidden = !data.host_environment;
  environment.textContent = data.host_environment ?
   'The terminal sets the host provider to ' + data.host_environment + ' for this dashboard.' : '';
- const groups = {routing:[],limits:[],execution:[]};
+ const groups = {routing:[],models:[],limits:[],execution:[]};
  for (const field of settingsFields) {
   const value = data.values[field.name];
   const wrapper = node(field.kind === 'multiple' ? 'div' : 'label', undefined, 'field');
@@ -683,11 +706,17 @@ function drawSettings(data) {
   }
   if (field.name === '--model') wrapper.append(node('span',pinnedModelHint,'muted'));
   let group = 'routing';
-  if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
+  if (/^--(claude|codex|gemini)-(model|effort)$/.test(field.name)) group = 'models';
+  else if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
   else if (field.name.startsWith('--max-') || field.name === '--timeout') group = 'limits';
   groups[group].push(wrapper);
  }
  for (const [group, fields] of Object.entries(groups)) byId('settings-' + group).replaceChildren(...fields);
+ for (const prefix of ['--', '--claude-', '--codex-', '--gemini-']) {
+  const model = settingsForm.elements.namedItem(prefix + 'model');
+  const effort = settingsForm.elements.namedItem(prefix + 'effort');
+  linkEffort(model, effort, data.models, [], true);
+ }
  settingsForm.hidden = false;
  settingsMessage.textContent = data.error || '';
 }
@@ -706,6 +735,9 @@ byId('clear-settings').addEventListener('click', () => {
  for (const input of settingsForm.querySelectorAll('input,select')) {
   if (input.type === 'checkbox') input.checked = false;
   else input.value = '';
+ }
+ for (const model of settingsForm.querySelectorAll('select[name$="model"]')) {
+  model.dispatchEvent(new Event('change'));
  }
  settingsMessage.textContent = 'Select Save settings to use the built-in defaults.';
 });
@@ -757,8 +789,11 @@ function drawCommand(name, jobId) {
  const fields = command.fields.map(field => {
   const wrapper = node('label', undefined, 'field');
   const useSavedProviders = field.name === '--allow-provider';
-  wrapper.append(node('span', field.name + (field.required && !useSavedProviders ? ' (required)' : '')));
-  const choices = field.kind === 'toggle' ? ['on','off'] : field.choices;
+  const modelField = field.name === '--model';
+  const effortField = field.name === '--effort';
+  const label = modelField ? 'Model' : effortField ? 'Reasoning effort' : field.name;
+  wrapper.append(node('span', label + (field.required && !useSavedProviders ? ' (required)' : '')));
+  const choices = modelField ? Object.keys(commandModels) : field.kind === 'toggle' ? ['on','off'] : field.choices;
   let input;
   if (field.kind !== 'lines' && choices.length && field.kind !== 'flag') {
    input = node('select');
@@ -779,7 +814,25 @@ function drawCommand(name, jobId) {
   if (field.help) wrapper.append(node('span', field.help, 'muted'));
   return wrapper;
  });
- byId('command-fields').replaceChildren(...fields);
+ const container = byId('command-fields');
+ container.replaceChildren(...fields);
+ const model = container.querySelector('[name="--model"]');
+ const effort = container.querySelector('[name="--effort"]');
+ const provider = container.querySelector('[name="--provider"]');
+ if (model) {
+  function updateModels() {
+   const selected = provider?.value;
+   const allowed = provider?.querySelectorAll('option[value]:not([value=""])');
+   const providers = selected ? [selected] : allowed ? Array.from(allowed, option => option.value) :
+    ['bg','unblock'].includes(name) ? ['claude'] : [];
+   setChoices(model, Object.keys(commandModels).filter(id =>
+    !providers.length || providers.includes(commandModels[id].provider)));
+   model.dispatchEvent(new Event('change'));
+  }
+  if (effort) linkEffort(model, effort, commandModels, command.fields.find(field => field.name === '--effort').choices);
+  provider?.addEventListener('change', updateModels);
+  updateModels();
+ }
 }
 function drawRuns(runs) {
  const snapshot = JSON.stringify(runs);
@@ -807,6 +860,7 @@ async function refreshCommands(name, jobId) {
   if (commandsView.hidden) return;
   if (!catalogue.length) {
    catalogue = data.catalogue;
+   commandModels = data.models;
    byId('command-name').replaceChildren(...catalogue.map(command => new Option(command.name,command.name)));
    drawCommand(name || 'route', jobId);
    byId('command-name').value = name || 'route';

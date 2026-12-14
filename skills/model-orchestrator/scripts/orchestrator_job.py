@@ -53,7 +53,8 @@ from verification import attempt_record, metrics_report, save_metrics, verificat
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
     CAPABILITIES, POLICIES, REVIEWS, RISKS, capabilities, require_features,
-    DEFAULT_EFFORT, DEFAULT_MODEL_BY_PROVIDER, MODEL_CATALOG, TASK_ROUTES,
+    DEFAULT_EFFORT, DEFAULT_MODEL_BY_PROVIDER, DEFAULT_REVIEW_EFFORT,
+    DEFAULT_REVIEW_MODEL_BY_PROVIDER, MODEL_CATALOG, TASK_ROUTES, VALID_EFFORTS,
     check_model, routing_chain, validate_effort, infer_task,
 )
 from runtime_state import (
@@ -2442,19 +2443,32 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
                  allowed_providers: list[str] | None = None, cwd: Path | None = None,
                  check_quota: bool = True,
                  quota_reads: dict[str, ProviderQuota] | None = None,
-                 host_reserve: HostReserve = HostReserve()) -> dict[str, Any]:
+                 host_reserve: HostReserve = HostReserve(),
+                 preferred_model: str | None = None,
+                 preferred_effort: str | None = None) -> dict[str, Any]:
     if quota_reads is None:
         quota_reads = {}
     chain, default = routing_chain(task, complexity, author, risk=risk, policy=policy)
     requested = validate_effort(effort or default)
     cooldowns = load_active_cooldowns()
     cache = read_codex_models_cache()
+    if preferred_effort is not None and preferred_model is None:
+        raise ValueError("Choose a preferred model before you set its effort.")
+    preferred = None
+    if preferred_model is not None:
+        level = validate_effort(preferred_effort or requested)
+        independent = task not in REVIEWS or MODEL_CATALOG[preferred_model]["provider"] != author
+        effort_allowed = level not in ("xhigh", "max") or task == "extreme_debug" or complexity == "extreme"
+        if independent and effort_allowed:
+            preferred = (preferred_model, level)
+    routes = [(model, requested) for model in chain]
+    if preferred is not None:
+        routes.insert(0, preferred)
     candidates = []
-    for model in chain:
+    for model, level in dict.fromkeys(routes):
         info = MODEL_CATALOG[model]
         provider = info["provider"]
         details = capabilities(model, cache, native=provider == "gemini" and not outside)
-        level = requested
         if retry and requested == "xhigh" and requested not in details["supported_efforts"]:
             level = "high"
         reason = None
@@ -2494,6 +2508,10 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
             "shares_host_quota": host_reserve.protects(provider),
         })
     explanation = rank(candidates, policy, scores or {})
+    if preferred is not None:
+        candidates.sort(key=lambda item: (item["model"], item["effort"]) != preferred)
+    if preferred_model is not None:
+        explanation = "Try the preferred model and effort when eligible. " + explanation
     selected = next((item for item in candidates if item["available"]), None)
     return {
         "task_type": task, "complexity": complexity, "author_provider": author,
@@ -2509,6 +2527,7 @@ def cmd_route(args: argparse.Namespace) -> int:
     report = route_report(args.task_type, args.complexity, args.author_provider, args.outside_antigravity,
                           allowed_providers=args.allow_provider, host_reserve=args.host_reserve,
                           policy=args.routing_policy, risk=args.risk, required=args.require_capability,
+                          preferred_model=args.preferred_model, preferred_effort=args.preferred_effort,
                           scores=evidence(args.benchmark_id, args.task_type, args.complexity, args.risk))
     if args.compact and report["selected"]:
         fields = ("provider", "model", "effort", "execution", "gemini_backend", "antigravity_tier",
@@ -2544,14 +2563,17 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
         raise ValueError("Use --model to pin an effort for a single attempt.")
     scores = evidence(args.benchmark_id, task, args.complexity, args.risk)
 
-    def candidates(task_type: str, complexity: str, effort: str | None = None) -> list[dict[str, Any]]:
+    def candidates(task_type: str, complexity: str, effort: str | None = None, *,
+                   preferred_model: str | None = None,
+                   preferred_effort: str | None = None) -> list[dict[str, Any]]:
         report = route_report(task_type, complexity, args.author_provider, effort=effort,
                               allowed_providers=args.allow_provider, cwd=cwd,
                               check_quota=not args.dry_run, quota_reads=quota_reads,
                               policy=args.routing_policy, risk=args.risk, required=args.require_capability,
                               retry=effort == "xhigh",
                               scores=scores if (task_type, complexity) == (task, args.complexity) else None,
-                              host_reserve=args.host_reserve)
+                              host_reserve=args.host_reserve, preferred_model=preferred_model,
+                              preferred_effort=preferred_effort)
         args.selection.append({
             "task": task_type, "complexity": complexity, "reason": report["reason"],
             "candidates": [{k: row[k] for k in ("model", "effort", "available", "shares_host_quota",
@@ -2560,7 +2582,8 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
         })
         return report["fallback_chain"]
 
-    routes = candidates(task, args.complexity)
+    routes = candidates(task, args.complexity, preferred_model=args.preferred_model,
+                        preferred_effort=args.preferred_effort)
     eligible = [item for item in routes if item["available"]]
     if not eligible:
         reasons = dict.fromkeys(item["unavailable_reason"] for item in routes
@@ -3227,8 +3250,8 @@ def cmd_review(args: argparse.Namespace) -> int:
     routing_chain("review", "standard", args.author_provider)
     if args.author_provider == prov:
         raise ValueError("Choose a reviewer from a different provider.")
-    model, eff, cwd = execution_settings(prov, args.model or (
-        "claude-opus-5-5" if prov == "claude" else "gpt-6.3-astra"), args.effort, None, cwd, None)
+    model, eff, cwd = execution_settings(prov, args.model or DEFAULT_REVIEW_MODEL_BY_PROVIDER[prov],
+                                        args.effort, None, cwd, None)
     if prov == "claude":
         cmd = build_claude_command(
             claude_bin=resolve_claude_bin(), mode="print", model=model, effort=eff,
@@ -3491,6 +3514,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     dispatch.add_argument("--dry-run", action="store_true")
     dispatch.set_defaults(func=cmd_dispatch)
     for command in (dispatch, p_route):
+        command.add_argument("--preferred-model", choices=sorted(MODEL_CATALOG),
+                             help="Try this model first when it passes the routing checks.")
+        command.add_argument("--preferred-effort", choices=VALID_EFFORTS,
+                             help="Reasoning effort for the preferred model.")
         command.add_argument("--routing-policy", choices=POLICIES, default=orchestrator_settings.DEFAULT_ROUTING_POLICY)
         command.add_argument("--risk", choices=RISKS, default="standard")
         command.add_argument("--require-capability", choices=CAPABILITIES, action="append", default=[])
@@ -3650,10 +3677,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
 
     p_rev = sub.add_parser("review", help="Run restricted Claude review or Codex exec review.")
     p_rev.add_argument("target", nargs="?")
-    p_rev.add_argument("--provider", choices=("claude", "codex"), default="codex")
+    p_rev.add_argument("--provider", choices=tuple(DEFAULT_REVIEW_MODEL_BY_PROVIDER), default="codex")
     p_rev.add_argument("--author-provider", choices=VALID_PROVIDERS)
     p_rev.add_argument("--model")
-    p_rev.add_argument("--effort", default="high")
+    p_rev.add_argument("--effort", default=DEFAULT_REVIEW_EFFORT)
     p_rev.add_argument("--cwd")
     p_rev.add_argument("--timeout", type=int)
     p_rev.add_argument("--dry-run", action="store_true")

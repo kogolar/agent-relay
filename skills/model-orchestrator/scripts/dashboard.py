@@ -196,6 +196,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             if is_command and commands is not None:
                 self.respond(200, "application/json", json.dumps({
                     "catalogue": commands.catalogue(), "runs": commands.history(),
+                    "models": orchestrator_settings.model_options(),
                 }, allow_nan=False))
                 return
             try:

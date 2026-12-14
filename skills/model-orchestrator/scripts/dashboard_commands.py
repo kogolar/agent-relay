@@ -56,9 +56,12 @@ def command_fields(parser: argparse.ArgumentParser) -> list[dict[str, Any]]:
             kind = "flag"
         elif option.nargs in ("+", "*") or isinstance(option, argparse._AppendAction):
             kind = "lines"
+        choices = option.choices
+        if name == "--effort" and choices is None:
+            choices = orchestrator_settings.VALID_EFFORTS
         result.append({
             "name": name, "kind": kind, "help": option.help or "", "required": option.required,
-            "choices": [str(choice) for choice in option.choices] if option.choices and len(option.choices) <= 30 else [],
+            "choices": [str(choice) for choice in choices] if choices and len(choices) <= 30 else [],
         })
     return result
 
@@ -128,7 +131,7 @@ class CommandPanel:
             defaults = orchestrator_settings.defaults_for(command)
             form_defaults = {name: "\n".join(value) if isinstance(value, list) else str(value)
                              for name, value in defaults.items()}
-            values = orchestrator_settings.with_defaults(values, form_defaults)
+            values = orchestrator_settings.with_defaults(command, values, form_defaults)
             values["--ignore-settings"] = True
         argv = list(prefix)
         browser = command in BROWSER_COMMANDS

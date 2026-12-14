@@ -98,6 +98,12 @@ DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
     "gemini": "gemini-4-neon",
 }
 
+DEFAULT_REVIEW_MODEL_BY_PROVIDER = {
+    "claude": "claude-opus-5-5",
+    "codex": "gpt-6.3-astra",
+}
+DEFAULT_REVIEW_EFFORT = "high"
+
 TASK_ROUTES: dict[str, dict[str, Any]] = {
     "orchestration": {
         "effort": "medium",
