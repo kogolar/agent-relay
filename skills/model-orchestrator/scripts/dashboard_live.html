@@ -199,7 +199,7 @@ const requestToken = document.querySelector('meta[name=dashboard-token]').conten
 const jobIdPattern = /^[a-f0-9]{32}$/;
 const statusNames = {
  planned:'Planned', running:'Running', verifying:'Verifying', retry_pending:'Retry pending',
- awaiting_acceptance:'Awaiting acceptance', completed:'Accepted', rejected:'Rejected',
+ awaiting_acceptance:'Needs review', completed:'Approved', rejected:'Rejected',
  waiting_for_approval:'Waiting for approval', authentication_required:'Sign-in required',
  quota_blocked:'Quota blocked', budget_blocked:'Budget blocked', timed_out:'Timed out'
 };
@@ -207,7 +207,7 @@ const fieldNames = {
  cost_usd:'Reported cost', estimated_cost_usd:'Estimated cost', cost_total_usd:'Reported + estimated total',
  estimated_attempts:'Estimated attempts', unknown_cost_attempts:'Attempts with unknown cost',
  cost_per_verified_attempt_usd:'Reported cost per verified attempt',
- cost_per_accepted_job_usd:'Reported cost per accepted job',
+ cost_per_accepted_job_usd:'Reported cost per approved job',
  cost_per_verified_job_usd:'Reported cost per verified job'
 };
 const dollars = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:8});
@@ -340,8 +340,8 @@ function drawDetail(job) {
   node('p', job.job_id, 'mono muted'));
  const actions = node('div', undefined, 'actions');
  if (job.status === 'awaiting_acceptance') {
-  header.append(node('p', 'Review the finished work before recording a decision.', 'muted'));
-  actions.append(actionButton('Accept result', 'accept', job, 'primary'), actionButton('Reject result', 'reject', job));
+  header.append(node('p', 'The worker has finished. These buttons only record your review.', 'muted'));
+  actions.append(actionButton('Record approval', 'accept', job, 'primary'), actionButton('Record rejection', 'reject', job));
  } else if (active && !job.cancel_requested) {
   actions.append(actionButton('Request cancellation', 'cancel', job));
  } else if (job.cancel_requested) {
@@ -425,15 +425,15 @@ function actionButton(title, action, job, className) {
  button.disabled = pendingJob;
  button.addEventListener('click', async () => {
   const prompt = action === 'cancel' ? 'Request cancellation of this job?' :
-   (action === 'accept' ? 'Accept this result? This records your decision.' :
-    'Reject this result? This records your decision. It does not undo file changes.');
+   (action === 'accept' ? 'Record approval of this result? The worker stays stopped, and files stay as they are.' :
+    'Record rejection of this result? The worker stays stopped, and files stay as they are.');
   if (pendingJob || !window.confirm(prompt)) return;
   pendingJob = true;
   for (const control of button.parentElement.querySelectorAll('button')) control.disabled = true;
   const feedback = byId('job-feedback');
   try {
    const result = await post('/api/job-action', {job_id:job.job_id, action});
-   feedback.textContent = result.cancel_requested ? 'Cancellation requested.' : 'Result marked ' + label(result.status).toLowerCase() + '.';
+   feedback.textContent = result.cancel_requested ? 'Cancellation requested.' : label(result.status) + ' result recorded.';
   } catch (error) {
    feedback.textContent = error.message;
   } finally {
