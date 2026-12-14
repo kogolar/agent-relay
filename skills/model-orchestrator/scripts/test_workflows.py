@@ -123,6 +123,16 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
                          [["claude", "claude-sonnet-5-5", "medium"]])
 
+    def test_settings_provide_help_for_every_field_and_task(self) -> None:
+        view = settings.view()
+        fields = {field["name"]: field.get("description") for field in view["fields"]}
+        roles = {role["task"]: role.get("description") for role in view["roles"]}
+        self.assertTrue(all(fields.values()))
+        self.assertTrue(all(roles.values()))
+        self.assertIn("attempt", fields["--max-attempts"])
+        self.assertIn("provider", roles["security_review"])
+        self.assertIn("independent", roles["review"])
+
     def test_policies_risk_and_capabilities(self) -> None:
         self.install_codex_fixture(10)
         common = ("route", "--task-type", "coding", "--allow-provider", "claude", "--allow-provider", "codex")

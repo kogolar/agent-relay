@@ -130,18 +130,39 @@ def view() -> dict[str, Any]:
         "--max-workers": str(DEFAULT_PARALLEL_WORKERS),
         "--record-metrics": "On" if DEFAULT_RECORD_METRICS else "Off",
     }
+    descriptions = {
+        "--host-provider": "The provider that runs the supervising AI. The router uses this to protect the host’s quota. The terminal environment can override this setting.",
+        "--allow-provider": "The providers the router can use. A model must belong to an allowed provider, even if you set it as a task preference.",
+        "--routing-policy": "Balanced follows the task’s normal model order. Economy gives priority to lower estimated cost. Quality favors higher-tier models.",
+        "--host-reserve-percent": "The percentage of each reported quota window to keep available for the host. A shared worker cannot start if the remaining quota is at or below this reserve.",
+        "--model": "Use this model for one Plan or Dispatch attempt. A pin takes precedence over task preferences and turns off automatic fallback for that command.",
+        "--effort": "Set the reasoning level for the pinned model. Leave this empty to use the task’s routing effort.",
+        "--max-attempts": "The maximum number of attempts for one dispatch. Increase this to allow a retry after a failed verification. One attempt can still use an eligible fallback if the preferred model is unavailable.",
+        "--timeout": "The time limit in seconds for each worker attempt.",
+        "--max-job-seconds": "The total time budget in seconds for dispatch, including worker attempts and verification.",
+        "--max-input-tokens": "The cumulative input token limit for a dispatch. The runner checks reported usage before it starts a retry.",
+        "--max-output-tokens": "The cumulative output token limit for a dispatch. The runner checks reported usage before it starts a retry.",
+        "--max-job-cost-usd": "The total cost limit in US dollars. The runner checks reported cost before retries. It can also pass the remaining budget to Claude.",
+        "--max-workers": "The maximum number of workers that a Parallel command can run at the same time.",
+        "--record-metrics": "Save local usage and performance records for foreground workers, such as token counts, duration, and cost.",
+    }
     for provider, (model, effort) in WORKER_MODEL_FIELDS.items():
+        descriptions[model] = "Use this model when a new direct worker command for this provider leaves the model empty."
+        descriptions[effort] = "Use this reasoning level with the saved worker model. An explicit command choice takes precedence."
         default_labels[model] = DEFAULT_MODEL_BY_PROVIDER[provider]
         default_labels[effort] = DEFAULT_EFFORT.capitalize()
     roles = []
     for task, (model, effort) in ROLE_MODEL_FIELDS.items():
         default_labels[model] = TASK_ROUTES[task]["chain"][0]
         default_labels[effort] = TASK_ROUTES[task]["effort"].capitalize()
-        roles.append({"task": task, "model": model, "effort": effort})
+        descriptions[model] = "Try this model first in Route, Plan, and Dispatch. The router uses eligible fallbacks if this model is unavailable."
+        descriptions[effort] = "Adjust how much reasoning the preferred model uses. Leave this empty to use the task’s routing effort."
+        roles.append({"task": task, "model": model, "effort": effort,
+                      "description": TASK_ROUTES[task]["description"]})
     review_defaults = {provider: {"model": model, "effort": DEFAULT_REVIEW_EFFORT}
                        for provider, model in DEFAULT_REVIEW_MODEL_BY_PROVIDER.items()}
     fields = [{"name": name, "label": label, "kind": kind, "options": options,
-               "default_label": default_labels[name]}
+               "default_label": default_labels[name], "description": descriptions[name]}
               for name, label, kind, options, _ in FIELDS]
     try:
         values = load()

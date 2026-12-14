@@ -101,6 +101,12 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
 .provider-options{display:flex;flex-wrap:wrap;gap:.6rem}
 .provider-options label{display:flex;align-items:center;gap:.25rem}
 #settings-message:empty{display:none}
+.settings-field-label{display:flex;align-items:center;gap:.35rem}
+.settings-info{display:inline-flex;vertical-align:middle}
+.settings-info-button{width:24px;height:24px;padding:0;border-radius:50%;color:var(--teal);font-size:.875rem;font-weight:700}
+.settings-tooltip{position:fixed;z-index:5;width:max-content;max-width:min(19rem,calc(100vw - 1rem));padding:.55rem .7rem;
+ background:var(--navy);color:white;border-radius:6px;box-shadow:0 2px 8px #0003;font-size:.875rem;font-weight:400;
+ line-height:1.4;white-space:normal;text-align:left}
 .command-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.8rem;margin-top:1rem}
 .field{display:grid;align-content:start;gap:.2rem}
 .field input:not([type=checkbox]),.field textarea,.field select{width:100%;min-width:0}
@@ -646,8 +652,65 @@ byId('show-commands').addEventListener('click', () => openCommands());
 
 const settingsForm = byId('settings-form');
 const settingsMessage = byId('settings-message');
-const pinnedModelHint = 'Applies to Plan and Dispatch. A pinned model uses a single attempt.';
-let settingsFields = [], commandModels = {};
+let settingsFields = [], commandModels = {}, activeSettingsInfo;
+function closeSettingsInfo() {
+ if (!activeSettingsInfo) return;
+ activeSettingsInfo.tooltip.hidden = true;
+ activeSettingsInfo = undefined;
+}
+function settingsInfo(id, labelText, description) {
+ const wrapper = node('span',undefined,'settings-info');
+ const button = node('button','i','settings-info-button');
+ const tooltip = node('span',description,'settings-tooltip');
+ tooltip.id = id + '-help';
+ tooltip.setAttribute('role','tooltip');
+ tooltip.hidden = true;
+ button.type = 'button';
+ button.setAttribute('aria-label','About ' + labelText);
+ button.setAttribute('aria-describedby',tooltip.id);
+ wrapper.append(button,tooltip);
+ function show(pinned = false) {
+  if (activeSettingsInfo?.wrapper === wrapper) {
+   activeSettingsInfo.pinned ||= pinned;
+   return;
+  }
+  closeSettingsInfo();
+  activeSettingsInfo = {wrapper,tooltip,pinned};
+  tooltip.hidden = false;
+  const anchor = button.getBoundingClientRect();
+  const width = document.documentElement.clientWidth;
+  const left = Math.max(8,Math.min(anchor.left,width - tooltip.offsetWidth - 8));
+  const top = anchor.bottom + tooltip.offsetHeight <= window.innerHeight - 8 ?
+   anchor.bottom : Math.max(8,anchor.top - tooltip.offsetHeight);
+  tooltip.style.left = left + 'px';
+  tooltip.style.top = top + 'px';
+ }
+ wrapper.addEventListener('pointerenter', event => {
+  if (event.pointerType === 'mouse') show();
+ });
+ wrapper.addEventListener('pointerleave', () => {
+  if (activeSettingsInfo?.wrapper === wrapper && !activeSettingsInfo.pinned && button !== document.activeElement) {
+   closeSettingsInfo();
+  }
+ });
+ button.addEventListener('focus', () => show());
+ button.addEventListener('blur', () => {
+  if (activeSettingsInfo?.wrapper === wrapper) closeSettingsInfo();
+ });
+ button.addEventListener('click', () => {
+  if (activeSettingsInfo?.wrapper === wrapper && activeSettingsInfo.pinned) closeSettingsInfo();
+  else show(true);
+ });
+ return wrapper;
+}
+document.addEventListener('click', event => {
+ if (activeSettingsInfo && !activeSettingsInfo.wrapper.contains(event.target)) closeSettingsInfo();
+});
+document.addEventListener('keydown', event => {
+ if (event.key === 'Escape') closeSettingsInfo();
+});
+window.addEventListener('resize',closeSettingsInfo);
+window.addEventListener('scroll',closeSettingsInfo,{passive:true});
 function setChoices(input, choices) {
  const selected = input.value;
  input.replaceChildren(input.options[0], ...choices.map(value => new Option(value,value)));
@@ -662,6 +725,7 @@ function linkEffort(model, effort, models, choices, requireModel = false) {
  update();
 }
 function drawSettings(data) {
+ closeSettingsInfo();
  settingsFields = data.fields;
  byId('settings-cache').textContent = data.cache;
  const reviewDefaults = Object.values(data.review_defaults);
@@ -676,19 +740,29 @@ function drawSettings(data) {
  const roleFields = new Map(data.roles.flatMap(role => [[role.model, role], [role.effort, role]]));
  const roleGroups = new Map(data.roles.map(role => {
   const section = node('fieldset');
-  section.append(node('legend',label(role.task)));
+  const legend = node('legend');
+  const title = node('span',label(role.task));
+  title.id = 'settings-role-' + role.task;
+  section.setAttribute('aria-labelledby',title.id);
+  legend.append(title,document.createTextNode(' '),settingsInfo(title.id,title.textContent,role.description));
+  section.append(legend);
   const fields = node('div',undefined,'command-grid');
   section.append(fields);
   return [role.task, fields];
  }));
  for (const field of settingsFields) {
   const value = data.values[field.name];
-  const wrapper = node(field.kind === 'multiple' ? 'div' : 'label', undefined, 'field');
-  const labelText = node('span',field.label);
-  wrapper.append(labelText);
+  const role = roleFields.get(field.name);
+  const id = 'settings-field-' + field.name.slice(2);
+  const wrapper = node('div',undefined,'field');
+  const header = node('div',undefined,'settings-field-label');
+  const labelText = node(field.kind === 'multiple' ? 'span' : 'label',field.label);
+  const helpLabel = role ? label(role.task) + ' ' + field.label.toLowerCase() : field.label;
+  header.append(labelText,settingsInfo(id,helpLabel,field.description));
+  wrapper.append(header);
   if (field.kind === 'multiple') {
    const providers = node('div',undefined,'provider-options');
-   labelText.id = 'settings-provider-label';
+   labelText.id = id;
    providers.setAttribute('role','group');
    providers.setAttribute('aria-labelledby',labelText.id);
    for (const option of field.options) {
@@ -704,6 +778,8 @@ function drawSettings(data) {
    wrapper.append(providers,node('span',field.default_label,'muted'));
   } else {
    const input = node(field.kind === 'choice' ? 'select' : 'input');
+   labelText.htmlFor = id;
+   input.id = id;
    input.name = field.name;
    if (field.kind === 'choice') {
     input.append(new Option('Use default (' + field.default_label + ')',''),
@@ -718,8 +794,6 @@ function drawSettings(data) {
    input.value = value ?? '';
    wrapper.append(input);
   }
-  if (field.name === '--model') wrapper.append(node('span',pinnedModelHint,'muted'));
-  const role = roleFields.get(field.name);
   if (role) {
    roleGroups.get(role.task).append(wrapper);
    continue;

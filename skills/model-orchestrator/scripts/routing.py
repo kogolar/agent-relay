@@ -106,54 +106,67 @@ DEFAULT_REVIEW_EFFORT = "high"
 
 TASK_ROUTES: dict[str, dict[str, Any]] = {
     "orchestration": {
+        "description": "Plan the work, choose specialists, and coordinate their results.",
         "effort": "medium",
         "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
     },
     "ui_prototype": {
+        "description": "Build an early version of a screen or flow to test its layout and interactions.",
         "effort": "medium",
         "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.1-terra"],
     },
     "coding": {
+        "description": "Implement a feature or fix a bug in the code.",
         "effort": "medium",
         "chain": ["claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon"],
     },
     "tests_fast": {
+        "description": "Run or update focused tests and check their results.",
         "effort": "medium",
         "chain": ["gpt-6.2-sol", "claude-sonnet-5-5", "gemini-4-hydrogen"],
     },
     "scan_triage": {
+        "description": "Scan a codebase or report to find and sort issues before a deeper check.",
         "effort": "medium",
         "chain": ["claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"],
     },
     "visual_budget": {
+        "description": "Check screenshots, layouts, or small visual changes with a lower-cost model.",
         "effort": "medium",
         "chain": ["gpt-6.1-terra", "gemini-4-neon", "claude-sonnet-5-5"],
     },
     "migration_terminal": {
+        "description": "Run migrations or other complex tasks that need several terminal commands.",
         "effort": "high",
         "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
     },
     "architecture_refactor": {
+        "description": "Change the structure of a codebase or move responsibilities between its components.",
         "effort": "high",
         "chain": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-carbon"],
     },
     "long_context": {
+        "description": "Read and analyze large files, long documents, or many related sources together.",
         "effort": "medium",
         "chain": ["gemini-4-neon", "gpt-6.2-sol", "claude-sonnet-5-5"],
     },
     "security_review": {
+        "description": "Check changes for security problems. Use a provider different from the one that wrote the changes.",
         "effort": "high",
         "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
     },
     "security_long_context": {
+        "description": "Analyze security risks across a large codebase, long report, or many related files.",
         "effort": "high",
         "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
     },
     "review": {
+        "description": "Get an independent check for defects and regressions. Use a provider different from the author’s.",
         "effort": "high",
         "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
     },
     "extreme_debug": {
+        "description": "Find the cause of a difficult failure when routine debugging is insufficient.",
         "effort": "high",
         "chain": ["claude-fable-5-2", "gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
     },
