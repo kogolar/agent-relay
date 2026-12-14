@@ -220,6 +220,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     status, page = get("/")
                     self.assertEqual(status, 200)
                     self.assertIn("Activity log", page)
+                    self.assertIn('<option value="">Loading jobs…</option>', page)
                     self.assertEqual(get("/api/dashboard", Host="other.example")[0], 403)
                     self.assertEqual(get("/api/dashboard", Origin="https://other.example")[0], 403)
                     self.assertEqual(get("/api/dashboard", **{"Sec-Fetch-Site": "cross-site"})[0], 403)

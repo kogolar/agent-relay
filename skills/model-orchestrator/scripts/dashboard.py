@@ -141,7 +141,7 @@ search.addEventListener('input', filterJobs);
 
 LIVE_ACTIVITY = """<div class="activity">
 <h2>Activity log</h2>
-<label for="job">Job</label><select id="job" disabled><option>Loading jobs…</option></select>
+<label for="job">Job</label><select id="job" disabled><option value="">Loading jobs…</option></select>
 <p id="activity-message" role="status">Connecting to the dashboard…</p>
 <ol id="activity"></ol>
 </div>"""
