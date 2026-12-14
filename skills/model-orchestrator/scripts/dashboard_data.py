@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 from typing import Any
 
+from job_state import ACTIVE, job_path
 from performance import performance, recent_jobs
 from runtime_state import get_cache_dir
 from verification import metrics_report
@@ -52,6 +53,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
     baseline = job.get("baseline") or {}
     return {
         **fields(job, JOB_FIELDS),
+        "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
         "baseline": fields(baseline, ("exit_code", "failure", "seconds")),
         "baseline_failed_checks": len(baseline["failed_tests"]) if "failed_tests" in baseline else None,

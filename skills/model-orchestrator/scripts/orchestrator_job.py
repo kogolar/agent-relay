@@ -2806,7 +2806,8 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     validate_positive(args.limit, "--limit")
     validate_positive(args.watch, "--watch")
     if args.live:
-        dashboard.serve(args.limit, load_active_cooldowns)
+        from dashboard_commands import CommandPanel, FormParser
+        dashboard.serve(args.limit, load_active_cooldowns, CommandPanel(build_parser(FormParser)))
         return 0
     while True:
         view = dashboard.snapshot(args.limit, load_active_cooldowns())
@@ -3404,8 +3405,8 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     )
 
 
-def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(
+def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
+    parser = parser_class(
         prog="orchestrator_job.py",
         description="Unified multi-model orchestrator for Claude CLI, Codex CLI, and Gemini.",
     )

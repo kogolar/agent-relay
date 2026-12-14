@@ -3,6 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dashboard-token" content="__DASHBOARD_REQUEST_TOKEN__">
 <title>Model Orchestrator · Dashboard</title>
 <link rel="icon" href="data:,">
 <style>
@@ -15,13 +16,13 @@
 *{box-sizing:border-box}
 [hidden]{display:none!important}
 body{margin:0}
-button,input,select{font:inherit}
+button,input,select,textarea{font:inherit}
 button,select{cursor:pointer}
 button:disabled{cursor:default;opacity:.5}
-button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible,a:focus-visible{
  outline:3px solid #20847c;outline-offset:3px
 }
-button,input,select{border:1px solid var(--line);border-radius:6px;padding:.5rem .75rem;background:white;color:var(--ink)}
+button,input,select,textarea{border:1px solid var(--line);border-radius:6px;padding:.5rem .75rem;background:white;color:var(--ink)}
 button:hover:not(:disabled){background:var(--teal-bg)}
 h1,h2,h3,p{margin:0}
 h1{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.15;letter-spacing:-.04em}
@@ -85,6 +86,18 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
 .records-wrap td{overflow-wrap:anywhere}
 .records-wrap #record-message{padding:0 1rem .75rem}
 .records-wrap #record-cache{overflow-wrap:anywhere}
+.actions{display:flex;flex-wrap:wrap;gap:.45rem;margin-top:.7rem}
+.primary{background:var(--teal);color:white;border-color:var(--teal)}
+.primary:hover:not(:disabled){background:#075851}
+#job-feedback:empty,#command-message:empty{display:none}
+#job-feedback,#command-message{padding:.5rem 1rem;margin-top:.6rem;background:var(--teal-bg);border-radius:6px}
+.command-view{margin-top:1.2rem}
+.command-form,.command-history{padding:1rem}
+.command-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:.8rem;margin-top:1rem}
+.field{display:grid;align-content:start;gap:.2rem}
+.field input:not([type=checkbox]),.field textarea,.field select{width:100%;min-width:0}
+.field textarea{min-height:4rem;resize:vertical}
+.command-output{white-space:pre-wrap;overflow-wrap:anywhere;background:#eef3f6;border:1px solid var(--line);padding:.7rem;max-height:24rem;overflow:auto}
 @media(max-width:980px){.workspace{grid-template-columns:1fr}}
 @media(max-width:620px){
  .totals{grid-template-columns:1fr 1fr}.total{border-bottom:1px solid var(--line)}
@@ -106,9 +119,11 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
   <nav class="nav" aria-label="Dashboard views">
    <button id="show-jobs" type="button" aria-pressed="true">Jobs</button>
    <button id="show-records" type="button" aria-pressed="false">Stored records</button>
+   <button id="show-commands" type="button" aria-pressed="false">Commands</button>
   </nav>
  </div>
  <div id="jobs-view">
+  <p id="job-feedback" role="status"></p>
   <div class="totals" aria-label="Filter jobs by status">
    <button class="total" type="button" data-group="all" aria-pressed="true">All jobs <strong>–</strong></button>
    <button class="total" type="button" data-group="active" aria-pressed="false">Active <strong>–</strong></button>
@@ -147,17 +162,40 @@ summary{cursor:pointer;font-weight:650;padding:.75rem 0}
   <p id="record-message" role="status"></p>
   <div id="record-sections"></div>
  </section>
+ <div class="workspace command-view" id="commands-view" hidden>
+  <section class="panel command-form">
+   <h2>Orchestrator command</h2>
+   <form id="command-form">
+    <label class="control">Command <select id="command-name" required></select></label>
+    <p id="command-guidance" class="muted"></p>
+    <div class="command-grid" id="command-fields"></div>
+    <div class="actions">
+     <button type="submit">Prepare command</button>
+     <button id="run-command" class="primary" type="button" hidden>Run command</button>
+     <button id="copy-command" type="button" hidden>Copy for terminal</button>
+    </div>
+   </form>
+   <p id="command-message" role="status"></p>
+   <pre id="command-output" class="command-output" tabindex="0" hidden></pre>
+  </section>
+  <section class="panel command-history" aria-label="Commands launched from this dashboard">
+   <h2>Command activity</h2>
+   <div id="command-runs"></div>
+  </section>
+ </div>
 </main>
 <script>
 const byId = id => document.getElementById(id);
 const jobsView = byId('jobs-view');
 const recordsView = byId('records-view');
+const commandsView = byId('commands-view');
 const statusFilter = byId('status');
 const search = byId('search');
 const list = byId('job-rows');
 const detailPanel = byId('detail');
 const connection = byId('connection');
 const groupButtons = [...document.querySelectorAll('[data-group]')];
+const requestToken = document.querySelector('meta[name=dashboard-token]').content;
 const jobIdPattern = /^[a-f0-9]{32}$/;
 const statusNames = {
  planned:'Planned', running:'Running', verifying:'Verifying', retry_pending:'Retry pending',
@@ -167,6 +205,7 @@ const statusNames = {
 };
 let dashboard, page = 0, group = 'all', selected = '';
 let pollTimer, pollRequest, renderedDetail = '', renderedJobs = '';
+let pendingJob = false, commandsTimer, catalogue = [], prepared = null, renderedRuns = '', formRevision = 0;
 
 function node(tag, value, className) {
  const result = document.createElement(tag);
@@ -287,7 +326,23 @@ function drawDetail(job) {
  const header = node('div', undefined, 'detail-top');
  header.append(pill(job.status, active), node('h2', label(job.task)),
   node('p', job.job_id, 'mono muted'));
- if (job.status === 'awaiting_acceptance') header.append(node('p', 'Review the result, then run accept or reject with this job ID.', 'muted'));
+ const actions = node('div', undefined, 'actions');
+ if (job.status === 'awaiting_acceptance') {
+  header.append(node('p', 'Review the finished work before recording a decision.', 'muted'));
+  actions.append(actionButton('Accept result', 'accept', job, 'primary'), actionButton('Reject result', 'reject', job));
+ } else if (active && !job.cancel_requested) {
+  actions.append(actionButton('Request cancellation', 'cancel', job));
+ } else if (job.cancel_requested) {
+  header.append(node('p', 'Cancellation requested. The runner is stopping the job.', 'muted'));
+ } else if (!active && !decideStatus(job)) {
+  for (const command of ['recover','retry']) {
+   const button = node('button', label(command) + ' job');
+   button.type = 'button';
+   button.addEventListener('click', () => openCommands(command, job.job_id));
+   actions.append(button);
+  }
+ }
+ if (actions.childElementCount) header.append(actions);
  const body = node('div', undefined, 'detail-body');
  body.append(factList([
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
@@ -341,6 +396,38 @@ function drawDetail(job) {
  ]) body.append(disclosure(title, content, sameJob ? (open.get(title) ?? expanded) : expanded));
  detailPanel.replaceChildren(header, body);
 }
+function actionButton(title, action, job, className) {
+ const button = node('button', title, className);
+ button.type = 'button';
+ button.disabled = pendingJob;
+ button.addEventListener('click', async () => {
+  const prompt = action === 'cancel' ? 'Request cancellation of this job?' :
+   (action === 'accept' ? 'Accept this result? This records your decision.' :
+    'Reject this result? This records your decision. It does not undo file changes.');
+  if (pendingJob || !window.confirm(prompt)) return;
+  pendingJob = true;
+  for (const control of button.parentElement.querySelectorAll('button')) control.disabled = true;
+  const feedback = byId('job-feedback');
+  try {
+   const result = await post('/api/job-action', {job_id:job.job_id, action});
+   feedback.textContent = result.cancel_requested ? 'Cancellation requested.' : 'Result marked ' + label(result.status).toLowerCase() + '.';
+  } catch (error) {
+   feedback.textContent = error.message;
+  } finally {
+   pendingJob = false;
+   renderedDetail = '';
+   refreshJobs();
+  }
+ });
+ return button;
+}
+async function post(path, payload) {
+ const response = await fetch(path, {method:'POST', cache:'no-store',
+  headers:{'Content-Type':'application/json','X-Dashboard-Token':requestToken}, body:JSON.stringify(payload)});
+ const result = await response.json();
+ if (!response.ok) throw new Error(result.error || 'The dashboard could not complete this action.');
+ return result;
+}
 async function request(path, signal) {
  const response = await fetch(path,{cache:'no-store',signal});
  if (!response.ok) throw new Error('Dashboard request failed');
@@ -374,7 +461,8 @@ function selectJob(id) {
  if (!jobIdPattern.test(id)) return;
  selected = id;
  history.replaceState(null,'','#job=' + id);
- switchView(false);
+ switchView('jobs');
+ byId('job-feedback').textContent = '';
  drawJobs();
  detailPanel.replaceChildren(node('p', 'Loading job details…', 'empty'));
  renderedDetail = '';
@@ -466,19 +554,162 @@ async function refreshRecords() {
   button.disabled = false;
  }
 }
-function switchView(records) {
- jobsView.hidden = records;
- recordsView.hidden = !records;
- byId('show-jobs').setAttribute('aria-pressed', String(!records));
- byId('show-records').setAttribute('aria-pressed', String(records));
- byId('page-title').textContent = records ? 'Stored records' : 'Job explorer';
+function switchView(view) {
+ jobsView.hidden = view !== 'jobs';
+ recordsView.hidden = view !== 'records';
+ commandsView.hidden = view !== 'commands';
+ for (const name of ['jobs','records','commands']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
+ byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands'}[view];
+ if (view !== 'commands') clearTimeout(commandsTimer);
 }
-byId('show-jobs').addEventListener('click', () => switchView(false));
+byId('show-jobs').addEventListener('click', () => switchView('jobs'));
 byId('show-records').addEventListener('click', () => {
- switchView(true);
+ switchView('records');
  if (!byId('refresh-records').disabled) refreshRecords();
 });
 byId('refresh-records').addEventListener('click', refreshRecords);
+byId('show-commands').addEventListener('click', () => openCommands());
+
+function resetPrepared() {
+ formRevision += 1;
+ prepared = null;
+ byId('run-command').hidden = true;
+ byId('copy-command').hidden = true;
+ byId('command-output').hidden = true;
+ byId('command-output').textContent = '';
+ byId('command-message').textContent = '';
+}
+function drawCommand(name, jobId) {
+ const command = catalogue.find(item => item.name === name);
+ if (!command) return;
+ resetPrepared();
+ byId('command-guidance').textContent = command.browser ?
+  'Prepare the command to check its options before you run it.' :
+  'Prepare a terminal command for this operation.';
+ const fields = command.fields.map(field => {
+  const wrapper = node('label', undefined, 'field');
+  wrapper.append(node('span', field.name + (field.required ? ' (required)' : '')));
+  const choices = field.kind === 'toggle' ? ['on','off'] : field.choices;
+  let input;
+  if (field.kind !== 'lines' && choices.length && field.kind !== 'flag') {
+   input = node('select');
+   input.append(new Option('Use default',''), ...choices.map(value => new Option(value,value)));
+  } else if (field.kind === 'lines' || field.name === '--prompt' || field.name.endsWith('-json')) {
+   input = node('textarea');
+   if (field.kind === 'lines') input.placeholder = 'One value per line';
+  } else {
+   input = node('input');
+   input.type = field.kind === 'flag' ? 'checkbox' : 'text';
+  }
+  input.name = field.name;
+  input.required = field.required;
+  input.autocomplete = 'off';
+  if (jobId && field.name === 'job_id') input.value = jobId;
+  wrapper.append(input);
+  if (field.help) wrapper.append(node('span', field.help, 'muted'));
+  return wrapper;
+ });
+ byId('command-fields').replaceChildren(...fields);
+}
+function drawRuns(runs) {
+ const snapshot = JSON.stringify(runs);
+ if (snapshot === renderedRuns) return;
+ renderedRuns = snapshot;
+ const open = new Set([...byId('command-runs').querySelectorAll('details[open]')].map(entry => entry.dataset.run));
+ const entries = runs.map(run => {
+  const title = run.command + ' · ' + label(run.state);
+  const details = node('div');
+  if (run.exit_code !== undefined) details.append(node('p','Exit code ' + run.exit_code, 'muted'));
+  if (run.result) details.append(node('pre', JSON.stringify(run.result,null,2), 'command-output'));
+  else if (run.state === 'running') details.append(node('p','The runner is processing this command.', 'muted'));
+  else if (run.result_unavailable) details.append(node('p','The command report could not be displayed.', 'muted'));
+  else details.append(node('p','Check Jobs for recorded work. Run the command in a terminal if you need full output.', 'muted'));
+  const element = disclosure(title, details, open.has(run.id) || open.size === 0 && runs[0] === run);
+  element.dataset.run = run.id;
+  return element;
+ });
+ byId('command-runs').replaceChildren(...(entries.length ? entries : [node('p','No commands started in this dashboard session.', 'muted')]));
+}
+async function refreshCommands(name, jobId) {
+ clearTimeout(commandsTimer);
+ try {
+  const data = await request('/api/commands');
+  if (commandsView.hidden) return;
+  if (!catalogue.length) {
+   catalogue = data.catalogue;
+   byId('command-name').replaceChildren(...catalogue.map(command => new Option(command.name,command.name)));
+   drawCommand(name || 'route', jobId);
+   byId('command-name').value = name || 'route';
+  } else if (name) {
+   byId('command-name').value = name;
+   drawCommand(name, jobId);
+  }
+  drawRuns(data.runs);
+ } catch {
+  byId('command-message').textContent = 'Could not load commands. The dashboard will try again.';
+ } finally {
+  if (!commandsView.hidden) commandsTimer = setTimeout(refreshCommands,2000);
+ }
+}
+function openCommands(name, jobId) {
+ switchView('commands');
+ refreshCommands(name, jobId);
+}
+byId('command-name').addEventListener('change', event => drawCommand(event.target.value));
+byId('command-fields').addEventListener('input', resetPrepared);
+byId('command-form').addEventListener('submit', async event => {
+ event.preventDefault();
+ resetPrepared();
+ const revision = formRevision;
+ const command = byId('command-name').value;
+ const values = {};
+ for (const input of byId('command-fields').querySelectorAll('input,textarea,select')) {
+  if (input.type === 'checkbox' ? input.checked : input.value !== '') {
+   values[input.name] = input.type === 'checkbox' ? true : input.value;
+  }
+ }
+ try {
+  const result = await post('/api/commands', {operation:'preview',command,values});
+  if (revision !== formRevision) return;
+  prepared = {command,values};
+  byId('command-output').hidden = false;
+  byId('command-output').textContent = result.command;
+  byId('run-command').hidden = !result.browser;
+  byId('copy-command').hidden = false;
+  byId('command-message').textContent = result.browser ? 'Check the prepared command before you run it.' : 'Copy and run this command in a terminal.';
+ } catch (error) {
+  if (revision === formRevision) byId('command-message').textContent = error.message;
+ }
+});
+byId('run-command').addEventListener('click', async event => {
+ if (!prepared) return;
+ const command = prepared;
+ const message = 'Run ' + command.command + '?';
+ const detail = Object.hasOwn(command.values, '--verify-json') ?
+  ' This runs the verifier you entered and can send task data to a provider.' :
+  ' This command can use your local provider sessions.';
+ if (!window.confirm(message + detail)) return;
+ event.currentTarget.disabled = true;
+ try {
+  await post('/api/commands', {operation:'run', confirmed:true, ...command});
+  resetPrepared();
+  byId('command-message').textContent = 'Command started. Follow it in Command activity or Jobs.';
+  refreshCommands();
+ } catch (error) {
+  byId('command-message').textContent = error.message;
+ } finally {
+  byId('run-command').disabled = false;
+ }
+});
+byId('copy-command').addEventListener('click', async () => {
+ try {
+  await navigator.clipboard.writeText(byId('command-output').textContent);
+  byId('command-message').textContent = 'Command copied.';
+ } catch {
+  byId('command-output').focus();
+  byId('command-message').textContent = 'Select and copy the command from the text box.';
+ }
+});
 const linkedJob = /^#job=([a-f0-9]{32})$/.exec(location.hash);
 if (linkedJob) selected = linkedJob[1];
 refreshJobs();

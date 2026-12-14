@@ -9,6 +9,7 @@ from threading import Thread
 from unittest.mock import patch
 
 import dashboard
+from dashboard_commands import CommandPanel, FormParser
 import orchestrator_job as oj
 from job_state import Job
 from runtime_state import atomic_json
@@ -298,3 +299,59 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 finally:
                     server.shutdown()
                     serving.join()
+
+    def test_dashboard_controls_validate_request_and_job_state(self) -> None:
+        token = "dashboard-fixture-token"
+        job = Job(task="review")
+        with job.track():
+            job.update("awaiting_acceptance")
+        commands = CommandPanel(oj.build_parser(FormParser))
+        with patch("dashboard.secrets.token_hex", return_value=token):
+            server = dashboard.live_server(20, dict, commands)
+        with server:
+            serving = Thread(target=server.serve_forever)
+            serving.start()
+            try:
+                origin = f"http://127.0.0.1:{server.server_port}"
+                headers = {"Origin": origin, "X-Dashboard-Token": token, "Content-Type": "application/json"}
+                def send(path: str, payload: dict, **overrides: str) -> tuple[int, dict]:
+                    connection = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+                    try:
+                        connection.request("POST", path, json.dumps(payload), {**headers, **overrides})
+                        response = connection.getresponse()
+                        return response.status, json.loads(response.read())
+                    finally:
+                        connection.close()
+
+                action = {"job_id": job.key, "action": "accept"}
+                self.assertEqual(send("/api/job-action", action, Origin="http://other.example")[0], 403)
+                self.assertEqual(send("/api/job-action", action, **{"X-Dashboard-Token": "invalid"})[0], 403)
+                self.assertEqual(send("/api/job-action", action, **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+                self.assertEqual(oj.load_job(job.key)["status"], "awaiting_acceptance")
+                self.assertEqual(send("/api/job-action", {"job_id": "../fixture", "action": "accept"})[0], 400)
+                self.assertEqual(send("/api/job-action", action), (200, {
+                    "job_id": job.key, "status": "completed", "cancel_requested": False,
+                }))
+                self.assertEqual(send("/api/job-action", {**action, "action": "reject"})[0], 409)
+                with Job(task="coding").track() as active:
+                    response = send("/api/job-action", {"job_id": active.key, "action": "cancel"})
+                    self.assertTrue(response[1]["cancel_requested"])
+                    self.assertEqual(active.stop_reason(), "cancelled")
+
+                route = {"command": "route", "values": {"--task-type": "coding"}}
+                self.assertEqual(send("/api/commands", {**route, "operation": "run"})[0], 400)
+                self.assertTrue(send("/api/commands", {**route, "operation": "preview"})[1]["browser"])
+                with patch.object(commands, "start", return_value={"state": "running"}) as started:
+                    self.assertEqual(send("/api/commands", {**route, "operation": "run", "confirmed": True})[0], 202)
+                    started.assert_called_once_with("route", route["values"])
+                blocked = {"command": "run", "values": {"--provider": "codex", "--extra-arg": "fixture"}}
+                self.assertFalse(send("/api/commands", {**blocked, "operation": "preview"})[1]["browser"])
+                self.assertEqual(send("/api/commands", {**blocked, "operation": "run", "confirmed": True})[0], 400)
+                terminal = {"command": "logs", "values": {"target": "fixture; text"}}
+                status, preview = send("/api/commands", {**terminal, "operation": "preview"})
+                self.assertEqual(status, 200)
+                self.assertFalse(preview["browser"])
+                self.assertTrue(preview["command"].endswith("logs 'fixture; text'"))
+            finally:
+                server.shutdown()
+                serving.join()

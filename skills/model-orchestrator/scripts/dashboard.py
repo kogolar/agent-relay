@@ -9,11 +9,13 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import re
+import secrets
 import sys
 from typing import Any
 
+from dashboard_commands import CommandPanel, JOB_ACTIONS
 from dashboard_data import job_details, records
-from job_state import ACTIVE
+from job_state import ACTIVE, control
 from performance import recent_jobs
 
 
@@ -142,8 +144,11 @@ search.addEventListener('input', filterJobs);
 </script></body></html>"""
 
 
-def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]]) -> ThreadingHTTPServer:
+def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]],
+                commands: CommandPanel | None = None) -> ThreadingHTTPServer:
+    token = secrets.token_hex(32)
     page = Path(__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+    page = page.replace("__DASHBOARD_REQUEST_TOKEN__", token)
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def setup(self) -> None:
@@ -173,16 +178,23 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             host = f"127.0.0.1:{port}"
             api = re.fullmatch(r"/api/dashboard(?:\?job=([a-f0-9]{32}))?", self.path)
             is_records = self.path == "/api/records"
+            is_command = self.path == "/api/commands" and commands is not None
             if (self.headers.get_all("Host") != [host]
                     or self.headers.get("Origin") not in (None, f"http://{host}")
-                    or ((api or is_records) and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
+                    or ((api or is_records or is_command)
+                        and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
                 self.respond(403, "text/plain", "Open the dashboard from the URL printed in your terminal.")
                 return
-            if self.path != "/" and not api and not is_records:
+            if self.path != "/" and not api and not is_records and not is_command:
                 self.respond(404, "text/plain", "Dashboard page not found.")
                 return
             if self.path == "/":
                 self.respond(200, "text/html", page)
+                return
+            if is_command and commands is not None:
+                self.respond(200, "application/json", json.dumps({
+                    "catalogue": commands.catalogue(), "runs": commands.history(),
+                }, allow_nan=False))
                 return
             try:
                 view = records(load_cooldowns) if is_records else snapshot(
@@ -195,11 +207,83 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 return
             self.respond(200, "application/json", body)
 
+        def json_response(self, code: int, value: dict[str, Any]) -> None:
+            self.respond(code, "application/json", json.dumps(value, allow_nan=False))
+
+        def do_POST(self) -> None:
+            host = f"127.0.0.1:{self.server.server_address[1]}"
+            submitted = self.headers.get("X-Dashboard-Token", "")
+            if (self.headers.get_all("Host") != [host]
+                    or self.headers.get_all("Origin") != [f"http://{host}"]
+                    or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
+                    or not submitted.isascii() or not secrets.compare_digest(submitted, token)):
+                self.json_response(403, {"error": "Open the dashboard from the URL printed in your terminal."})
+                return
+            if self.path not in ("/api/job-action", "/api/commands"):
+                self.json_response(404, {"error": "Unknown dashboard action."})
+                return
+            lengths = self.headers.get_all("Content-Length", [])
+            if (self.headers.get("Transfer-Encoding") or self.headers.get("Content-Type") != "application/json"
+                    or len(lengths) != 1 or not re.fullmatch(r"[0-9]{1,6}", lengths[0])
+                    or not 1 <= int(lengths[0]) <= 128_000):
+                self.json_response(400, {"error": "Send a JSON request smaller than 128 KB."})
+                return
+            try:
+                payload = json.loads(self.rfile.read(int(lengths[0])))
+            except (ValueError, RecursionError, OSError):
+                self.json_response(400, {"error": "The dashboard did not receive valid JSON."})
+                return
+            if not isinstance(payload, dict):
+                self.json_response(400, {"error": "The dashboard expected a JSON object."})
+                return
+            if self.path == "/api/job-action":
+                self.change_job(payload)
+            else:
+                self.command_request(payload)
+
+        def change_job(self, payload: dict[str, Any]) -> None:
+            job_id, action = payload.get("job_id"), payload.get("action")
+            if (not isinstance(job_id, str) or not re.fullmatch(r"[a-f0-9]{32}", job_id)
+                    or not isinstance(action, str) or action not in JOB_ACTIONS):
+                self.json_response(400, {"error": "Select a valid job and action."})
+                return
+            try:
+                job = control(job_id, action)
+            except FileNotFoundError:
+                self.json_response(404, {"error": "This job is no longer in the local cache."})
+            except (ValueError, BlockingIOError):
+                self.json_response(409, {"error": "The job state changed. Check its current status and try again."})
+            except OSError:
+                self.json_response(500, {"error": "The runner could not update this job."})
+            else:
+                self.json_response(200, {"job_id": job_id, "status": job["status"],
+                                         "cancel_requested": job.get("cancel_requested", False)})
+
+        def command_request(self, payload: dict[str, Any]) -> None:
+            command, values = payload.get("command"), payload.get("values")
+            operation = payload.get("operation")
+            if (commands is None or not isinstance(command, str) or not isinstance(values, dict)
+                    or operation not in ("preview", "run")):
+                self.json_response(400, {"error": "Choose a command and check the form."})
+                return
+            if operation == "run" and payload.get("confirmed") is not True:
+                self.json_response(400, {"error": "Confirm the command before running it."})
+                return
+            try:
+                result = commands.start(command, values) if operation == "run" else commands.preview(command, values)
+            except ValueError as exc:
+                self.json_response(400, {"error": str(exc)})
+                return
+            except OSError:
+                self.json_response(500, {"error": "The dashboard could not start this command."})
+                return
+            self.json_response(202 if operation == "run" else 200, result)
+
     return ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
 
 
-def serve(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]]) -> None:
-    with live_server(limit, load_cooldowns) as server:
+def serve(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]], commands: CommandPanel) -> None:
+    with live_server(limit, load_cooldowns, commands) as server:
         print(f"Live dashboard: http://127.0.0.1:{server.server_port}/  (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()
