@@ -11,6 +11,7 @@ from unittest.mock import patch
 import dashboard
 import orchestrator_job as oj
 from job_state import Job
+from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
@@ -204,7 +205,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
             legacy.update("running", provider="claude", model="legacy-model")
             legacy.data.pop("activity")
             legacy.path.write_text(json.dumps(legacy.data), encoding="utf-8")
-            with dashboard.live_server(1, dict) as server:
+            with dashboard.live_server(1, lambda: {"claude": {"reset_in_minutes": 5,
+                                                             "reason": "fixture-private-cooldown"}}) as server:
                 serving = Thread(target=server.serve_forever)
                 serving.start()
                 try:
@@ -219,37 +221,79 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
                     status, page = get("/")
                     self.assertEqual(status, 200)
-                    self.assertIn("Activity log", page)
-                    self.assertIn('<option value="">Loading jobs…</option>', page)
+                    self.assertIn("Job explorer", page)
+                    self.assertIn("Stored records", page)
                     self.assertEqual(get("/api/dashboard", Host="other.example")[0], 403)
                     self.assertEqual(get("/api/dashboard", Origin="https://other.example")[0], 403)
                     self.assertEqual(get("/api/dashboard", **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+                    self.assertEqual(get("/api/records", **{"Sec-Fetch-Site": "cross-site"})[0], 403)
                     self.assertEqual(get("/api/dashboard?job=../job.json")[0], 404)
                     self.assertEqual(get("/../job.json")[0], 404)
                     before = json.loads(get("/api/dashboard")[1])
-                    self.assertEqual(before["activity"][legacy.key][0]["status"], "running")
+                    self.assertEqual(before["detail"]["activity"][0]["status"], "running")
 
-                    job = Job(task="coding", prompt="fixture-private-prompt")
+                    job = Job(task="coding", prompt="fixture-private-prompt", parent_job=legacy.key,
+                              selection=[{"reason": "explicit_pin", "model": "fixture",
+                                          "candidates": [{"model": "fixture", "available": True,
+                                                          "unavailable_reason": "fixture-private-routing"}]}])
                     with job.track():
                         job.update("running", phase="worker", stdout="fixture-private-output")
                         job.update("verifying", phase="verification")
                         job.update("retry_pending")
                         job.update("running", phase="worker")
                         job.update("verifying", phase="verification")
-                        job.update("awaiting_acceptance")
+                        job.update("awaiting_acceptance", verified=True, attempts=[
+                            {"model": "fixture", "effort": "medium", "verified": True,
+                             "seconds": 1.0, "worker_ok": True, "stdout": "fixture-private-attempt"},
+                        ])
                     during = json.loads(get("/api/dashboard")[1])
-                    self.assertEqual(during["rows"][0][0], legacy.key)
+                    self.assertEqual(during["history"][0]["id"], legacy.key)
+                    self.assertEqual(during["page_size"], 1)
+                    self.assertEqual(len(during["history"]), 2)
 
                     legacy.update("cancelled")
                     status, payload = get(f"/api/dashboard?job={legacy.key}")
                     self.assertEqual(status, 200)
                     after = json.loads(payload)
-                    self.assertEqual(after["rows"][0][0], job.key)
-                    self.assertEqual(after["followed"][0], legacy.key)
-                    self.assertEqual(after["activity"][legacy.key][-1]["status"], "cancelled")
-                    self.assertEqual([event["status"] for event in after["activity"][job.key]],
+                    self.assertEqual(after["history"][0]["id"], job.key)
+                    self.assertEqual(after["detail"]["activity"][-1]["status"], "cancelled")
+                    oj.control(job.key, "accept")
+                    current = get(f"/api/dashboard?job={job.key}")[1]
+                    detail = json.loads(current)["detail"]
+                    self.assertEqual(detail["parent_job"], legacy.key)
+                    self.assertTrue(detail["attempts"][0]["verified"])
+                    self.assertEqual(detail["selection"][0]["reason"], "explicit_pin")
+                    self.assertEqual([event["status"] for event in detail["activity"]],
                                      ["planned", "running", "verifying", "retry_pending",
-                                      "running", "verifying", "awaiting_acceptance"])
+                                      "running", "verifying", "awaiting_acceptance", "completed"])
+                    self.assertNotIn("fixture-private", current)
+
+                    benchmark = "1" * 32
+                    atomic_json(self.cache / "benchmarks" / f"{benchmark}.json", {
+                        "status": "complete", "trials": [{"job_id": job.key, "prompt": "fixture-private-trial"}],
+                    })
+                    atomic_json(self.cache / "sessions" / ("2" * 64 + ".json"), {
+                        "model": "fixture", "session_id": "fixture-private-session",
+                    })
+                    atomic_json(self.cache / "metrics" / f"{job.key}.json", {
+                        "task": "coding", "attempts": [{"model": "fixture", "effort": "medium", "verified": True,
+                                                       "worker_ok": True, "input_tokens": 10, "seconds": 1.0}],
+                    })
+                    handoff = self.cache / "handoffs" / "fixture.json"
+                    handoff.parent.mkdir()
+                    handoff.write_text("fixture-private-handoff", encoding="utf-8")
+                    status, payload = get("/api/records")
+                    self.assertEqual(status, 200)
+                    saved = json.loads(payload)
+                    self.assertEqual(saved["benchmarks"][0]["trials"], [{"job_id": job.key}])
+                    self.assertEqual(saved["sessions"][0]["model"], "fixture")
+                    self.assertEqual(saved["cooldowns"], [{"provider": "claude", "active": True, "reset_in_minutes": 5}])
+                    self.assertEqual(saved["usage"][0]["input_tokens"], 10)
+                    self.assertEqual(saved["measurements"][0]["record"], job.key)
+                    self.assertEqual(saved["performance"][0]["acceptance_rate"], 1)
+                    self.assertEqual(saved["errors"], [])
+                    self.assertIn("fixture.json", next(item["names"] for item in saved["inventory"]
+                                                       if item["folder"] == "handoffs"))
                     self.assertNotIn("fixture-private", payload)
                 finally:
                     server.shutdown()

@@ -1,0 +1,487 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Model Orchestrator · Dashboard</title>
+<link rel="icon" href="data:,">
+<style>
+:root{
+ --ink:#192b3a;--muted:#526575;--line:#d5dfe6;--paper:#fff;--ground:#eef3f6;
+ --navy:#132e42;--teal:#086760;--teal-bg:#dcefeb;--amber:#795000;--amber-bg:#f9edcf;
+ --red:#923e44;--red-bg:#fae7e8;
+ font:15px/1.5 "Aptos","Helvetica Neue",system-ui,sans-serif;color:var(--ink);background:var(--ground)
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0}
+button,input,select{font:inherit}
+button,select{cursor:pointer}
+button:disabled{cursor:default;opacity:.5}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible,a:focus-visible{
+ outline:3px solid #20847c;outline-offset:3px
+}
+button,input,select{border:1px solid var(--line);border-radius:6px;padding:.5rem .75rem;background:white;color:var(--ink)}
+button:hover:not(:disabled){background:var(--teal-bg)}
+h1,h2,h3,p{margin:0}
+h1{font-size:clamp(1.6rem,4vw,2.4rem);line-height:1.15;letter-spacing:-.04em}
+h2{font-size:1.3rem;line-height:1.25;letter-spacing:-.025em}
+h3{font-size:1rem}
+code,.mono{font: .85em ui-monospace,SFMono-Regular,Consolas,monospace;overflow-wrap:anywhere}
+.top{background:var(--navy);color:white}
+.top-inner,main{max-width:1540px;margin:auto;padding-inline:clamp(1rem,3vw,2.5rem)}
+.top-inner{min-height:84px;display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding-block:1rem}
+.brand{font-size:1.12rem;font-weight:650;letter-spacing:-.025em}
+.connection{font-size:.85rem;color:#c5d8e6;display:flex;align-items:center;gap:.55rem}
+.connection::before,.pill::before{content:"";width:.47rem;height:.47rem;border-radius:50%;background:currentColor;flex:none}
+.connection[data-live="true"]::before{color:#77dbc5}
+main{padding-block:1.8rem 2.5rem}
+.heading,.toolbar,.paging,.section-head{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+.nav{display:flex;gap:.35rem}
+[aria-pressed="true"]{background:var(--teal-bg);border-color:#9bbfba;color:var(--teal);font-weight:650}
+.totals{display:grid;grid-template-columns:repeat(4,1fr);margin:1.2rem 0 1.35rem;background:var(--paper);border:1px solid var(--line);border-radius:8px;overflow:hidden}
+.total{display:flex;align-items:center;justify-content:space-between;gap:.5rem;min-height:68px;padding:.75rem 1rem;border:0;border-right:1px solid var(--line);border-radius:0;text-align:left;background:white}
+.total:last-child{border-right:0}
+.total strong{font-size:1.4rem;font-variant-numeric:tabular-nums}
+.workspace{display:grid;grid-template-columns:minmax(0,1.3fr) minmax(340px,1fr);gap:1.2rem;align-items:start}
+.panel{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:8px}
+.toolbar,.paging,.section-head{padding:.85rem 1rem}
+.toolbar{align-items:flex-end}
+.control{display:grid;gap:.3rem;min-width:0;font-size:.85rem;color:var(--muted)}
+.search{flex:1}
+.search input{width:100%;min-width:9rem}
+.table-wrap{overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left}
+th,td{border-bottom:1px solid var(--line);padding:.6rem .8rem;vertical-align:middle}
+th{background:#f4f7f9;font-size:.8rem;color:var(--muted);white-space:nowrap}
+tbody tr[data-selected="true"] td{background:#e6f3f0}
+.job-button{border:0;background:transparent;padding:.1rem 0;color:var(--teal);font-weight:700;text-align:left}
+.job-button:hover:not(:disabled){background:transparent;text-decoration:underline}
+.sub,.muted,time{color:var(--muted);font-size:.84rem}
+.sub{display:block;margin-top:.18rem}
+.pill{display:inline-flex;align-items:center;gap:.35rem;padding:.19rem .48rem;border-radius:4px;background:#e8eef3;color:#334a5d;font-size:.78rem;font-weight:650}
+.pill[data-tone="active"],.pill[data-tone="accepted"]{background:var(--teal-bg);color:var(--teal)}
+.pill[data-tone="review"]{background:var(--amber-bg);color:var(--amber)}
+.pill[data-tone="stopped"]{background:var(--red-bg);color:var(--red)}
+.paging{justify-content:flex-end;color:var(--muted);font-size:.85rem}
+.paging p{margin-right:auto}
+#detail{overflow-wrap:anywhere}
+.detail-top{padding:1rem 1.05rem .85rem;border-top:4px solid var(--teal);border-radius:7px 7px 0 0}
+.detail-top h2{margin:.5rem 0 .25rem}
+.detail-top p+p{margin-top:.4rem}
+.detail-body{padding:0 1.05rem 1rem}
+.facts{display:grid;grid-template-columns:minmax(7rem,.85fr) minmax(0,1.6fr);gap:.32rem .85rem;margin:.75rem 0;font-size:.9rem}
+.facts dt{color:var(--muted)}
+.facts dd{margin:0}
+details{border-top:1px solid var(--line)}
+summary{cursor:pointer;font-weight:650;padding:.75rem 0}
+.timeline{list-style:none;padding:0 0 0 .9rem;margin:.25rem 0 .9rem;border-left:2px solid #b1d0cc}
+.timeline li{position:relative;padding:.16rem 0 .55rem}
+.timeline li::before{content:"";position:absolute;left:-1.22rem;top:.62rem;width:.55rem;height:.55rem;border-radius:50%;background:var(--teal)}
+.attempt,.record-item{padding:.6rem 0;border-top:1px solid var(--line)}
+.empty{padding:1rem;color:var(--muted)}
+.records-wrap{margin-top:1.2rem}
+.records-wrap details{padding:0 1rem}
+.records-wrap td{overflow-wrap:anywhere}
+.records-wrap #record-message{padding:0 1rem .75rem}
+.records-wrap #record-cache{overflow-wrap:anywhere}
+@media(max-width:980px){.workspace{grid-template-columns:1fr}}
+@media(max-width:620px){
+ .totals{grid-template-columns:1fr 1fr}.total{border-bottom:1px solid var(--line)}
+ .total:nth-child(even){border-right:0}.total:nth-child(n+3){border-bottom:0}
+ .optional{display:none}.table-wrap th,.table-wrap td{padding:.55rem .6rem}
+}
+</style>
+</head>
+<body>
+<header class="top">
+ <div class="top-inner">
+  <strong class="brand">Model Orchestrator</strong>
+  <span class="connection" id="connection">Connecting to local cache…</span>
+ </div>
+</header>
+<main>
+ <div class="heading">
+  <h1 id="page-title">Job explorer</h1>
+  <nav class="nav" aria-label="Dashboard views">
+   <button id="show-jobs" type="button" aria-pressed="true">Jobs</button>
+   <button id="show-records" type="button" aria-pressed="false">Stored records</button>
+  </nav>
+ </div>
+ <div id="jobs-view">
+  <div class="totals" aria-label="Filter jobs by status">
+   <button class="total" type="button" data-group="all" aria-pressed="true">All jobs <strong>–</strong></button>
+   <button class="total" type="button" data-group="active" aria-pressed="false">Active <strong>–</strong></button>
+   <button class="total" type="button" data-group="review" aria-pressed="false">Needs review <strong>–</strong></button>
+   <button class="total" type="button" data-group="decisions" aria-pressed="false">Decided <strong>–</strong></button>
+  </div>
+  <div class="workspace">
+   <section class="panel" aria-label="Job history">
+    <div class="toolbar">
+     <label class="control search">Search jobs <input type="search" id="search" placeholder="Job ID, task, or model"></label>
+     <label class="control">Status <select id="status"><option value="">All statuses</option></select></label>
+    </div>
+    <div class="table-wrap">
+     <table>
+      <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="optional">Started</th><th scope="col">Elapsed</th></tr></thead>
+      <tbody id="job-rows"></tbody>
+     </table>
+    </div>
+    <p class="empty" id="jobs-empty">Loading jobs…</p>
+    <div class="paging">
+     <p id="page-count" aria-live="polite"></p>
+     <button id="previous" type="button" disabled>Previous</button>
+     <button id="next" type="button" disabled>Next</button>
+    </div>
+   </section>
+   <section class="panel" id="detail" aria-label="Job details">
+    <p class="empty">Select a job to inspect its activity, attempts, and decisions.</p>
+   </section>
+  </div>
+ </div>
+ <section class="panel records-wrap" id="records-view" aria-label="Stored records" hidden>
+  <div class="section-head">
+   <div><h2>Local cache</h2><p class="mono muted" id="record-cache"></p></div>
+   <button id="refresh-records" type="button">Refresh records</button>
+  </div>
+  <p id="record-message" role="status"></p>
+  <div id="record-sections"></div>
+ </section>
+</main>
+<script>
+const byId = id => document.getElementById(id);
+const jobsView = byId('jobs-view');
+const recordsView = byId('records-view');
+const statusFilter = byId('status');
+const search = byId('search');
+const list = byId('job-rows');
+const detailPanel = byId('detail');
+const connection = byId('connection');
+const groupButtons = [...document.querySelectorAll('[data-group]')];
+const jobIdPattern = /^[a-f0-9]{32}$/;
+const statusNames = {
+ planned:'Planned', running:'Running', verifying:'Verifying', retry_pending:'Retry pending',
+ awaiting_acceptance:'Awaiting acceptance', completed:'Accepted', rejected:'Rejected',
+ waiting_for_approval:'Waiting for approval', authentication_required:'Sign-in required',
+ quota_blocked:'Quota blocked', budget_blocked:'Budget blocked', timed_out:'Timed out'
+};
+let dashboard, page = 0, group = 'all', selected = '';
+let pollTimer, pollRequest, renderedDetail = '', renderedJobs = '';
+
+function node(tag, value, className) {
+ const result = document.createElement(tag);
+ if (value !== undefined) result.textContent = value;
+ if (className) result.className = className;
+ return result;
+}
+function label(value) {
+ return statusNames[value] || String(value || '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
+}
+function time(value) {
+ if (!value) return '—';
+ const date = new Date(value);
+ return Number.isNaN(date.valueOf()) ? value : date.toLocaleString();
+}
+function text(value) {
+ if (value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length)) return '—';
+ if (typeof value === 'boolean') return value ? 'Yes' : 'No';
+ return Array.isArray(value) ? value.join(', ') : String(value);
+}
+function factList(entries) {
+ const list = node('dl', undefined, 'facts');
+ for (const [name, value] of entries) {
+  if (value !== undefined) list.append(node('dt', name), node('dd', text(value)));
+ }
+ return list;
+}
+function facts(record, keys) {
+ return factList(keys.map(key => [label(key), record[key]]));
+}
+function disclosure(title, content, open = false) {
+ const section = node('details');
+ section.open = open;
+ section.append(node('summary', title), content);
+ return section;
+}
+function pill(status, active) {
+ const result = node('span', label(status), 'pill');
+ result.dataset.tone = active ? 'active' : status === 'completed' ? 'accepted' :
+  status === 'awaiting_acceptance' ? 'review' : 'stopped';
+ return result;
+}
+function decideStatus(job) {
+ return job.status === 'completed' || job.status === 'rejected';
+}
+function groupMatches(job) {
+ if (group === 'active') return job.active;
+ if (group === 'review') return job.status === 'awaiting_acceptance';
+ if (group === 'decisions') return decideStatus(job);
+ return true;
+}
+function jobButton(title, id) {
+ const button = node('button', title, 'job-button');
+ button.type = 'button';
+ button.addEventListener('click', () => selectJob(id));
+ return button;
+}
+function jobRow(job) {
+ const row = node('tr');
+ row.dataset.selected = String(job.id === selected);
+ const title = jobButton(label(job.task), job.id);
+ title.setAttribute('aria-label', label(job.task) + ' job ' + job.id);
+ const name = node('td');
+ name.append(title, node('span', [job.model, job.id.slice(0,8)].filter(Boolean).join(' · '), 'sub'));
+ const status = node('td');
+ status.append(pill(job.status, job.active));
+ row.append(name, status, node('td', time(job.started_at), 'optional'), node('td', job.elapsed, 'mono'));
+ return row;
+}
+function drawJobs() {
+ if (!dashboard) return;
+ const jobs = dashboard.history;
+ const size = dashboard.page_size;
+ const statuses = [...new Set(jobs.map(job => job.status))].sort();
+ const oldStatus = statusFilter.value;
+ if (JSON.stringify(statuses) !== JSON.stringify([...statusFilter.options].slice(1).map(option => option.value))) {
+  statusFilter.replaceChildren(new Option('All statuses', ''), ...statuses.map(status => new Option(label(status),status)));
+  if (statuses.includes(oldStatus)) statusFilter.value = oldStatus;
+ }
+ const queries = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
+ const matches = jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
+  && queries.every(query => [job.id,job.task,label(job.task),job.model,job.provider,job.status,label(job.status),job.reason]
+   .join(' ').toLowerCase().includes(query)));
+ const lastPage = Math.max(0, Math.ceil(matches.length / size) - 1);
+ page = Math.min(page, lastPage);
+ const visible = matches.slice(page * size, (page + 1) * size);
+ const fingerprint = JSON.stringify([visible, selected]);
+ if (fingerprint !== renderedJobs) {
+  const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
+  list.replaceChildren(...visible.map(jobRow));
+  if (focused) [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused)?.focus();
+  renderedJobs = fingerprint;
+ }
+ const totals = [jobs.length, dashboard.counts.Active, dashboard.counts['For review'], jobs.filter(decideStatus).length];
+ groupButtons.forEach((button,index) => {
+  button.setAttribute('aria-pressed', String(button.dataset.group === group));
+  button.querySelector('strong').textContent = totals[index];
+ });
+ byId('jobs-empty').hidden = Boolean(visible.length);
+ byId('jobs-empty').textContent = jobs.length ? 'No jobs match these filters.' : 'No saved jobs in this cache.';
+ const count = matches.length ? (page * size + 1) + '–' + (page * size + visible.length) + ' of ' + matches.length + ' jobs' : '0 jobs';
+ if (byId('page-count').textContent !== count) byId('page-count').textContent = count;
+ byId('previous').disabled = page === 0;
+ byId('next').disabled = page >= lastPage;
+}
+function drawDetail(job) {
+ const fingerprint = JSON.stringify([selected, job]);
+ if (renderedDetail === fingerprint) return;
+ const open = new Map([...detailPanel.querySelectorAll('details')].map(section => [section.firstChild.textContent, section.open]));
+ const sameJob = detailPanel.dataset.job === selected;
+ renderedDetail = fingerprint;
+ detailPanel.dataset.job = selected;
+ if (!job) {
+  detailPanel.replaceChildren(node('p', selected ? 'This job record is unavailable.' : 'Select a job to inspect its activity, attempts, and decisions.', 'empty'));
+  return;
+ }
+ const active = ['planned','running','verifying','retry_pending'].includes(job.status);
+ const header = node('div', undefined, 'detail-top');
+ header.append(pill(job.status, active), node('h2', label(job.task)),
+  node('p', job.job_id, 'mono muted'));
+ if (job.status === 'awaiting_acceptance') header.append(node('p', 'Review the result, then run accept or reject with this job ID.', 'muted'));
+ const body = node('div', undefined, 'detail-body');
+ body.append(factList([
+  ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
+  ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
+  ['Stop reason', job.stop_reason], ['Verified', job.verified], ['Workspace', job.cwd],
+ ]));
+ const activity = node('ol', undefined, 'timeline');
+ for (const event of [...job.activity].reverse()) {
+  const item = node('li');
+  item.append(node('strong', label(event.status)), node('span',
+   [time(event.at), event.phase ? label(event.phase) : '', event.model].filter(Boolean).join(' · '), 'sub'));
+  activity.append(item);
+ }
+ const attempts = node('div');
+ for (const [index, attempt] of job.attempts.entries()) {
+  const item = node('div', undefined, 'attempt');
+  item.append(node('h3', 'Attempt ' + (index + 1) + ' · ' + (attempt.model || 'Worker')),
+   facts(attempt, ['provider','effort','worker_ok','verification_expected','verified','check_exit','failure','failure_id',
+    'budget_status','seconds','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','cost_usd','resumed']));
+  if (attempt.comparison) item.append(node('h3','Compared with baseline'),
+   facts(attempt.comparison, ['added','resolved','remaining','exit_code','diagnostic_changed']));
+  attempts.append(item);
+ }
+ if (!job.attempts.length) attempts.append(node('p', 'No finished attempts yet.', 'muted'));
+ if (Object.keys(job.baseline).length) attempts.append(node('h3','Baseline check'),
+  facts({...job.baseline, failed_checks:job.baseline_failed_checks}, ['exit_code','failure','failed_checks','seconds']));
+ const routing = node('div');
+ routing.append(facts(job,['routing_policy','risk','complexity','author','restricted','host_provider',
+  'host_reserve_percent','allowed_providers','required','max_job_seconds','record_metrics','resumable']));
+ if (Object.keys(job.limits).length) routing.append(node('h3','Job limits'),facts(job.limits,['input_tokens','output_tokens','cost_usd']));
+ if (job.plan.length) {
+  const steps = node('ol');
+  for (const step of job.plan) steps.append(node('li', [step.provider,step.model,step.effort].filter(Boolean).join(' / ')));
+  routing.append(node('h3','Planned attempts'), steps);
+ }
+ for (const selection of job.selection) {
+  routing.append(node('p', selection.reason, 'record-item'));
+  if (selection.model) routing.append(node('p', selection.model, 'muted'));
+  if (selection.candidates.length) routing.append(recordTable(selection.candidates,
+   ['model','effort','available','shares_host_quota','benchmark_pass_rate']));
+ }
+ if (job.skipped_attempts.length) routing.append(node('h3','Skipped attempts'),
+  recordTable(job.skipped_attempts,['provider','model','effort']));
+ const related = node('div');
+ related.append(facts(job,['benchmark_id','handoff','changed_files']));
+ if (job.parent_job && jobIdPattern.test(job.parent_job)) related.append(jobButton('Open parent job', job.parent_job));
+ if (!related.textContent) related.append(node('p','No related records.', 'muted'));
+ for (const [title, content, expanded] of [
+  ['Activity log',activity,true], ['Attempts and verification',attempts,false],
+  ['Routing decisions',routing,false], ['Related records',related,false]
+ ]) body.append(disclosure(title, content, sameJob ? (open.get(title) ?? expanded) : expanded));
+ detailPanel.replaceChildren(header, body);
+}
+async function request(path, signal) {
+ const response = await fetch(path,{cache:'no-store',signal});
+ if (!response.ok) throw new Error('Dashboard request failed');
+ return response.json();
+}
+async function refreshJobs() {
+ clearTimeout(pollTimer);
+ pollRequest?.abort();
+ const requestState = new AbortController();
+ pollRequest = requestState;
+ const query = selected ? '?job=' + encodeURIComponent(selected) : '';
+ try {
+  const next = await request('/api/dashboard' + query, requestState.signal);
+  if (pollRequest !== requestState) return;
+  dashboard = next;
+  if (!selected && next.detail) selected = next.detail.job_id;
+  drawJobs();
+  drawDetail(next.detail);
+  connection.dataset.live = 'true';
+  connection.textContent = 'Live · ' + next.stamp;
+ } catch (error) {
+  if (error.name === 'AbortError') return;
+  connection.dataset.live = 'false';
+  connection.textContent = 'Updates unavailable. Retrying…';
+  if (!dashboard) byId('jobs-empty').textContent = 'Could not load jobs. The dashboard will try again.';
+ } finally {
+  if (pollRequest === requestState) pollTimer = setTimeout(refreshJobs,2000);
+ }
+}
+function selectJob(id) {
+ if (!jobIdPattern.test(id)) return;
+ selected = id;
+ history.replaceState(null,'','#job=' + id);
+ switchView(false);
+ drawJobs();
+ detailPanel.replaceChildren(node('p', 'Loading job details…', 'empty'));
+ renderedDetail = '';
+ refreshJobs();
+ if (matchMedia('(max-width:980px)').matches) detailPanel.scrollIntoView({block:'start'});
+}
+function resetPage() { page = 0; drawJobs(); }
+for (const button of groupButtons) button.addEventListener('click', () => {
+ group = button.dataset.group;
+ statusFilter.value = '';
+ resetPage();
+});
+search.addEventListener('input', resetPage);
+statusFilter.addEventListener('change', resetPage);
+byId('previous').addEventListener('click', () => { page -= 1; drawJobs(); });
+byId('next').addEventListener('click', () => { page += 1; drawJobs(); });
+
+function recordTable(records, keys) {
+ const wrapper = node('div', undefined, 'table-wrap');
+ if (!records.length) {
+  wrapper.append(node('p','No records in this cache.', 'muted'));
+  return wrapper;
+ }
+ const table = node('table');
+ const heading = table.createTHead().insertRow();
+ for (const key of keys) {
+  const header = node('th', label(key));
+  header.scope = 'col';
+  heading.append(header);
+ }
+ const body = table.createTBody();
+ for (const record of records) {
+  const row = body.insertRow();
+  for (const key of keys) {
+   const cell = row.insertCell();
+   const value = record[key];
+   if (key === 'job_id' && jobIdPattern.test(value)) cell.append(jobButton(value.slice(0,8), value));
+   else if (key.endsWith('_at')) cell.textContent = time(value);
+   else if (key.endsWith('_rate') && typeof value === 'number') cell.textContent = (100 * value).toFixed(1) + '%';
+   else cell.textContent = text(value);
+  }
+ }
+ wrapper.append(table);
+ return wrapper;
+}
+function recordBenchmarks(benchmarks) {
+ const result = node('div');
+ if (!benchmarks.length) result.append(node('p', 'No benchmark reports in this cache.', 'muted'));
+ for (const benchmark of benchmarks) {
+  const content = node('div');
+  content.append(facts(benchmark,['status','cases','runs','complexity','risk','models','efforts','commit','stop_reason']),
+   node('h3','Summary'), recordTable(benchmark.summary,['model','effort','jobs','first_pass_rate','median_seconds','cost_usd']),
+   node('h3','Trials'), recordTable(benchmark.trials,['case','job_id','model','effort','verified']));
+  result.append(disclosure(label(benchmark.task_type) + ' · ' + benchmark.benchmark_id, content));
+ }
+ return result;
+}
+async function refreshRecords() {
+ const message = byId('record-message');
+ const button = byId('refresh-records');
+ button.disabled = true;
+ message.textContent = 'Loading stored records…';
+ try {
+  const data = await request('/api/records');
+  byId('record-cache').textContent = data.cache;
+  message.textContent = data.errors.length ? 'Could not load: ' + data.errors.map(label).join(', ') + '.' : '';
+  const sections = [
+   ['Cache inventory',recordTable(data.inventory,['kind','folder','count','names']),true],
+   ['Recorded usage',recordTable(data.usage,['task_type','model','effort','attempts','retries','worker_failures','verified',
+    'first_pass_rate','resumed','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','seconds',
+    'cost_usd','cost_per_verified_attempt_usd']),false],
+   ['Usage by attempt',recordTable(data.measurements,['record','recorded_at','task','attempt','model','effort','worker_ok',
+    'verified','check_exit','failure','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','seconds','cost_usd']),false],
+   ['Job performance',recordTable(data.performance,['task_type','complexity','risk','model','effort','jobs','verified',
+    'decisions','first_pass_rate','acceptance_rate','rejection_rate','retry_rate','median_seconds','p95_seconds',
+    'input_tokens','output_tokens','mean_tokens','cost_usd','cost_per_accepted_job_usd','cost_per_verified_job_usd']),false],
+   ['Benchmarks',recordBenchmarks(data.benchmarks),false],
+   ['Saved session settings',recordTable(data.sessions,['record','model','effort','task','complexity','risk','routing_policy',
+    'host_provider','host_reserve_percent','allowed_providers','required','restricted']),false],
+   ['Provider cooldowns',recordTable(data.cooldowns,['provider','active','recorded_at','reset_at',
+    'reset_in_minutes','cooldown_expires_in_minutes']),false]
+  ];
+  const previous = new Map([...byId('record-sections').children].map(section => [section.firstChild.textContent,section.open]));
+  byId('record-sections').replaceChildren(...sections.map(([title,content,expanded]) =>
+   disclosure(title,content,previous.get(title) ?? expanded)));
+ } catch {
+  message.textContent = 'Could not load stored records. Select Refresh records to try again.';
+ } finally {
+  button.disabled = false;
+ }
+}
+function switchView(records) {
+ jobsView.hidden = records;
+ recordsView.hidden = !records;
+ byId('show-jobs').setAttribute('aria-pressed', String(!records));
+ byId('show-records').setAttribute('aria-pressed', String(records));
+ byId('page-title').textContent = records ? 'Stored records' : 'Job explorer';
+}
+byId('show-jobs').addEventListener('click', () => switchView(false));
+byId('show-records').addEventListener('click', () => {
+ switchView(true);
+ if (!byId('refresh-records').disabled) refreshRecords();
+});
+byId('refresh-records').addEventListener('click', refreshRecords);
+const linkedJob = /^#job=([a-f0-9]{32})$/.exec(location.hash);
+if (linkedJob) selected = linkedJob[1];
+refreshJobs();
+</script>
+</body>
+</html>

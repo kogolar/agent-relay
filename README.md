@@ -157,7 +157,9 @@ python3 "$RUNNER" dashboard --html jobs.html
 
 The terminal view can refresh every five seconds. The HTML file is a searchable offline snapshot. Choose a new filename for each export. Counts cover all local foreground jobs. The table shows the most recent jobs. The dashboard reads cooldowns from local state and makes no live quota requests.
 
-Run `dashboard --live` in a second terminal and open the URL it prints. The browser updates every two seconds and lists active jobs first. Select a job under **Activity log** to follow its worker, verification and retry events. A job that started before this feature shows its latest recorded state. The activity log contains job events only. Press Ctrl+C in the dashboard terminal to stop the server.
+Run `dashboard --live` in a second terminal and open the URL it prints. The **Jobs** view updates every two seconds. Use **Active**, **Needs review**, or **Decided** to filter jobs. Search the full cache by job ID, model, task, or status. Use `--limit` to set the number of jobs on each page. Select a job to inspect its activity, attempts, verification, routing decisions, and related records. Older jobs can have only one activity entry. Run `accept ID` or `reject ID` in the CLI after review.
+
+Open **Stored records** to see usage, job performance, benchmark trials, saved session settings, provider cooldowns, and the cache inventory. The inventory lists handoff files and worktrees. It shows their names only. The dashboard reads one local cache. Start it with the same `AGY_ORCHESTRATOR_CACHE_DIR` as the jobs you want to inspect. Press Ctrl+C in the dashboard terminal to stop it.
 
 ### Single-model comparisons
 

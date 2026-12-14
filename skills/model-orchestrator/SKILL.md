@@ -58,7 +58,7 @@ Use metrics --by-task for local foreground totals including retries. Missing pri
 
 ## Supervise a job
 
-Use dashboard for a terminal summary, dashboard --live for a local browser view with job activity, or dashboard --html FILE for an offline snapshot. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
+Use dashboard for a terminal summary, dashboard --live to browse job history, activity, decisions and stored records in a local browser, or dashboard --html FILE for an offline snapshot. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
 
 Set --max-job-seconds for a dispatch deadline. The input token, output token and cost limits check reported usage before each retry. A single worker can exceed those limits. Inspect previous usage before starting a new job.
 

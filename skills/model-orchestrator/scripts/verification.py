@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from collections.abc import Iterable
 from datetime import datetime, timezone
 import hashlib
 import json
+from pathlib import Path
 import re
 import sys
 from typing import Any
@@ -105,9 +107,11 @@ def save_metrics(task: str, attempts: list[dict[str, Any]], *, job_id: str | Non
         print(f"Warning: cannot store usage metrics: {exc}", file=sys.stderr)
 
 
-def metrics_report(*, by_task: bool = False) -> list[dict[str, Any]]:
+def metrics_report(*, by_task: bool = False, paths: Iterable[Path] | None = None) -> list[dict[str, Any]]:
     groups: dict[tuple[str, str, str], list[dict[str, Any]]] = defaultdict(list)
-    for path in (get_cache_dir() / "metrics").glob("*.json"):
+    if paths is None:
+        paths = (get_cache_dir() / "metrics").glob("*.json")
+    for path in paths:
         run = json.loads(path.read_text(encoding="utf-8"))
         for index, row in enumerate(run["attempts"]):
             key = (run["task"], "*" if by_task else row["model"], "*" if by_task else row["effort"])
