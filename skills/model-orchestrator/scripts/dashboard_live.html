@@ -634,14 +634,7 @@ byId('show-commands').addEventListener('click', () => openCommands());
 
 const settingsForm = byId('settings-form');
 const settingsMessage = byId('settings-message');
-const settingsHints = {
- '--allow-provider':'For Route, Plan, Dispatch and Benchmark. Some commands require at least one provider.',
- '--host-reserve-percent':'20% by default when you select a host provider.',
- '--model':'Applies to Plan and Dispatch. A pinned model uses a single attempt.',
- '--max-attempts':'1 by default.',
- '--max-workers':'2 by default.',
- '--record-metrics':'On by default.'
-};
+const pinnedModelHint = 'Applies to Plan and Dispatch. A pinned model uses a single attempt.';
 let settingsFields = [];
 function drawSettings(data) {
  settingsFields = data.fields;
@@ -671,23 +664,24 @@ function drawSettings(data) {
     label.append(input,document.createTextNode(option));
     providers.append(label);
    }
-   wrapper.append(providers);
+   wrapper.append(providers,node('span',field.default_label,'muted'));
   } else {
    const input = node(field.kind === 'choice' ? 'select' : 'input');
    input.name = field.name;
    if (field.kind === 'choice') {
-    input.append(new Option('Use default',''), ...field.options.map(value => new Option(value,value)));
+    input.append(new Option('Use default (' + field.default_label + ')',''),
+     ...field.options.map(value => new Option(value,value)));
    } else {
     input.type = 'number';
     input.step = field.kind === 'decimal' ? 'any' : '1';
     input.min = field.kind === 'decimal' ? '0' : field.options[0];
     if (field.options[1] !== null && field.options[1] !== undefined) input.max = field.options[1];
-    input.placeholder = 'Use default';
+    input.placeholder = 'Default (' + field.default_label + ')';
    }
    input.value = value ?? '';
    wrapper.append(input);
   }
-  if (settingsHints[field.name]) wrapper.append(node('span',settingsHints[field.name],'muted'));
+  if (field.name === '--model') wrapper.append(node('span',pinnedModelHint,'muted'));
   let group = 'routing';
   if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
   else if (field.name.startsWith('--max-') || field.name === '--timeout') group = 'limits';

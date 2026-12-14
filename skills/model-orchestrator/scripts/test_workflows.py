@@ -399,7 +399,28 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 saved = {"--routing-policy": "economy", "--allow-provider": ["claude"]}
                 self.assertEqual(send("/api/settings", saved, Origin="http://other.example")[0], 403)
                 self.assertEqual(send("/api/settings", saved, **{"X-Dashboard-Token": "invalid"})[0], 403)
-                self.assertEqual(send("/api/settings", saved)[1]["values"], saved)
+                saved_view = send("/api/settings", saved)[1]
+                self.assertEqual(saved_view["values"], saved)
+                defaults = {field["name"]: field["default_label"] for field in saved_view["fields"]}
+                self.assertEqual(defaults, {
+                    "--host-provider": "No host provider",
+                    "--allow-provider": "Route can use any provider. Plan, Dispatch and Benchmark require a selection.",
+                    "--routing-policy": "Balanced",
+                    "--host-reserve-percent": "20% with a host provider",
+                    "--model": "Automatic routing",
+                    "--effort": "Set by routing",
+                    "--max-attempts": "1",
+                    "--timeout": "900",
+                    "--max-job-seconds": "No limit",
+                    "--max-input-tokens": "No limit",
+                    "--max-output-tokens": "No limit",
+                    "--max-job-cost-usd": "No limit",
+                    "--max-workers": "2",
+                    "--record-metrics": "On",
+                })
+                with patch.dict("os.environ", {"AGY_ORCHESTRATOR_HOST_PROVIDER": "codex"}):
+                    host_view = send("/api/settings", saved)[1]
+                self.assertEqual(host_view["fields"][0]["default_label"], "codex from the environment")
                 for invalid in ({"--max-workers": False}, {"--max-job-cost-usd": float("inf")},
                                 {"--effort": "medium"}, {"--extra-arg": "fixture"}):
                     self.assertEqual(send("/api/settings", invalid)[0], 400)

@@ -7,6 +7,7 @@ import os
 import sys
 from typing import Any
 
+from provider_quota import HostReserve
 from routing import MODEL_CATALOG, POLICIES, VALID_EFFORTS
 from runtime_state import atomic_json, get_cache_dir
 
@@ -16,6 +17,12 @@ ROUTED = ("route", "plan", "dispatch", "benchmark")
 DISPATCH = ("plan", "dispatch")
 HOST_COMMANDS = (*ROUTED, "run", "resume", "unblock", "handoff", "parallel", "review", "bg")
 METRICS_COMMANDS = (*DISPATCH, "run", "resume", "unblock", "handoff", "parallel", "review")
+
+DEFAULT_ROUTING_POLICY = "balanced"
+DEFAULT_DISPATCH_ATTEMPTS = 1
+DEFAULT_DISPATCH_TIMEOUT = 900
+DEFAULT_PARALLEL_WORKERS = 2
+DEFAULT_RECORD_METRICS = True
 
 # Keep the form and command defaults on the same schema.
 FIELDS = (
@@ -77,9 +84,26 @@ def save(values: dict[str, Any]) -> None:
 
 
 def view() -> dict[str, Any]:
-    fields = [{"name": name, "label": label, "kind": kind, "options": options}
-              for name, label, kind, options, _ in FIELDS]
     host = os.environ.get("AGY_ORCHESTRATOR_HOST_PROVIDER", "").strip().lower()
+    default_labels = {
+        "--host-provider": f"{host} from the environment" if host in PROVIDERS else "No host provider",
+        "--allow-provider": "Route can use any provider. Plan, Dispatch and Benchmark require a selection.",
+        "--routing-policy": DEFAULT_ROUTING_POLICY.capitalize(),
+        "--host-reserve-percent": f"{HostReserve().percent}% with a host provider",
+        "--model": "Automatic routing",
+        "--effort": "Set by routing",
+        "--max-attempts": str(DEFAULT_DISPATCH_ATTEMPTS),
+        "--timeout": str(DEFAULT_DISPATCH_TIMEOUT),
+        "--max-job-seconds": "No limit",
+        "--max-input-tokens": "No limit",
+        "--max-output-tokens": "No limit",
+        "--max-job-cost-usd": "No limit",
+        "--max-workers": str(DEFAULT_PARALLEL_WORKERS),
+        "--record-metrics": "On" if DEFAULT_RECORD_METRICS else "Off",
+    }
+    fields = [{"name": name, "label": label, "kind": kind, "options": options,
+               "default_label": default_labels[name]}
+              for name, label, kind, options, _ in FIELDS]
     try:
         values = load()
         error = None

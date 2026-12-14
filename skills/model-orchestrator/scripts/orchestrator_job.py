@@ -3472,8 +3472,9 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     dispatch.add_argument("--model", choices=sorted(MODEL_CATALOG), help="Pin a single attempt for comparison.")
     dispatch.add_argument("--effort", help="Reasoning level for a pinned model.")
     dispatch.add_argument("--verify-json", required=True, help="Trusted local command as JSON argv. Exit 1 retries.")
-    dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3), default=1)
-    dispatch.add_argument("--timeout", type=int, default=900)
+    dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3),
+                          default=orchestrator_settings.DEFAULT_DISPATCH_ATTEMPTS)
+    dispatch.add_argument("--timeout", type=int, default=orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT)
     dispatch.add_argument("--max-job-seconds", type=int)
     dispatch.add_argument("--max-input-tokens", type=int)
     dispatch.add_argument("--max-output-tokens", type=int)
@@ -3490,7 +3491,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     dispatch.add_argument("--dry-run", action="store_true")
     dispatch.set_defaults(func=cmd_dispatch)
     for command in (dispatch, p_route):
-        command.add_argument("--routing-policy", choices=POLICIES, default="balanced")
+        command.add_argument("--routing-policy", choices=POLICIES, default=orchestrator_settings.DEFAULT_ROUTING_POLICY)
         command.add_argument("--risk", choices=RISKS, default="standard")
         command.add_argument("--require-capability", choices=CAPABILITIES, action="append", default=[])
         command.add_argument("--benchmark-id", help="Use one matched benchmark for ranking.")
@@ -3568,7 +3569,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_par.add_argument("--jobs-file", help="JSON file with an array of job objects.")
     p_par.add_argument("--jobs-json", help="Inline JSON array of job objects.")
     p_par.add_argument("--provider", choices=VALID_PROVIDERS, default="claude", help="Default provider when omitted.")
-    p_par.add_argument("--max-workers", type=int, default=2)
+    p_par.add_argument("--max-workers", type=int, default=orchestrator_settings.DEFAULT_PARALLEL_WORKERS)
     p_par.add_argument("--default-cwd", help="Default working directory when omitted.")
     p_par.add_argument("--permission-mode", choices=VALID_CLAUDE_PERMISSION_MODES, default=DEFAULT_CLAUDE_PERMISSION_MODE)
     p_par.add_argument("--model", help="Default model when omitted.")
@@ -3659,7 +3660,8 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_rev.set_defaults(func=cmd_review)
 
     for command in (dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev):
-        command.add_argument("--record-metrics", action=argparse.BooleanOptionalAction, default=True,
+        command.add_argument("--record-metrics", action=argparse.BooleanOptionalAction,
+                             default=orchestrator_settings.DEFAULT_RECORD_METRICS,
                              help="Save local foreground usage counts without prompts or output.")
     for command in (p_run, p_res, p_unb, p_ho, p_par, p_rev):
         command.add_argument("--compact", action="store_true", help="Return JSON without repeated transcripts.")
