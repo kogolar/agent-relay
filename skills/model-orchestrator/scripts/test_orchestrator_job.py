@@ -1,0 +1,424 @@
+#!/usr/bin/env python3
+"""Unit tests for orchestrator_job.py."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+import io
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+SCRIPT_DIR = Path(__file__).resolve().parent
+if str(SCRIPT_DIR) not in sys.path:
+    sys.path.insert(0, str(SCRIPT_DIR))
+
+import orchestrator_job as oj  # noqa: E402
+
+
+class EffortAndCommandTests(unittest.TestCase):
+    def test_low_effort_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            oj.validate_effort("low")
+        with self.assertRaises(ValueError):
+            oj.build_claude_command(
+                claude_bin="/usr/bin/claude",
+                mode="print",
+                prompt="hi",
+                effort="low",
+            )
+        with self.assertRaises(ValueError):
+            oj.build_codex_command(
+                codex_bin="/usr/bin/codex",
+                prompt="hi",
+                effort="low",
+            )
+
+    def test_claude_lean_defaults(self) -> None:
+        cmd = oj.build_claude_command(
+            claude_bin="/usr/bin/claude",
+            mode="print",
+            prompt="Fix tests",
+            model="claude-sonnet-5-5",
+            effort="medium",
+            output_format="json",
+            lean=True,
+        )
+        self.assertIn("--model", cmd)
+        self.assertIn("claude-sonnet-5-5", cmd)
+        self.assertIn("--effort", cmd)
+        self.assertIn("medium", cmd)
+        self.assertIn("--strict-mcp-config", cmd)
+        self.assertIn("--disable-slash-commands", cmd)
+        self.assertIn("--setting-sources", cmd)
+        self.assertIn("project,local", cmd)
+        self.assertIn("--exclude-dynamic-system-prompt-sections", cmd)
+
+    def test_codex_lean_defaults_and_effort_override(self) -> None:
+        cmd = oj.build_codex_command(
+            codex_bin="/usr/bin/codex",
+            prompt="Fix tests",
+            model="gpt-6.2-sol",
+            effort="medium",
+            cwd=Path("/tmp"),
+            lean=True,
+        )
+        self.assertEqual(cmd[:2], ["/usr/bin/codex", "exec"])
+        self.assertIn("-m", cmd)
+        self.assertIn("gpt-6.2-sol", cmd)
+        self.assertIn('model_reasoning_effort="medium"', cmd)
+        self.assertIn("--ignore-user-config", cmd)
+        self.assertIn("--disable", cmd)
+        self.assertIn("plugins", cmd)
+        self.assertIn("apps", cmd)
+        self.assertIn("--approve-for-me", cmd)
+        self.assertIn("--json", cmd)
+
+    def test_codex_full_context_and_restricted(self) -> None:
+        cmd = oj.build_codex_command(
+            codex_bin="/usr/bin/codex",
+            prompt="Audit code",
+            model="gpt-6.3-astra",
+            effort="high",
+            lean=False,
+            restricted=True,
+        )
+        self.assertNotIn("--ignore-user-config", cmd)
+        self.assertNotIn("--approve-for-me", cmd)
+        self.assertIn("-s", cmd)
+        self.assertIn("read-only", cmd)
+        self.assertIn('approval_policy="never"', cmd)
+        self.assertIn('model_reasoning_effort="high"', cmd)
+
+    def test_codex_resume_omits_exec_only_flags(self) -> None:
+        cmd = oj.build_codex_command(
+            codex_bin="/usr/bin/codex",
+            prompt="Continue",
+            model="gpt-6.2-sol",
+            effort="high",
+            cwd=Path("/tmp"),
+            resume="01a27445-0508-7a91-bfb4-83aec416b533",
+            lean=True,
+        )
+        self.assertEqual(cmd[:3], ["/usr/bin/codex", "exec", "resume"])
+        self.assertNotIn("-C", cmd)
+        self.assertNotIn("-s", cmd)
+        self.assertNotIn("--approve-for-me", cmd)
+        self.assertIn('approvals_reviewer="auto_review"', cmd)
+        self.assertIn('model_reasoning_effort="high"', cmd)
+        self.assertEqual(cmd[-2:], ["01a27445-0508-7a91-bfb4-83aec416b533", "Continue"])
+
+
+class CodexJsonlAndDiagnosticsTests(unittest.TestCase):
+    def test_parse_codex_jsonl_ignores_nonfatal_skill_budget_warning(self) -> None:
+        sample = "\n".join(
+            [
+                '{"type":"thread.started","thread_id":"01a27445-0508-7a91-bfb4-83aec416b533"}',
+                '{"type":"turn.started"}',
+                '{"type":"item.completed","item":{"id":"item_0","type":"error","message":"Exceeded skills context budget. All skill descriptions were removed."}}',
+                '{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"OK","phase":"final_answer"}}',
+                '{"type":"turn.completed","usage":{"input_tokens":19167,"cached_input_tokens":9472,"cache_write_input_tokens":0,"output_tokens":5,"reasoning_output_tokens":12}}',
+            ]
+        )
+        parsed = oj.parse_codex_jsonl(sample)
+        assert parsed is not None
+        self.assertEqual(parsed["session_id"], "01a27445-0508-7a91-bfb4-83aec416b533")
+        self.assertEqual(parsed["result"], "OK")
+        self.assertFalse(parsed["is_error"])
+        self.assertEqual(parsed["usage"]["input_tokens"], 19167)
+        self.assertEqual(parsed["usage"]["cache_read_input_tokens"], 9472)
+        self.assertEqual(parsed["usage"]["thinking_tokens"], 12)
+
+        diag = oj.extract_run_diagnostics(
+            parsed,
+            provider="codex",
+            model="gpt-6-luna",
+            effort="medium",
+            ok=True,
+            stdout=sample,
+            persist_state=False,
+        )
+        self.assertTrue(diag["effective_ok"])
+        self.assertFalse(diag["rate_limited"])
+        self.assertFalse(diag["auth_error"])
+
+    def test_reset_time_parsing_and_30min_policy(self) -> None:
+        now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+        reset_at, mins = oj.parse_reset_time("Usage limit reached. Resets in 18m.", now=now)
+        self.assertIsNotNone(reset_at)
+        self.assertAlmostEqual(mins or 0.0, 18.0, places=1)
+        self.assertEqual(
+            oj.recommend_limit_action(failure_stage="mid_task", reset_in_minutes=mins),
+            "wait_and_resume",
+        )
+
+        _, mins_long = oj.parse_reset_time("Try again in 1h 15m.", now=now)
+        self.assertAlmostEqual(mins_long or 0.0, 75.0, places=1)
+        self.assertEqual(
+            oj.recommend_limit_action(failure_stage="mid_task", reset_in_minutes=mins_long),
+            "handoff_fallback",
+        )
+        self.assertEqual(
+            oj.recommend_limit_action(failure_stage="before_start", reset_in_minutes=5.0),
+            "fallback_now",
+        )
+        self.assertEqual(
+            oj.recommend_limit_action(failure_stage="mid_task", reset_in_minutes=None),
+            "handoff_fallback",
+        )
+
+
+class CooldownRoutingAndHandoffTests(unittest.TestCase):
+    def test_cooldown_persistence_and_route_skip(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": tmp}):
+                now = datetime(2026, 12, 14, 12, 0, 0, tzinfo=timezone.utc)
+                reset_at = (now + timedelta(minutes=20)).isoformat()
+                oj.record_cooldown(
+                    "claude",
+                    reason="5-hour usage limit reached",
+                    reset_at=reset_at,
+                    reset_in_minutes=20.0,
+                    now=now,
+                )
+                active = oj.load_active_cooldowns(now=now + timedelta(minutes=5))
+                self.assertIn("claude", active)
+                self.assertAlmostEqual(active["claude"]["reset_in_minutes"], 15.0, places=1)
+
+                # Expired after 25 min
+                expired = oj.load_active_cooldowns(now=now + timedelta(minutes=25))
+                self.assertNotIn("claude", expired)
+
+    def test_route_skips_cooled_provider_and_review_uses_opposite_family(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_cache = Path(tmp) / "models_cache.json"
+            fake_cache.write_text(
+                json.dumps(
+                    {
+                        "fetched_at": "2026-12-14T10:00:00Z",
+                        "models": [
+                            {"slug": "gpt-6.3-astra", "visibility": "list"},
+                            {"slug": "gpt-6.2-sol", "visibility": "list"},
+                            {"slug": "gpt-6-luna", "visibility": "list"},
+                        ],
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": tmp}), mock.patch.object(
+                oj, "read_codex_models_cache", return_value=oj.read_codex_models_cache(fake_cache)
+            ):
+                # Cool down Claude -> coding should route to gpt-6.2-sol
+                future = (datetime.now(timezone.utc) + timedelta(minutes=40)).isoformat()
+                oj.record_cooldown("claude", reason="limit", reset_at=future, reset_in_minutes=40.0)
+                buf = io.StringIO()
+                with mock.patch("sys.stdout", buf):
+                    rc = oj.main(["route", "--task-type", "coding"])
+                self.assertEqual(rc, 0)
+                report = json.loads(buf.getvalue())
+                self.assertEqual(report["selected"]["model"], "gpt-6.2-sol")
+                self.assertEqual(report["selected"]["effort"], "medium")
+
+                # Clear cooldown -> review with author codex picks claude-opus-5-5
+                oj.clear_cooldowns()
+                buf2 = io.StringIO()
+                with mock.patch("sys.stdout", buf2):
+                    rc2 = oj.main(["route", "--task-type", "review", "--author-provider", "codex"])
+                self.assertEqual(rc2, 0)
+                report2 = json.loads(buf2.getvalue())
+                self.assertEqual(report2["selected"]["model"], "claude-opus-5-5")
+                self.assertEqual(report2["selected"]["effort"], "high")
+
+    def test_mid_task_handoff_packet_and_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / "repo"
+            cache = Path(tmp) / "cache"
+            repo.mkdir()
+            subprocess.run(["git", "init"], cwd=repo, check=True, capture_output=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=repo, check=True)
+            subprocess.run(["git", "config", "user.name", "Test User"], cwd=repo, check=True)
+            f = repo / "app.py"
+            f.write_text("x = 1\n", encoding="utf-8")
+            subprocess.run(["git", "add", "app.py"], cwd=repo, check=True)
+            subprocess.run(["git", "commit", "-m", "init"], cwd=repo, check=True, capture_output=True)
+            # Simulate partial work left on disk when rate limit hits
+            f.write_text("x = 2\n", encoding="utf-8")
+
+            with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(cache)}):
+                diag = oj.extract_run_diagnostics(
+                    {"is_error": True, "session_id": "sess-123", "num_turns": 3, "error": "rate_limit_error"},
+                    provider="claude",
+                    model="claude-sonnet-5-5",
+                    effort="medium",
+                    ok=False,
+                    stderr="You've hit your usage limit. Resets in 45m.",
+                    cwd=repo,
+                    original_prompt="Update app.py and add tests.",
+                    skills=[],
+                    persist_state=True,
+                )
+                self.assertTrue(diag["rate_limited"])
+                self.assertEqual(diag["failure_stage"], "mid_task")
+                self.assertTrue(diag["partial_work"])
+                self.assertEqual(diag["recommended_action"], "handoff_fallback")
+                self.assertIsNotNone(diag["handoff_file"])
+
+                packet = json.loads(Path(diag["handoff_file"]).read_text(encoding="utf-8"))
+                self.assertIn("app.py", "\n".join(packet["dirty_files"]))
+                self.assertIn("+x = 2", packet["git_diff"])
+
+                # Run handoff --dry-run on Codex
+                buf = io.StringIO()
+                with mock.patch("sys.stdout", buf), mock.patch.object(
+                    oj, "resolve_codex_bin", return_value="/usr/bin/codex"
+                ):
+                    rc = oj.main(
+                        [
+                            "handoff",
+                            diag["handoff_file"],
+                            "--provider",
+                            "codex",
+                            "--model",
+                            "gpt-6.2-sol",
+                            "--effort",
+                            "medium",
+                            "--dry-run",
+                        ]
+                    )
+                self.assertEqual(rc, 0)
+                out = json.loads(buf.getvalue())
+                self.assertEqual(out["provider"], "codex")
+                self.assertIn("MID-TASK HANDOFF", out["cmd"][-1])
+                self.assertIn("+x = 2", out["cmd"][-1])
+
+
+class SharedSkillInjectionTests(unittest.TestCase):
+    def test_skill_discovery_and_compatibility_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "skills"
+            portable = root / "investigate"
+            portable.mkdir(parents=True)
+            (portable / "SKILL.md").write_text(
+                "---\nname: investigate\ndescription: Systematic root-cause debugging.\n---\nAlways reproduce first.",
+                encoding="utf-8",
+            )
+            claude_only = root / "claude-settings-audit"
+            claude_only.mkdir(parents=True)
+            (claude_only / "SKILL.md").write_text(
+                "---\nname: claude-settings-audit\ndescription: Audit ~/.claude/settings.json.\n---\nInspect settings.",
+                encoding="utf-8",
+            )
+            # Broken symlink must not crash discovery
+            os.symlink(root / "nonexistent-target", root / "broken-skill")
+
+            with mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_SKILL_ROOTS": str(root)}):
+                skills = oj.discover_skills()
+                names = {s["name"]: s["compatibility"] for s in skills}
+                self.assertEqual(names["investigate"], "all")
+                self.assertEqual(names["claude-settings-audit"], "claude-only")
+
+                block, attached, warnings = oj.resolve_skills_for_injection(
+                    ["investigate"], provider="codex"
+                )
+                self.assertIn("Always reproduce first.", block)
+                self.assertEqual(len(attached), 1)
+                self.assertEqual(warnings, [])
+
+                with self.assertRaises(ValueError):
+                    oj.resolve_skills_for_injection(["claude-settings-audit"], provider="codex")
+
+                block2, _, warnings2 = oj.resolve_skills_for_injection(
+                    ["claude-settings-audit"], provider="codex", allow_claude_only=True
+                )
+                self.assertIn("Inspect settings.", block2)
+                self.assertEqual(len(warnings2), 1)
+
+
+class ParallelPerProviderCircuitBreakerTests(unittest.TestCase):
+    def test_claude_rate_limit_does_not_abort_codex_jobs(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            calls: list[tuple[str, str]] = []
+
+            def fake_execute_single_run(**kwargs: object) -> tuple[int, dict[str, object]]:
+                prov = str(kwargs["provider"])
+                prompt = str(kwargs["prompt"])
+                calls.append((prov, prompt))
+                if prov == "claude":
+                    return 1, {
+                        "ok": False,
+                        "provider": "claude",
+                        "model": "claude-sonnet-5-5",
+                        "effort": "medium",
+                        "returncode": 1,
+                        "timed_out": False,
+                        "duration_sec": 0.1,
+                        "cwd": tmp,
+                        "session_id": None,
+                        "resumable": False,
+                        "blocked": False,
+                        "permission_denials": [],
+                        "budget_exceeded": False,
+                        "rate_limited": True,
+                        "rate_limit_reason": "5-hour usage limit reached",
+                        "auth_error": False,
+                        "auth_error_reason": None,
+                        "failure_stage": "before_start",
+                        "partial_work": False,
+                        "usage": None,
+                    }
+                return 0, {
+                    "ok": True,
+                    "provider": "codex",
+                    "model": "gpt-6.2-sol",
+                    "effort": "medium",
+                    "returncode": 0,
+                    "timed_out": False,
+                    "duration_sec": 0.1,
+                    "cwd": tmp,
+                    "session_id": "thread-1",
+                    "resumable": True,
+                    "blocked": False,
+                    "permission_denials": [],
+                    "budget_exceeded": False,
+                    "rate_limited": False,
+                    "rate_limit_reason": None,
+                    "auth_error": False,
+                    "auth_error_reason": None,
+                    "failure_stage": None,
+                    "partial_work": False,
+                    "usage": {
+                        "input_tokens": 100,
+                        "cache_creation_input_tokens": 0,
+                        "cache_read_input_tokens": 50,
+                        "total_input_tokens": 100,
+                        "output_tokens": 20,
+                        "thinking_tokens": 5,
+                    },
+                }
+
+            jobs = [
+                {"name": "c1", "provider": "claude", "cwd": tmp, "prompt": "c1"},
+                {"name": "c2", "provider": "claude", "cwd": tmp, "prompt": "c2"},
+                {"name": "x1", "provider": "codex", "cwd": tmp, "prompt": "x1"},
+            ]
+            buf = io.StringIO()
+            with mock.patch.object(oj, "execute_single_run", side_effect=fake_execute_single_run), mock.patch(
+                "sys.stdout", buf
+            ):
+                rc = oj.main(["parallel", "--max-workers", "1", "--jobs-json", json.dumps(jobs)])
+            self.assertEqual(rc, 1)
+            summary = json.loads(buf.getvalue())
+            self.assertTrue(summary["by_provider"]["claude"]["circuit_broken"])
+            self.assertEqual(summary["by_provider"]["claude"]["skipped"], 1)
+            self.assertFalse(summary["by_provider"]["codex"]["circuit_broken"])
+            self.assertEqual(summary["by_provider"]["codex"]["succeeded"], 1)
+            self.assertEqual(len(calls), 2)  # c1 ran, c2 skipped, x1 ran
+
+
+if __name__ == "__main__":
+    unittest.main()
