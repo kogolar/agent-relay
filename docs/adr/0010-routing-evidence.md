@@ -1,4 +1,8 @@
-# Routing evidence
+# ADR-0010 Routing evidence
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

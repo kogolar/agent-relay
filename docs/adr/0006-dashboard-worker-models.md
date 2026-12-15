@@ -1,4 +1,8 @@
-# Dashboard worker model defaults
+# ADR-0006 Dashboard worker model defaults
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

@@ -1,176 +1,22 @@
 """Routing preferences and supported reasoning levels."""
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 VALID_EFFORTS = ("medium", "high", "xhigh", "max")
 DEFAULT_EFFORT = "medium"
-# Local preferences. Prices are estimates only.
-MODEL_CATALOG: dict[str, dict[str, Any]] = {
-    # Native Antigravity Gemini 4 models
-    "gemini-4-hydrogen": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "flash",
-        "display_name": "Gemini 4 Hydrogen",
-        "input_per_1m": 1.50,
-        "output_per_1m": 7.50,
-    },
-    "gemini-4-neon": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "inherit",
-        "display_name": "Gemini 4 Neon",
-        "input_per_1m": 3.00,
-        "output_per_1m": 15.00,
-    },
-    "gemini-4-carbon": {
-        "provider": "gemini",
-        "execution": "native_antigravity",
-        "antigravity_tier": "pro",
-        "display_name": "Gemini 4 Carbon",
-        "input_per_1m": 4.00,
-        "output_per_1m": 20.00,
-    },
-    # Claude CLI models
-    "claude-haiku-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Haiku 5.5",
-        "input_per_1m": 0.10,
-        "output_per_1m": 0.50,
-    },
-    "claude-sonnet-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Sonnet 5.5",
-        "input_per_1m": 2.00,
-        "output_per_1m": 10.00,
-    },
-    "claude-opus-5-5": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Opus 5.5",
-        "input_per_1m": 8.00,
-        "output_per_1m": 40.00,
-    },
-    "claude-fable-5-2": {
-        "provider": "claude",
-        "execution": "cli",
-        "display_name": "Claude Fable 5.2",
-        "input_per_1m": None,
-        "output_per_1m": None,
-    },
-    # Codex CLI / OpenAI GPT-6 models
-    "gpt-6-luna": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6 Luna",
-        "input_per_1m": 0.10,
-        "output_per_1m": 0.50,
-    },
-    "gpt-6.1-terra": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.1 Terra",
-        "input_per_1m": 1.00,
-        "output_per_1m": 5.00,
-    },
-    "gpt-6.2-sol": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.2 Sol",
-        "input_per_1m": 2.00,
-        "output_per_1m": 10.00,
-    },
-    "gpt-6.3-astra": {
-        "provider": "codex",
-        "execution": "cli",
-        "display_name": "GPT-6.3 Astra",
-        "input_per_1m": 8.00,
-        "output_per_1m": 40.00,
-    },
-}
-
-DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = {
-    "claude": "claude-sonnet-5-5",
-    "codex": "gpt-6.2-sol",
-    "gemini": "gemini-4-neon",
-}
-
-DEFAULT_REVIEW_MODEL_BY_PROVIDER = {
-    "claude": "claude-opus-5-5",
-    "codex": "gpt-6.3-astra",
-}
+# Routing data lives in models.json next to this file (issue #1): edit it when models change.
+_DATA: dict[str, Any] = json.loads(Path(__file__).with_name("models.json").read_text(encoding="utf-8"))
+MODEL_CATALOG: dict[str, dict[str, Any]] = _DATA["models"]
+DEFAULT_MODEL_BY_PROVIDER: dict[str, str] = _DATA["default_model_by_provider"]
+DEFAULT_REVIEW_MODEL_BY_PROVIDER: dict[str, str] = _DATA["default_review_model_by_provider"]
 DEFAULT_REVIEW_EFFORT = "high"
-
-TASK_ROUTES: dict[str, dict[str, Any]] = {
-    "orchestration": {
-        "description": "Plan the work, choose specialists, and coordinate their results.",
-        "effort": "medium",
-        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.2-sol"],
-    },
-    "ui_prototype": {
-        "description": "Build an early version of a screen or flow to test its layout and interactions.",
-        "effort": "medium",
-        "chain": ["gemini-4-neon", "claude-sonnet-5-5", "gpt-6.1-terra"],
-    },
-    "coding": {
-        "description": "Implement a feature or fix a bug in the code.",
-        "effort": "medium",
-        "chain": ["claude-sonnet-5-5", "gpt-6.2-sol", "gemini-4-neon"],
-    },
-    "tests_fast": {
-        "description": "Run or update focused tests and check their results.",
-        "effort": "medium",
-        "chain": ["gpt-6.2-sol", "claude-sonnet-5-5", "gemini-4-hydrogen"],
-    },
-    "scan_triage": {
-        "description": "Scan a codebase or report to find and sort issues before a deeper check.",
-        "effort": "medium",
-        "chain": ["claude-haiku-5-5", "gpt-6-luna", "gemini-4-hydrogen"],
-    },
-    "visual_budget": {
-        "description": "Check screenshots, layouts, or small visual changes with a lower-cost model.",
-        "effort": "medium",
-        "chain": ["gpt-6.1-terra", "gemini-4-neon", "claude-sonnet-5-5"],
-    },
-    "migration_terminal": {
-        "description": "Run migrations or other complex tasks that need several terminal commands.",
-        "effort": "high",
-        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-    "architecture_refactor": {
-        "description": "Change the structure of a codebase or move responsibilities between its components.",
-        "effort": "high",
-        "chain": ["claude-opus-5-5", "gpt-6.3-astra", "gemini-4-carbon"],
-    },
-    "long_context": {
-        "description": "Read and analyze large files, long documents, or many related sources together.",
-        "effort": "medium",
-        "chain": ["gemini-4-neon", "gpt-6.2-sol", "claude-sonnet-5-5"],
-    },
-    "security_review": {
-        "description": "Check changes for security problems. Use a provider different from the one that wrote the changes.",
-        "effort": "high",
-        "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
-    },
-    "security_long_context": {
-        "description": "Analyze security risks across a large codebase, long report, or many related files.",
-        "effort": "high",
-        "chain": ["gemini-4-carbon", "gpt-6.3-astra", "claude-opus-5-5"],
-    },
-    "review": {
-        "description": "Get an independent check for defects and regressions. Use a provider different from the author’s.",
-        "effort": "high",
-        "chain": ["gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-    "extreme_debug": {
-        "description": "Find the cause of a difficult failure when routine debugging is insufficient.",
-        "effort": "high",
-        "chain": ["claude-fable-5-2", "gpt-6.3-astra", "claude-opus-5-5", "gemini-4-carbon"],
-    },
-}
+TASK_ROUTES: dict[str, dict[str, Any]] = _DATA["task_routes"]
+# Conservative policy limits for tiers without a live effort list.
+LIMITS: dict[str, tuple[str, ...]] = {model: tuple(efforts) for model, efforts in _DATA["effort_limits"].items()}
+TIERS: dict[str, dict[str, str]] = _DATA["tiers"]
 
 def validate_effort(effort: object) -> str:
     """Validate reasoning effort, strictly forbidding `low`."""
@@ -188,15 +34,6 @@ def validate_effort(effort: object) -> str:
         )
     return resolved
 
-
-# Conservative policy limits for tiers without a live effort list.
-LIMITS = {
-    "gemini-4-carbon": ("medium", "high"),
-    "gemini-4-neon": ("medium", "high", "xhigh"),
-    "gemini-4-hydrogen": ("medium", "high"),
-    "claude-haiku-5-5": ("medium", "high"),
-    "claude-sonnet-5-5": ("medium", "high"),
-}
 
 
 POLICIES = ("balanced", "economy", "quality")
@@ -265,13 +102,13 @@ def routing_chain(task: str, complexity: str, author: str | None, *,
         chain = list(TASK_ROUTES["coding"]["chain"])
     if task != "extreme_debug" and (complexity == "extreme" or policy == "quality"):
         # Keep the task's provider order when increasing model tier.
-        premium = {"claude": "claude-opus-5-5", "codex": "gpt-6.3-astra", "gemini": "gemini-4-carbon"}
+        premium = dict(TIERS["premium"])
         if complexity == "extreme" and task in ("scan_triage", "coding"):
-            premium["claude"] = "claude-fable-5-2"
+            premium.update(TIERS["extreme"])
         chain = [premium[MODEL_CATALOG[m]["provider"]] for m in chain]
         effort = "high"
     elif policy == "economy" and effort == "medium" and task in ("coding", "tests_fast", "scan_triage"):
-        small = {"claude": "claude-haiku-5-5", "codex": "gpt-6-luna", "gemini": "gemini-4-hydrogen"}
+        small = TIERS["small"]
         chain = [small[MODEL_CATALOG[m]["provider"]] for m in chain]
     if task in REVIEWS:
         if author not in ("claude", "codex", "gemini"):
