@@ -1,0 +1,62 @@
+{
+  "name": "model-orchestrator",
+  "displayName": "Model Orchestrator",
+  "description": "Preview, run, and monitor Model Orchestrator jobs in VS Code.",
+  "version": "0.1.0",
+  "private": true,
+  "publisher": "model-orchestrator",
+  "license": "MIT",
+  "engines": { "vscode": "^1.90.0" },
+  "main": "./extension.js",
+  "extensionKind": ["ui"],
+  "categories": ["Other"],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false,
+      "description": "The orchestrator runs local programs and can change files in the workspace."
+    },
+    "virtualWorkspaces": false
+  },
+  "contributes": {
+    "commands": [
+      { "command": "modelOrchestrator.preview", "title": "Preview and Run Job", "category": "Model Orchestrator", "icon": "$(play)" },
+      { "command": "modelOrchestrator.refresh", "title": "Refresh Jobs", "category": "Model Orchestrator", "icon": "$(refresh)" },
+      { "command": "modelOrchestrator.details", "title": "Show Job Details", "category": "Model Orchestrator" },
+      { "command": "modelOrchestrator.cancel", "title": "Cancel Active Job", "category": "Model Orchestrator", "icon": "$(debug-stop)" },
+      { "command": "modelOrchestrator.dashboard", "title": "Open Dashboard", "category": "Model Orchestrator" }
+    ],
+    "views": {
+      "explorer": [{ "id": "modelOrchestrator.jobs", "name": "Orchestrator Jobs" }]
+    },
+    "menus": {
+      "view/title": [
+        { "command": "modelOrchestrator.preview", "when": "view == modelOrchestrator.jobs", "group": "navigation" },
+        { "command": "modelOrchestrator.refresh", "when": "view == modelOrchestrator.jobs", "group": "navigation" }
+      ],
+      "view/item/context": [
+        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == activeJob", "group": "inline" }
+      ]
+    },
+    "configuration": {
+      "title": "Model Orchestrator",
+      "properties": {
+        "modelOrchestrator.runnerPath": {
+          "type": "string",
+          "default": "",
+          "scope": "application",
+          "description": "Absolute path to orchestrator_job.py. Leave empty to search the standard install paths."
+        },
+        "modelOrchestrator.pythonPath": {
+          "type": "string",
+          "default": "python3",
+          "scope": "application",
+          "description": "Python 3 executable on PATH or its absolute path."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "check": "node --check extension.js && node --check runner.js",
+    "test": "node --test test/runner.test.js"
+  }
+}

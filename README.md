@@ -146,6 +146,10 @@ Use `parallel --jobs-file jobs.json` with unique IDs. Each job can have a `depen
 
 The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. Independent branches continue. A dependency waits for worker success. It does not imply supervisor acceptance or transfer worktree changes. Use a shared checkout for sequential jobs that inspect the same files.
 
+### VS Code extension
+
+Use the desktop extension to preview jobs, run checks, and monitor jobs from Explorer. See the [VS Code extension setup](vscode-extension/README.md).
+
 ### Local dashboards
 
 ```bash
