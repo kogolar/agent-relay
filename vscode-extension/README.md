@@ -1,6 +1,6 @@
 # Model Orchestrator for VS Code
 
-Use the **Orchestrator Jobs** view in Explorer to see jobs in the open workspace. Select a job to see its test result and open a changed file. Use **Cancel Active Job** to request cancellation. Check the job status to confirm that the runner stopped it.
+Select **Model Orchestrator** in the Activity Bar to see jobs in the open workspace. Select a job to see its test result and open a changed file. Use **Cancel Active Job** to request cancellation. Check the job status to confirm that the runner stopped it.
 
 ## Run locally
 
@@ -16,7 +16,7 @@ The extension searches the standard Codex, Claude Code, and Antigravity install 
 
 ## Run a job
 
-1. Open the Command Palette and select **Model Orchestrator: Preview and Run Job**.
+1. Select the play button in the **Orchestrator Jobs** view, or select **Model Orchestrator: Preview and Run Job** from the Command Palette.
 2. Select a workspace folder and the providers you permit to receive the task.
 3. Enter a coding task and a local check as a JSON array, such as `["npm", "test"]`.
 4. Read the plan and select **Run Job**. Live quota checks can change the selected model within the permitted providers.

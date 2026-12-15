@@ -33,6 +33,9 @@ async function run() {
     const cwd = await fs.realpath(vscode.workspace.workspaceFolders[0].uri.fsPath);
     const config = vscode.workspace.getConfiguration('modelOrchestrator');
     const runner = { python: config.get('pythonPath'), script: config.get('runnerPath') };
+    const sidebar = 'workbench.view.extension.modelOrchestrator';
+    assert.ok((await vscode.commands.getCommands()).includes(sidebar), 'The Activity Bar must have a Model Orchestrator view.');
+    await vscode.commands.executeCommand(sidebar);
     await extension.activate();
     await vscode.commands.executeCommand('modelOrchestrator.refresh');
 

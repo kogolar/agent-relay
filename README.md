@@ -148,7 +148,7 @@ The runner rejects cycles, missing prerequisites and duplicate IDs before launch
 
 ### VS Code extension
 
-Use the desktop extension to preview jobs, run checks, and monitor jobs from Explorer. See the [VS Code extension setup](vscode-extension/README.md).
+Use **Model Orchestrator** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. See the [VS Code extension setup](vscode-extension/README.md).
 
 ### Local dashboards
 

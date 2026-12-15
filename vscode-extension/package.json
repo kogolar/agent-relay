@@ -2,7 +2,7 @@
   "name": "model-orchestrator",
   "displayName": "Model Orchestrator",
   "description": "Preview, run, and monitor Model Orchestrator jobs in VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "private": true,
   "publisher": "model-orchestrator",
   "license": "MIT",
@@ -25,8 +25,13 @@
       { "command": "modelOrchestrator.cancel", "title": "Cancel Active Job", "category": "Model Orchestrator", "icon": "$(debug-stop)" },
       { "command": "modelOrchestrator.dashboard", "title": "Open Dashboard", "category": "Model Orchestrator" }
     ],
+    "viewsContainers": {
+      "activitybar": [
+        { "id": "modelOrchestrator", "title": "Model Orchestrator", "icon": "activity-bar.svg" }
+      ]
+    },
     "views": {
-      "explorer": [{ "id": "modelOrchestrator.jobs", "name": "Orchestrator Jobs" }]
+      "modelOrchestrator": [{ "id": "modelOrchestrator.jobs", "name": "Orchestrator Jobs" }]
     },
     "menus": {
       "view/title": [
