@@ -1,0 +1,294 @@
+// @ts-check
+'use strict';
+
+// Pure job logic for the extension. This module must not require 'vscode', so Node tests can load it.
+
+const path = require('node:path');
+
+const ACTIVE = new Set(['planned', 'running', 'verifying', 'retry_pending']);
+const JOB_ID = /^[a-f0-9]{32}$/;
+const PROVIDERS = ['claude', 'codex', 'gemini'];
+const EFFORTS = ['medium', 'high', 'xhigh', 'max'];
+const CHANGE_ENTRY = /^[ MADRCU?!T]{2} ./;
+const SELECTION_LIMIT = 20_000;
+const EDITOR_PROMPT_LIMIT = 100_000;
+
+/**
+ * @typedef {{ status?: string, phase?: string | null, provider?: string | null, model?: string | null,
+ *   attempts?: number, at?: string }} Activity
+ * @typedef {{ provider?: string, model?: string, effort?: string, verified?: boolean, check_exit?: number | null,
+ *   seconds?: number, cost_usd?: number | null, input_tokens?: number | null, output_tokens?: number | null,
+ *   failure?: string | null }} Attempt
+ * @typedef {{ job_id: string, cwd: string, status: string, task?: string, model?: string, effort?: string,
+ *   verified?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
+ *   changed_files?: unknown[], started_at?: string }} Job
+ * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
+ *   preferredEffort?: string }} JobOptions
+ */
+
+/** @param {any} job @returns {job is Job} */
+function validJob(job) {
+    return Boolean(job) && typeof job.job_id === 'string' && JOB_ID.test(job.job_id) &&
+        typeof job.cwd === 'string' && path.isAbsolute(job.cwd) && typeof job.status === 'string';
+}
+
+/** @param {unknown} value */
+function label(value) {
+    return typeof value === 'string' ? value.replaceAll('_', ' ') : '';
+}
+
+/** @param {Job} job */
+function jobTitle(job) {
+    return `${label(job.task) || 'Job'} · ${job.job_id.slice(0, 8)}`;
+}
+
+/** @param {Job} job */
+function lastAttempt(job) {
+    return Array.isArray(job.attempts) ? job.attempts.at(-1) : undefined;
+}
+
+/** @param {Job} job */
+function verification(job) {
+    const last = lastAttempt(job);
+    if (job.verified === true || last?.verified === true) return 'Checks passed';
+    if (Number.isInteger(last?.check_exit)) return `Check exited with code ${last?.check_exit}`;
+    return 'No check result';
+}
+
+/** @param {Job} job */
+function passed(job) {
+    return job.verified === true || lastAttempt(job)?.verified === true;
+}
+
+/**
+ * Accept only a plan of [provider, model, effort] steps inside the permitted providers.
+ * @param {any} data @param {string[]} providers
+ */
+function validPlan(data, providers) {
+    return Array.isArray(data?.plan) && data.plan.length > 0 &&
+        data.plan.every(/** @param {unknown} step */ step => Array.isArray(step) && step.length === 3 &&
+            providers.includes(step[0]) && step.every(value => typeof value === 'string'));
+}
+
+/**
+ * The icon id and theme color id for a job status. The extension maps them to ThemeIcon objects.
+ * @param {Job} job @returns {{ icon: string, color?: string }}
+ */
+function statusIcon(job) {
+    if (ACTIVE.has(job.status)) return { icon: 'loading~spin' };
+    switch (job.status) {
+        case 'completed': return { icon: 'pass', color: 'testing.iconPassed' };
+        case 'awaiting_acceptance':
+            return passed(job) ? { icon: 'eye', color: 'testing.iconPassed' } : { icon: 'eye' };
+        case 'cancelled': return { icon: 'circle-slash' };
+        case 'rejected': return { icon: 'close' };
+        case 'quota_blocked':
+        case 'rate_limited': return { icon: 'warning', color: 'testing.iconQueued' };
+        default: return { icon: 'error', color: 'testing.iconFailed' };
+    }
+}
+
+/**
+ * The path part of a Git porcelain entry. A rename "R  old -> new" gives the new path.
+ * @param {string} entry
+ */
+function changePath(entry) {
+    const file = entry.slice(3);
+    const code = entry.slice(0, 2);
+    if (/[RC]/.test(code) && file.includes(' -> ')) return file.slice(file.lastIndexOf(' -> ') + 4);
+    return file;
+}
+
+/** @param {Job} job @returns {{ entry: string, file: string, code: string }[]} */
+function changeEntries(job) {
+    const files = Array.isArray(job.changed_files) ? job.changed_files : [];
+    return files.filter(/** @returns {file is string} */ file => typeof file === 'string' && CHANGE_ENTRY.test(file))
+        .map(entry => ({ entry, file: changePath(entry), code: entry.slice(0, 2).trim() }));
+}
+
+/** @param {string | undefined} at */
+function shortTime(at) {
+    if (typeof at !== 'string') return '';
+    const time = new Date(at);
+    return Number.isNaN(time.getTime()) ? '' : time.toISOString().slice(0, 19).replace('T', ' ');
+}
+
+/** @param {Activity} entry */
+function formatActivity(entry) {
+    const worker = [entry.provider, entry.model].filter(Boolean).join(' / ');
+    const parts = [label(entry.status) || 'unknown', label(entry.phase), worker,
+        Number.isInteger(entry.attempts) ? `attempts ${entry.attempts}` : ''];
+    return [shortTime(entry.at), parts.filter(Boolean).join(' · ')].filter(Boolean).join('  ');
+}
+
+/** @param {number | null | undefined} count */
+function tokens(count) {
+    if (typeof count !== 'number' || !Number.isFinite(count)) return '';
+    if (count >= 1_000_000) return `${(count / 1_000_000).toFixed(1)}M`;
+    if (count >= 1_000) return `${Math.round(count / 1_000)}k`;
+    return String(count);
+}
+
+/** @param {Attempt} attempt */
+function attemptResult(attempt) {
+    if (attempt.verified === true) return 'checks passed';
+    if (Number.isInteger(attempt.check_exit)) return `check exit ${attempt.check_exit}`;
+    if (typeof attempt.failure === 'string' && attempt.failure) return label(attempt.failure);
+    return 'no check result';
+}
+
+/** @param {Attempt} attempt @param {number} index */
+function formatAttempt(attempt, index) {
+    const worker = `${attempt.model ?? 'unknown model'}${attempt.effort ? ` (${attempt.effort})` : ''}`;
+    const usage = [tokens(attempt.input_tokens) && `${tokens(attempt.input_tokens)} in`,
+        tokens(attempt.output_tokens) && `${tokens(attempt.output_tokens)} out`].filter(Boolean).join(' / ');
+    const parts = [
+        attemptResult(attempt),
+        typeof attempt.seconds === 'number' && Number.isFinite(attempt.seconds) ? `${Math.round(attempt.seconds)} s` : '',
+        typeof attempt.cost_usd === 'number' && Number.isFinite(attempt.cost_usd) ? `$${attempt.cost_usd.toFixed(2)}` : '',
+        usage,
+    ];
+    return `Attempt ${index + 1}: ${worker} · ${parts.filter(Boolean).join(' · ')}`;
+}
+
+/**
+ * Jobs that finished since the previous refresh. A job that is new and already finished also counts.
+ * The first refresh (no previous map) reports nothing, so opening VS Code does not replay old results.
+ * @param {Map<string, string> | undefined} previous job id to status @param {Job[]} jobs
+ */
+function finishedSince(previous, jobs) {
+    if (!previous) return [];
+    return jobs.filter(job => !ACTIVE.has(job.status) &&
+        (!previous.has(job.job_id) || ACTIVE.has(/** @type {string} */ (previous.get(job.job_id)))));
+}
+
+/** @param {boolean} hasActive @param {boolean} visible */
+function pollDelay(hasActive, visible) {
+    if (hasActive) return visible ? 3_000 : 10_000;
+    return 30_000;
+}
+
+/**
+ * Check commands that fit the files at the folder root, best first.
+ * @param {string[]} names file names at the folder root
+ * @param {Record<string, string>} contents text of package.json, Makefile and pubspec.yaml when present
+ * @returns {string[][]}
+ */
+function suggestVerifiers(names, contents) {
+    const has = new Set(names);
+    /** @type {string[][]} */
+    const result = [];
+    if (contents['package.json'] !== undefined) {
+        /** @type {Record<string, unknown>} */
+        let scripts = {};
+        try {
+            scripts = JSON.parse(contents['package.json'])?.scripts ?? {};
+        } catch (error) {
+            if (!(error instanceof SyntaxError)) throw error;
+        }
+        const tool = has.has('pnpm-lock.yaml') ? 'pnpm' : has.has('yarn.lock') ? 'yarn'
+            : has.has('bun.lock') || has.has('bun.lockb') ? 'bun' : 'npm';
+        if (typeof scripts === 'object' && scripts) {
+            if (typeof scripts.test === 'string') result.push([tool, 'test']);
+            for (const name of ['typecheck', 'lint', 'check']) {
+                if (typeof scripts[name] === 'string') result.push([tool, 'run', name]);
+            }
+        }
+    }
+    const makefile = contents.Makefile;
+    if (makefile !== undefined && /^test\s*:/m.test(makefile)) result.push(['make', 'test']);
+    if (['pyproject.toml', 'pytest.ini', 'setup.cfg', 'tox.ini'].some(name => has.has(name))) {
+        result.push(['python3', '-m', 'pytest']);
+    }
+    if (has.has('Cargo.toml')) result.push(['cargo', 'test']);
+    if (has.has('go.mod')) result.push(['go', 'test', './...']);
+    const pubspec = contents['pubspec.yaml'];
+    if (pubspec !== undefined) result.push(/sdk:\s*flutter/.test(pubspec) ? ['flutter', 'test'] : ['dart', 'test']);
+    return result;
+}
+
+/**
+ * The task text for a job started from a file or a selection.
+ * @param {{ instruction: string, file: string, startLine?: number, endLine?: number, text?: string }} input
+ */
+function contextPrompt({ instruction, file, startLine, endLine, text }) {
+    const lines = startLine === undefined ? '' : endLine === undefined || endLine === startLine
+        ? `, line ${startLine}` : `, lines ${startLine}-${endLine}`;
+    const parts = [instruction.trim(), '', `Context: ${file}${lines}`];
+    if (text !== undefined) {
+        if (text.length > SELECTION_LIMIT) {
+            parts.push('The selection is too long to include here. Read these lines from the file.');
+        } else {
+            const fence = text.includes('```') ? '````' : '```';
+            parts.push(fence, text, fence);
+        }
+    }
+    return parts.join('\n');
+}
+
+/** @param {string} text */
+function editorPrompt(text) {
+    const prompt = text.trim();
+    if (!prompt) throw new Error('Write the task in the editor first.');
+    if (prompt.length > EDITOR_PROMPT_LIMIT) {
+        throw new Error(`The task is longer than ${EDITOR_PROMPT_LIMIT} characters. Shorten it.`);
+    }
+    return prompt;
+}
+
+/**
+ * Validate job options from settings or from the options picker.
+ * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, preferredModel?: unknown,
+ *   preferredEffort?: unknown }} raw
+ * @param {string[]} taskTypes
+ * @returns {JobOptions}
+ */
+function normalizeOptions(raw, taskTypes) {
+    const taskType = raw.taskType ?? 'coding';
+    if (typeof taskType !== 'string' || !taskTypes.includes(taskType)) {
+        throw new Error('Set Model Orchestrator: Task Type to a task type from the list.');
+    }
+    /** @type {JobOptions} */
+    const options = { taskType };
+    if (raw.maxAttempts !== undefined && raw.maxAttempts !== null) {
+        if (![1, 2, 3].includes(/** @type {number} */ (raw.maxAttempts))) {
+            throw new Error('Set Model Orchestrator: Max Attempts to 1, 2, or 3.');
+        }
+        options.maxAttempts = /** @type {number} */ (raw.maxAttempts);
+    }
+    if (raw.maxCostUsd !== undefined && raw.maxCostUsd !== null) {
+        if (typeof raw.maxCostUsd !== 'number' || !Number.isFinite(raw.maxCostUsd) || raw.maxCostUsd <= 0) {
+            throw new Error('Set Model Orchestrator: Max Job Cost Usd to a positive number.');
+        }
+        options.maxCostUsd = raw.maxCostUsd;
+    }
+    if (typeof raw.preferredModel === 'string' && raw.preferredModel.trim()) {
+        options.preferredModel = raw.preferredModel.trim();
+        if (typeof raw.preferredEffort === 'string' && raw.preferredEffort) {
+            if (!EFFORTS.includes(raw.preferredEffort)) {
+                throw new Error(`Set Model Orchestrator: Preferred Effort to ${EFFORTS.join(', ')}, or leave it empty.`);
+            }
+            options.preferredEffort = raw.preferredEffort;
+        }
+    }
+    return options;
+}
+
+/** @param {JobOptions} options */
+function describeOptions(options) {
+    return [
+        `Task type: ${label(options.taskType)}`,
+        `Max attempts: ${options.maxAttempts ?? 'runner default'}`,
+        `Max job cost: ${options.maxCostUsd === undefined ? 'no limit' : `$${options.maxCostUsd}`}`,
+        `Preferred model: ${options.preferredModel
+            ? `${options.preferredModel}${options.preferredEffort ? ` (${options.preferredEffort})` : ''}`
+            : 'router choice'}`,
+    ];
+}
+
+module.exports = {
+    ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
+    changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
+    formatAttempt, jobTitle, label, normalizeOptions, passed, pollDelay, statusIcon, suggestVerifiers,
+    validJob, validPlan, verification,
+};

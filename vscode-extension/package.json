@@ -2,14 +2,16 @@
   "name": "model-orchestrator",
   "displayName": "Model Orchestrator",
   "description": "Preview, run, and monitor Model Orchestrator jobs in VS Code.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "private": true,
   "publisher": "model-orchestrator",
   "license": "MIT",
+  "repository": { "type": "git", "url": "https://github.com/kogolar/model-orchestrator.git", "directory": "vscode-extension" },
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
   "extensionKind": ["ui"],
   "categories": ["Other"],
+  "activationEvents": ["onStartupFinished"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
@@ -20,10 +22,16 @@
   "contributes": {
     "commands": [
       { "command": "modelOrchestrator.preview", "title": "Preview and Run Job", "category": "Model Orchestrator", "icon": "$(play)" },
+      { "command": "modelOrchestrator.runWithSelection", "title": "Run Job with Selection", "category": "Model Orchestrator" },
+      { "command": "modelOrchestrator.runForFile", "title": "Run Job for This File", "category": "Model Orchestrator" },
+      { "command": "modelOrchestrator.runFromEditor", "title": "Run Job from Editor Text", "category": "Model Orchestrator" },
       { "command": "modelOrchestrator.refresh", "title": "Refresh Jobs", "category": "Model Orchestrator", "icon": "$(refresh)" },
-      { "command": "modelOrchestrator.details", "title": "Show Job Details", "category": "Model Orchestrator" },
+      { "command": "modelOrchestrator.details", "title": "Show Job Details", "category": "Model Orchestrator", "icon": "$(info)" },
+      { "command": "modelOrchestrator.logs", "title": "Show Job Logs", "category": "Model Orchestrator", "icon": "$(output)" },
+      { "command": "modelOrchestrator.openChange", "title": "Open Change", "category": "Model Orchestrator", "icon": "$(diff)" },
+      { "command": "modelOrchestrator.showChanges", "title": "Open Source Control", "category": "Model Orchestrator", "icon": "$(source-control)" },
       { "command": "modelOrchestrator.cancel", "title": "Cancel Active Job", "category": "Model Orchestrator", "icon": "$(debug-stop)" },
-      { "command": "modelOrchestrator.dashboard", "title": "Open Dashboard", "category": "Model Orchestrator" }
+      { "command": "modelOrchestrator.dashboard", "title": "Open Dashboard", "category": "Model Orchestrator", "icon": "$(dashboard)" }
     ],
     "viewsContainers": {
       "activitybar": [
@@ -34,12 +42,32 @@
       "modelOrchestrator": [{ "id": "modelOrchestrator.jobs", "name": "Orchestrator Jobs" }]
     },
     "menus": {
+      "commandPalette": [
+        { "command": "modelOrchestrator.openChange", "when": "false" },
+        { "command": "modelOrchestrator.runWithSelection", "when": "editorHasSelection && resourceScheme == file" },
+        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file" }
+      ],
       "view/title": [
-        { "command": "modelOrchestrator.preview", "when": "view == modelOrchestrator.jobs", "group": "navigation" },
-        { "command": "modelOrchestrator.refresh", "when": "view == modelOrchestrator.jobs", "group": "navigation" }
+        { "command": "modelOrchestrator.preview", "when": "view == modelOrchestrator.jobs", "group": "navigation@1" },
+        { "command": "modelOrchestrator.refresh", "when": "view == modelOrchestrator.jobs", "group": "navigation@2" },
+        { "command": "modelOrchestrator.dashboard", "when": "view == modelOrchestrator.jobs", "group": "navigation@3" }
       ],
       "view/item/context": [
-        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == activeJob", "group": "inline" }
+        { "command": "modelOrchestrator.logs", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "inline@1" },
+        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == job.active", "group": "inline@2" },
+        { "command": "modelOrchestrator.logs", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "job@1" },
+        { "command": "modelOrchestrator.details", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "job@2" },
+        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == job.active", "group": "job@3" },
+        { "command": "modelOrchestrator.showChanges", "when": "view == modelOrchestrator.jobs && viewItem == changes", "group": "inline" }
+      ],
+      "editor/context": [
+        { "command": "modelOrchestrator.runWithSelection", "when": "editorHasSelection && resourceScheme == file", "group": "modelOrchestrator@1" }
+      ],
+      "editor/title/context": [
+        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file", "group": "modelOrchestrator@1" }
+      ],
+      "explorer/context": [
+        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file && !explorerResourceIsFolder", "group": "modelOrchestrator@1" }
       ]
     },
     "configuration": {
@@ -56,12 +84,70 @@
           "default": "python3",
           "scope": "application",
           "description": "Python 3 executable on PATH or its absolute path."
+        },
+        "modelOrchestrator.providers": {
+          "type": "array",
+          "items": { "type": "string", "enum": ["claude", "codex", "gemini"] },
+          "uniqueItems": true,
+          "default": ["claude", "codex"],
+          "description": "Providers that are selected first when you start a job. You can change the selection for each job."
+        },
+        "modelOrchestrator.taskType": {
+          "type": "string",
+          "default": "coding",
+          "enum": ["orchestration", "ui_prototype", "coding", "tests_fast", "scan_triage", "visual_budget", "migration_terminal", "architecture_refactor", "long_context", "security_review", "security_long_context", "review", "extreme_debug"],
+          "enumDescriptions": [
+            "Plan the work, choose specialists, and coordinate their results.",
+            "Build an early version of a screen or flow to test its layout and interactions.",
+            "Implement a feature or fix a bug in the code.",
+            "Run or update focused tests and check their results.",
+            "Scan a codebase or report to find and sort issues before a deeper check.",
+            "Check screenshots, layouts, or small visual changes with a lower-cost model.",
+            "Run migrations or other complex tasks that need several terminal commands.",
+            "Change the structure of a codebase or move responsibilities between its components.",
+            "Read and analyze large files, long documents, or many related sources together.",
+            "Check changes for security problems. Use a provider different from the one that wrote the changes.",
+            "Analyze security risks across a large codebase, long report, or many related files.",
+            "Get an independent check for defects and regressions. Use a provider different from the author’s.",
+            "Find the cause of a difficult failure when routine debugging is insufficient."
+          ],
+          "description": "Default task type for new jobs. The router uses it to select the model. You can change it for each job."
+        },
+        "modelOrchestrator.maxAttempts": {
+          "type": ["integer", "null"],
+          "default": null,
+          "enum": [null, 1, 2, 3],
+          "description": "Maximum worker attempts for each job. Leave empty to use the runner default."
+        },
+        "modelOrchestrator.maxJobCostUsd": {
+          "type": ["number", "null"],
+          "default": null,
+          "exclusiveMinimum": 0,
+          "scope": "application",
+          "description": "Cost limit in USD for each job. Leave empty for no limit. Only user settings can set it, so a workspace cannot remove your limit."
+        },
+        "modelOrchestrator.preferredModel": {
+          "type": "string",
+          "default": "",
+          "description": "Model that the router tries first when it passes the routing checks, for example claude-sonnet-5-5. Leave empty to let the router choose."
+        },
+        "modelOrchestrator.preferredEffort": {
+          "type": "string",
+          "default": "",
+          "enum": ["", "medium", "high", "xhigh", "max"],
+          "description": "Reasoning effort for the preferred model. It applies only when Preferred Model is set."
+        },
+        "modelOrchestrator.notifyOnFinish": {
+          "type": "boolean",
+          "default": true,
+          "description": "Show a notification when a job in this workspace finishes, also for jobs started outside VS Code."
         }
       }
     }
   },
   "scripts": {
-    "check": "node --check extension.js && node --check runner.js",
-    "test": "node --test test/runner.test.js"
+    "check": "node --check extension.js && node --check runner.js && node --check model.js",
+    "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js",
+    "package": "npx @vscode/vsce package --no-dependencies"
   }
 }

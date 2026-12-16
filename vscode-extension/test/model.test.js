@@ -1,0 +1,124 @@
+const assert = require('node:assert/strict');
+const { test } = require('node:test');
+const model = require('../model');
+
+const id = 'a'.repeat(32);
+const job = (fields = {}) => ({ job_id: id, cwd: '/workspace', status: 'running', ...fields });
+
+test('accepts only plans inside the permitted providers', () => {
+    assert.ok(model.validPlan({ plan: [['claude', 'claude-sonnet-5-5', 'high']] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [['codex', 'gpt-6.2-sol', 'high']] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [['claude', 'claude-sonnet-5-5']] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [['claude', 1, 'high']] }, ['claude']));
+    assert.ok(!model.validPlan(undefined, ['claude']));
+});
+
+test('reports finished jobs only after the first refresh', () => {
+    const done = job({ status: 'completed' });
+    assert.deepEqual(model.finishedSince(undefined, [done]), []);
+    assert.deepEqual(model.finishedSince(new Map([[id, 'running']]), [done]), [done]);
+    assert.deepEqual(model.finishedSince(new Map([[id, 'completed']]), [done]), []);
+    assert.deepEqual(model.finishedSince(new Map(), [done]), [done], 'a new job that already ended counts');
+    assert.deepEqual(model.finishedSince(new Map([[id, 'planned']]), [job({ status: 'verifying' })]), []);
+});
+
+test('polls fast only while a job is active and the view is visible', () => {
+    assert.equal(model.pollDelay(true, true), 3_000);
+    assert.equal(model.pollDelay(true, false), 10_000);
+    assert.equal(model.pollDelay(false, true), 30_000);
+    assert.equal(model.pollDelay(false, false), 30_000);
+});
+
+test('reads renamed, deleted and untracked entries from Git porcelain', () => {
+    const entries = model.changeEntries(job({
+        changed_files: ['R  old.js -> new.js', ' D gone.txt', '?? new file.txt', 'not porcelain', 7],
+    }));
+    assert.deepEqual(entries, [
+        { entry: 'R  old.js -> new.js', file: 'new.js', code: 'R' },
+        { entry: ' D gone.txt', file: 'gone.txt', code: 'D' },
+        { entry: '?? new file.txt', file: 'new file.txt', code: '??' },
+    ]);
+});
+
+test('formats activity and attempts for the log', () => {
+    assert.equal(model.formatActivity({
+        status: 'retry_pending', phase: 'verification', provider: 'claude', model: 'claude-sonnet-5-5',
+        attempts: 1, at: '2026-01-01T10:00:00+00:00',
+    }), '2026-01-01 10:00:00  retry pending · verification · claude / claude-sonnet-5-5 · attempts 1');
+    assert.equal(model.formatActivity({ status: 'planned' }), 'planned');
+    assert.equal(model.formatAttempt({
+        model: 'gpt-6.2-sol', effort: 'high', verified: true, seconds: 61.6, cost_usd: 1.234,
+        input_tokens: 1_645_827, output_tokens: 44_252,
+    }, 0), 'Attempt 1: gpt-6.2-sol (high) · checks passed · 62 s · $1.23 · 1.6M in / 44k out');
+    assert.equal(model.formatAttempt({ model: 'm', check_exit: 1 }, 1), 'Attempt 2: m · check exit 1');
+});
+
+test('maps each status to an icon', () => {
+    assert.equal(model.statusIcon(job()).icon, 'loading~spin');
+    assert.equal(model.statusIcon(job({ status: 'completed' })).icon, 'pass');
+    assert.deepEqual(model.statusIcon(job({ status: 'awaiting_acceptance', verified: true })),
+        { icon: 'eye', color: 'testing.iconPassed' });
+    assert.equal(model.statusIcon(job({ status: 'quota_blocked' })).icon, 'warning');
+    assert.equal(model.statusIcon(job({ status: 'execution_error' })).icon, 'error');
+});
+
+test('suggests check commands from the project files', () => {
+    const packageJson = JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .' } });
+    assert.deepEqual(model.suggestVerifiers(['package.json'], { 'package.json': packageJson }),
+        [['npm', 'test'], ['npm', 'run', 'lint']]);
+    assert.deepEqual(model.suggestVerifiers(['package.json', 'pnpm-lock.yaml'], { 'package.json': packageJson })[0],
+        ['pnpm', 'test']);
+    assert.deepEqual(model.suggestVerifiers(['package.json'], { 'package.json': '{ broken' }), []);
+    assert.deepEqual(model.suggestVerifiers(['Makefile'], { Makefile: 'build:\n\tcc\ntest: build\n\t./run\n' }),
+        [['make', 'test']]);
+    assert.deepEqual(model.suggestVerifiers(['Makefile'], { Makefile: 'build:\n' }), []);
+    assert.deepEqual(model.suggestVerifiers(['pyproject.toml', 'go.mod', 'Cargo.toml'], {}),
+        [['python3', '-m', 'pytest'], ['cargo', 'test'], ['go', 'test', './...']]);
+    assert.deepEqual(model.suggestVerifiers(['pubspec.yaml'], { 'pubspec.yaml': 'flutter:\n  sdk: flutter\n' }),
+        [['flutter', 'test']]);
+    assert.deepEqual(model.suggestVerifiers(['pubspec.yaml'], { 'pubspec.yaml': 'name: cli\n' }), [['dart', 'test']]);
+});
+
+test('builds task text from a file and a selection', () => {
+    assert.equal(model.contextPrompt({ instruction: ' Fix it ', file: 'src/a.js' }), 'Fix it\n\nContext: src/a.js');
+    assert.equal(model.contextPrompt({ instruction: 'Fix', file: 'a.js', startLine: 3, endLine: 3, text: 'x' }),
+        'Fix\n\nContext: a.js, line 3\n```\nx\n```');
+    assert.match(model.contextPrompt({ instruction: 'Fix', file: 'a.md', startLine: 1, endLine: 2, text: '```js\n```' }),
+        /^Fix\n\nContext: a.md, lines 1-2\n````\n/);
+    const long = model.contextPrompt({
+        instruction: 'Fix', file: 'a.js', startLine: 1, endLine: 900, text: 'x'.repeat(model.SELECTION_LIMIT + 1),
+    });
+    assert.match(long, /too long to include/);
+    assert.ok(!long.includes('xxx'));
+});
+
+test('rejects empty or very long editor tasks', () => {
+    assert.equal(model.editorPrompt('  task \n'), 'task');
+    assert.throws(() => model.editorPrompt(' \n '), /Write the task/);
+    assert.throws(() => model.editorPrompt('x'.repeat(100_001)), /longer than/);
+});
+
+test('validates job options from settings', () => {
+    const tasks = ['coding', 'review'];
+    assert.deepEqual(model.normalizeOptions({}, tasks), { taskType: 'coding' });
+    assert.deepEqual(model.normalizeOptions({
+        taskType: 'review', maxAttempts: 2, maxCostUsd: 1.5, preferredModel: ' gpt-6.2-sol ', preferredEffort: 'high',
+    }, tasks), { taskType: 'review', maxAttempts: 2, maxCostUsd: 1.5, preferredModel: 'gpt-6.2-sol', preferredEffort: 'high' });
+    assert.deepEqual(model.normalizeOptions({ maxAttempts: null, maxCostUsd: null, preferredModel: '', preferredEffort: 'high' }, tasks),
+        { taskType: 'coding' }, 'effort without a model is ignored');
+    assert.throws(() => model.normalizeOptions({ taskType: 'unknown' }, tasks), /Task Type/);
+    assert.throws(() => model.normalizeOptions({ maxAttempts: 4 }, tasks), /Max Attempts/);
+    for (const cost of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, '2']) {
+        assert.throws(() => model.normalizeOptions({ maxCostUsd: cost }, tasks), /Max Job Cost/);
+    }
+    assert.throws(() => model.normalizeOptions({ preferredModel: 'm', preferredEffort: 'low' }, tasks), /Preferred Effort/);
+});
+
+test('validates job records', () => {
+    assert.ok(model.validJob(job()));
+    assert.ok(!model.validJob(job({ job_id: 'short' })));
+    assert.ok(!model.validJob(job({ cwd: 'relative' })));
+    assert.ok(!model.validJob(job({ status: 1 })));
+    assert.ok(!model.validJob(null));
+});

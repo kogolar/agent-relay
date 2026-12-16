@@ -3,7 +3,11 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const vscode = require('vscode');
-const { dispatchArgs, run: invoke } = require('../runner');
+const { dispatchArgs, follow, run: invoke } = require('../runner');
+const { validPlan } = require('../model');
+
+const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
+    'openChange', 'showChanges', 'cancel', 'dashboard'];
 
 async function waitForJob(runner, predicate) {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -38,11 +42,25 @@ async function run() {
     await vscode.commands.executeCommand(sidebar);
     await extension.activate();
     await vscode.commands.executeCommand('modelOrchestrator.refresh');
+    const registered = await vscode.commands.getCommands(true);
+    for (const command of COMMANDS) {
+        assert.ok(registered.includes(`modelOrchestrator.${command}`), `Register modelOrchestrator.${command}.`);
+    }
 
     if (phase === 'start') {
         const verify = ['python3', '-c', 'from pathlib import Path; assert Path("changed.txt").is_file()'];
         const preview = await invoke(runner, dispatchArgs('plan', cwd, ['claude'], verify), { input: 'preview' });
         assert.equal(preview.data.plan[0][0], 'claude');
+        // The runner must accept every option flag that the extension can send.
+        const options = {
+            taskType: 'tests_fast', maxAttempts: 1, maxCostUsd: 5,
+            preferredModel: 'claude-sonnet-5-5', preferredEffort: 'high',
+        };
+        const limited = await invoke(runner, dispatchArgs('plan', cwd, ['claude'], verify, options), { input: 'preview' });
+        assert.equal(limited.code, 0);
+        assert.ok(validPlan(limited.data, ['claude']));
+        assert.equal(limited.data.plan.length, 1);
+        assert.deepEqual(limited.data.limits, { cost_usd: 5 });
 
         const finished = await invoke(runner, dispatchArgs('dispatch', cwd, ['claude'], verify), {
             detached: true, input: 'finish',
@@ -65,8 +83,15 @@ async function run() {
     }
 
     const active = await waitForJob(runner, job => job.status === 'running');
+    // The logs command depends on `watch`: one JSON record for each change, and exit when the job ends.
+    let latest;
+    const watcher = follow(runner, ['watch', active.job_id], record => { latest = record; });
     await vscode.commands.executeCommand('modelOrchestrator.cancel', active);
     await waitForJob(runner, job => job.job_id === active.job_id && job.status === 'cancelled');
+    assert.deepEqual(await watcher.done, { code: 0, signal: null });
+    assert.equal(latest.job_id, active.job_id);
+    assert.equal(latest.status, 'cancelled');
+    assert.ok(latest.activity.some(entry => entry.status === 'running'));
     console.log('Orchestrator smoke test: recovered the active job and confirmed cancellation.');
     await fs.writeFile(path.join(process.env.AGY_ORCHESTRATOR_CACHE_DIR, 'cancel-ok'), '');
 }
