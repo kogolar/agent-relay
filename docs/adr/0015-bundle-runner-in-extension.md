@@ -22,7 +22,7 @@ If the extension holds its own runner, two runner versions can run on one machin
    The extension writes the selected runner to the output channel. It shows a warning once for each skill install that is older.
 4. Each new job record holds `runner_version` and `runner_path`. The record format stays `"version": 1`, because the fields are optional.
 5. The cache has a format number, `CACHE_FORMAT` in `runtime_state.py`, which is stored in `<cache>/format.json`. A runner stops with an "Update the orchestrator" error if the cache format is newer than the format that it supports. `test_cache_contract.py` freezes every cache path and lock path. A change to one of them must also increase `CACHE_FORMAT`.
-6. CI publishes the extension, from a `vscode-v<version>` tag, after the `marketplace` environment approves it. `scripts/check-package.js` fails the release if the package holds other files than the permitted list.
+6. CI builds the extension package from a `vscode-v<version>` tag. `scripts/check-package.js` fails the release if the package holds other files than the permitted list. (Amended 2026-12-16: CI no longer publishes. The maintainer uploads the `.vsix` artifact on the Marketplace publisher page. The `marketplace` environment and the `VSCE_PAT` secret are not needed.)
 
 ## Alternatives rejected
 
@@ -40,5 +40,5 @@ One extension install gives a working runner. An update gives a new runner. An o
 
 - Runners before 1.1.0 do not read `format.json`. They stay safe only if no cache path or lock path changes. The contract test makes such a change visible. Do not increase `CACHE_FORMAT` until most installs have version 1.1.0 or later.
 - To change the cache layout, increase `CACHE_FORMAT`, update `test_cache_contract.py`, and write a migration for the older format, if one is necessary.
-- A release needs a `marketplace` environment in GitHub with a required reviewer and a `VSCE_PAT` secret.
+- A release needs a manual upload of the `.vsix` artifact to the Marketplace.
 - Python 3.10 or later is still necessary. The extension does not bundle Python.

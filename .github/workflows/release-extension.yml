@@ -1,8 +1,8 @@
 name: Release VS Code extension
 
-# Publish only from a version tag, such as vscode-v0.3.0, never from a laptop.
-# The publish job waits for approval in the "marketplace" environment. Set a required
-# reviewer for that environment and store VSCE_PAT as an environment secret.
+# Build the release package from a version tag, such as vscode-v1.0.1.
+# The workflow does not publish. Download the .vsix artifact from the run and
+# upload it on the Marketplace publisher page.
 on:
   push:
     tags: ['vscode-v*']
@@ -43,10 +43,9 @@ jobs:
       - name: Check the package contents
         run: npm --prefix vscode-extension run check-package
 
-  publish:
+  package:
     needs: verify
     runs-on: ubuntu-latest
-    environment: marketplace
     steps:
       - uses: actions/checkout@v4
 
@@ -54,8 +53,12 @@ jobs:
         with:
           node-version: '20'
 
-      - name: Publish to the VS Code Marketplace
+      - name: Build the extension package
         working-directory: vscode-extension
-        env:
-          VSCE_PAT: ${{ secrets.VSCE_PAT }}
-        run: npx --yes @vscode/vsce publish --no-dependencies
+        run: npx --yes @vscode/vsce package --no-dependencies
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: vsix-${{ github.ref_name }}
+          path: vscode-extension/*.vsix
+          if-no-files-found: error

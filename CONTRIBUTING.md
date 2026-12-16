@@ -69,10 +69,7 @@ Run `npm --prefix vscode-extension run package` to build a `.vsix` file. This co
 
 ### Release it
 
-Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v1.0.0`. The **Release VS Code extension** workflow runs all tests and the package check. Then it waits for approval in the `marketplace` environment, and publishes. Set these in the GitHub repository settings first:
-
-- An environment with the name `marketplace` and a required reviewer.
-- A `VSCE_PAT` secret in that environment. Use a Marketplace token with two-factor authentication on the publisher account.
+Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v1.0.1`. The **Release VS Code extension** workflow runs all tests and the package check. Then it builds the `.vsix` file and attaches it to the run as an artifact. The workflow does not publish. To publish, download the artifact (`gh run download <run-id>`), open the publisher page on the Marketplace, select **Update** on the extension, and upload the file.
 
 ## Adding or Updating Models
 
