@@ -52,7 +52,7 @@ class WorkflowResultTests(unittest.TestCase):
                 self.assert_reason("invalid", value)
 
     def test_rejects_item_limits(self) -> None:
-        for items in (["a"] * 21, ["a" * 501], [""], ["   "], ["a\0b"]):
+        for items in (["a"] * 21, ["a" * 501], [""], ["   "], ["a\0b"], ["\ud800"], ["a\udfff"]):
             with self.subTest(items=items):
                 self.assert_reason("invalid", result(decisions=items))
 

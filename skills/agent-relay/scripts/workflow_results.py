@@ -3,12 +3,15 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from typing import Any
 
 RESULT_FIELDS = ("decisions", "interfaces", "open_questions", "warnings")
 UPSTREAM_LIMIT = 4000
 MAX_ITEMS = 20
 MAX_ITEM_CHARS = 500
+# NUL cannot go in a process argument. A lone surrogate cannot be encoded as UTF-8.
+_FORBIDDEN_CHARS = re.compile("[\0\ud800-\udfff]")
 
 RESULT_SCHEMA: dict[str, Any] = {
     "type": "object",
@@ -49,9 +52,9 @@ def _validate_items(name: str, items: object) -> list[str]:
         raise ResultError("invalid", f"{name} must be a list of at most {MAX_ITEMS} strings.")
     stripped = [item.strip() for item in items if isinstance(item, str)]
     if len(stripped) != len(items) or not all(
-        0 < len(item) <= MAX_ITEM_CHARS and "\0" not in item for item in stripped
+        0 < len(item) <= MAX_ITEM_CHARS and not _FORBIDDEN_CHARS.search(item) for item in stripped
     ):
-        raise ResultError("invalid", f"Each {name} item must have 1 to {MAX_ITEM_CHARS} characters and no NUL.")
+        raise ResultError("invalid", f"Each {name} item must have 1 to {MAX_ITEM_CHARS} characters, no NUL and no lone surrogate.")
     return stripped
 
 
