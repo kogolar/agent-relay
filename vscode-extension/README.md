@@ -12,7 +12,7 @@ code --install-extension kogolar.model-orchestrator
 
 ## Run locally
 
-Use desktop VS Code on macOS or Linux, Python 3.10 or later, and a local install of the orchestrator. To run jobs, install and sign in to Claude Code, Codex, Gemini, or more than one of them.
+Use desktop VS Code on macOS or Linux and Python 3.10 or later. The extension includes the orchestrator runner, so you do not have to install it separately. To run jobs, install and sign in to Claude Code, Codex, Gemini, or more than one of them.
 
 From the repository root, open a development window for a trusted project:
 
@@ -20,7 +20,9 @@ From the repository root, open a development window for a trusted project:
 code --extensionDevelopmentPath="$PWD/vscode-extension" /path/to/project
 ```
 
-The extension searches the standard Codex, Claude Code, and Antigravity install paths in that order. To use the runner from a checkout or another location, set **Model Orchestrator: Runner Path** in your VS Code user settings to the absolute path of `skills/model-orchestrator/scripts/orchestrator_job.py`. If VS Code cannot find Python, set **Model Orchestrator: Python Path**. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable so the terminal and the extension use the same job records.
+The extension compares the runner that it includes with the runners in the standard Codex, Claude Code, and Antigravity install paths. It uses the newest one. If an installed runner has the same version, the extension uses the installed runner, so that the terminal and the extension run the same files. The **Model Orchestrator** output channel shows the runner that the extension uses. If a skill install for the terminal is older, the extension shows a warning. To update that install, run `install.sh` again. See [the decision record](../docs/adr/0015-bundle-runner-in-extension.md).
+
+To use the runner from a checkout or another location, set **Model Orchestrator: Runner Path** in your VS Code user settings to the absolute path of `skills/model-orchestrator/scripts/orchestrator_job.py`. If VS Code cannot find Python, set **Model Orchestrator: Python Path**. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable so the terminal and the extension use the same job records.
 
 ## Run a job
 
@@ -75,4 +77,11 @@ Run these commands from the repository root. Pass the path to the VS Code execut
 
 `npm test` also checks that the task types, efforts, and providers in the settings match the runner.
 
-To build a `.vsix` package, run `npm --prefix vscode-extension run package`. This command downloads `@vscode/vsce` with `npx`.
+To build a `.vsix` package, run `npm --prefix vscode-extension run package`. This command downloads `@vscode/vsce` with `npx`. Before it packages the extension, it copies the runner from `skills/model-orchestrator/scripts/` to `vscode-extension/bundled-runner/`, without the tests. Git ignores that folder. To check that the package holds only the permitted files, run `npm --prefix vscode-extension run check-package`.
+
+## Release the extension
+
+Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v0.3.0`. The **Release VS Code extension** workflow runs all tests and the package check. Then it waits for approval in the `marketplace` environment, and publishes. Set these in the GitHub repository settings first:
+
+- An environment with the name `marketplace` and a required reviewer.
+- A `VSCE_PAT` secret in that environment. Use a Marketplace token with two-factor authentication on the publisher account.

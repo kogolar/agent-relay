@@ -16,3 +16,4 @@
 | [0012](0012-vscode-cli-integration.md) | Use the Python CLI for the VS Code extension | Accepted | 2026-12-15 |
 | [0013](0013-vscode-extension-job-updates.md) | VS Code extension: how it learns about job changes | Accepted | 2026-12-16 |
 | [0014](0014-vscode-extension-excluded-options.md) | VS Code extension: runner options left out on purpose | Accepted | 2026-12-16 |
+| [0015](0015-bundle-runner-in-extension.md) | VS Code extension: bundle the runner, and keep the cache compatible | Accepted | 2026-12-16 |

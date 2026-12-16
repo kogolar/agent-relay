@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Include the orchestrator runner in the extension. You do not have to install it separately, and an extension update also updates the runner.
+- Use the newest runner from the skill installs and the included runner. The **Runner Path** setting still wins. The output channel shows the runner that the extension uses.
+- Show a warning when a skill install for the terminal is older than the runner that the extension uses.
+
 ## 0.2.1
 
 - Update the Marketplace name, description, keywords, and category so that the extension is easier to find. No change in behavior.
