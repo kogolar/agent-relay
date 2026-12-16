@@ -59,6 +59,22 @@ def dependencies(specs: list[dict[str, Any]]) -> dict[str, list[str]]:
     return graph
 
 
+def result_sources(specs: list[dict[str, Any]], graph: dict[str, list[str]]) -> dict[str, list[str]]:
+    sources: dict[str, list[str]] = {}
+    for key, spec in zip(graph, specs):
+        listed = spec.get("results_from", [])
+        if not isinstance(listed, list) or not all(isinstance(source, str) for source in listed):
+            raise ValueError(f"results_from of {key} must be a list of job IDs.")
+        if key in listed or set(listed) - set(graph[key]):
+            raise ValueError(f"Each results_from ID of {key} must be another job in its depends_on.")
+        sources[key] = list(dict.fromkeys(listed))
+    return sources
+
+
+def producers(sources: dict[str, list[str]]) -> set[str]:
+    return {source for listed in sources.values() for source in listed}
+
+
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
              run: Callable[[dict[str, Any]], dict[str, Any]]) -> list[dict[str, Any]]:
     tasks = dict(zip(graph, plans))

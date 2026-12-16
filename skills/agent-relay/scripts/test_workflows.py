@@ -1,5 +1,5 @@
 """Routing, controlled comparisons and local workflow integration tests."""
-from contextlib import redirect_stdout
+from contextlib import redirect_stderr, redirect_stdout
 from http.client import HTTPConnection
 import io
 import json
@@ -17,6 +17,7 @@ from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
+from workflow import dependencies, producers, result_sources
 
 
 class WorkflowTests(test_execution.ExecutionFixture):
@@ -244,6 +245,74 @@ class WorkflowTests(test_execution.ExecutionFixture):
             self.cli("parallel", "--jobs-json", json.dumps([dict(s, prompt="edit") for s in specs]),
                      "--default-cwd", str(self.repo), expected=2)
         self.assertFalse(self.cache.exists())
+
+    def reject_specs(self, specs: list[dict], message: str) -> None:
+        err = io.StringIO()
+        argv = ["parallel", "--jobs-json", json.dumps([{"prompt": "edit", **s} for s in specs]),
+                "--default-cwd", str(self.repo)]
+        with redirect_stdout(io.StringIO()), redirect_stderr(err), \
+                patch.object(oj, "execute_single_run") as launch:
+            self.assertEqual(oj.main(argv), 2)
+        self.assertIn(message, err.getvalue())
+        launch.assert_not_called()
+        self.assertFalse(self.cache.exists())
+
+    def test_results_from_must_be_direct_prerequisites(self) -> None:
+        for consumer, message in (
+            ({"results_from": ["a"]}, "depends_on"),
+            ({"depends_on": ["a"], "results_from": ["missing"]}, "depends_on"),
+            ({"depends_on": ["a"], "results_from": ["b"]}, "depends_on"),
+            ({"depends_on": ["a"], "results_from": "a"}, "list of job IDs"),
+            ({"depends_on": ["a"], "results_from": [1]}, "list of job IDs"),
+            ({"depends_on": ["a"], "results_from": None}, "list of job IDs"),
+        ):
+            with self.subTest(consumer=consumer):
+                self.reject_specs([{"id": "a"}, {"id": "b", **consumer}], message)
+
+    def test_phase_two_fields_are_rejected(self) -> None:
+        for field in ({"base_from": "a"}, {"verify": ["true"]}):
+            with self.subTest(field=field):
+                self.reject_specs([{"id": "a"}, {"id": "b", "depends_on": ["a"], **field}],
+                                  "base_from and verify need runner 1.4.0.")
+
+    def test_producer_and_consumer_reject_continuation_and_output_flags(self) -> None:
+        forms = [("claude", [flag]) for flag in (
+            "--resume", "--resume=x", "--continue", "--json-schema={}", "--output-schema=x",
+            "--output-format", "-r", "-rabc", "-c", "-cabc")]
+        forms.append(("codex", ["resume", "id"]))
+        for role in ("a", "b"):
+            for provider, extra in forms:
+                with self.subTest(role=role, extra=extra):
+                    specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+                    next(s for s in specs if s["id"] == role).update(provider=provider, extra_args=extra)
+                    self.reject_specs(specs, extra[0])
+
+    def test_producer_and_consumer_reject_resume(self) -> None:
+        for role in ("a", "b"):
+            with self.subTest(role=role):
+                specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+                next(s for s in specs if s["id"] == role)["resume"] = "local"
+                self.reject_specs(specs, "cannot use resume")
+
+    def test_claude_producer_needs_json_output(self) -> None:
+        specs = [{"id": "a", "output_format": "text"},
+                 {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        self.reject_specs(specs, "output_format")
+
+    def test_steps_without_results_keep_their_arguments(self) -> None:
+        specs = [{"id": "a", "output_format": "json"},
+                 {"id": "b", "depends_on": ["a"], "results_from": ["a"], "output_format": "text"},
+                 {"id": "c", "extra_args": ["-c"], "output_format": "text"}]
+        report = self.cli("parallel", "--dry-run", "--default-cwd", str(self.repo), "--jobs-json",
+                          json.dumps([{"prompt": "edit", **s} for s in specs]))
+        self.assertEqual(len(report["jobs"]), 3)
+
+    def test_results_from_order_is_kept(self) -> None:
+        specs = [{"id": "a"}, {"id": "b"},
+                 {"id": "c", "depends_on": ["a", "b"], "results_from": ["b", "a", "b"]}]
+        sources = result_sources(specs, dependencies(specs))
+        self.assertEqual(sources, {"a": [], "b": [], "c": ["b", "a"]})
+        self.assertEqual(producers(sources), {"a", "b"})
 
     def test_dependency_order_and_skip_propagation(self) -> None:
         specs = [{"id": "last", "depends_on": ["bad"]}, {"id": "bad", "depends_on": ["first"]},

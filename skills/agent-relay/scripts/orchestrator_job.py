@@ -23,7 +23,8 @@ import dashboard
 import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
-from workflow import BaselineStopped, check_summary, compare_checks, dependencies, read_manifest, schedule, with_context
+from workflow import (BaselineStopped, check_summary, compare_checks, dependencies, producers, read_manifest,
+                      result_sources, schedule, with_context)
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from job_state import ACTIVE, Job, control, load_job, run_process, workspace_root
@@ -1287,6 +1288,32 @@ def extract_run_diagnostics(
 # ---------------------------------------------------------------------------
 
 
+# Options that continue a session or replace the result schema and output format of the runner.
+CONTINUATION_OR_OUTPUT_FLAG = re.compile(
+    r"(?:--(?:resume|continue|json-schema|output-schema|output-format)(?:=.*)?|-[rc].*)", re.DOTALL)
+
+
+def continuation_or_output_flags(provider: str, args: list[str]) -> list[str]:
+    return [arg for arg in args
+            if CONTINUATION_OR_OUTPUT_FLAG.fullmatch(arg) or (provider == "codex" and arg == "resume")]
+
+
+def check_result_jobs(specs: list[dict[str, Any]], sources: dict[str, list[str]], default_provider: str) -> None:
+    """Producers and consumers of results need a fresh session and the output options of the runner."""
+    producing = producers(sources)
+    for (key, listed), spec in zip(sources.items(), specs):
+        if key not in producing and not listed:
+            continue
+        provider = validate_provider(str(spec.get("provider") or default_provider))
+        if spec.get("resume"):
+            raise ValueError(f"Job {key} passes or receives results. It cannot use resume.")
+        if key in producing and provider == "claude" and spec.get("output_format", "json") != "json":
+            raise ValueError(f"Job {key} gives a result. Its output_format must be json.")
+        flags = continuation_or_output_flags(provider, normalize_str_list(spec.get("extra_args")))
+        if flags:
+            raise ValueError(f"Job {key} passes or receives results. Remove these arguments: {', '.join(flags)}")
+
+
 def execution_settings(provider: str, model: str | None, effort: str | None,
                        resume: str | None, cwd: Path, extra: list[str] | None) -> tuple[str, str, Path]:
     saved = session_settings(provider, resume)
@@ -2043,6 +2070,8 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
             raise ValueError(f"Job at index {idx} needs an integer timeout.")
         validate_positive(item.get("timeout"), "timeout")
         validate_positive(item.get("max_budget_usd"), "max_budget_usd")
+        if "base_from" in item or "verify" in item:
+            raise ValueError("base_from and verify need runner 1.4.0.")
         if not item.get("prompt") and not item.get("prompt_file") and not item.get("resume"):
             raise ValueError(
                 f"Job at index {idx} must include 'prompt', 'prompt_file', or 'resume'."
@@ -2058,6 +2087,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     default_effort = args.effort
     specs = load_jobs_spec(args)
     graph = dependencies(specs)
+    check_result_jobs(specs, result_sources(specs, graph), args.provider)
     keys = list(graph)
 
     plans: list[dict[str, Any]] = []
