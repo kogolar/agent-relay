@@ -232,6 +232,7 @@ function dispatchArgs(command, cwd, providers, verify, options = {}) {
         if (options.hostReservePercent !== undefined) flags.push('--host-reserve-percent', String(options.hostReservePercent));
         if (options.allowUnknownHostQuota) flags.push('--allow-unknown-host-quota');
     }
+    if (options.outsideAntigravity) flags.push('--outside-antigravity');
     return [
         command, '--task-type', options.taskType ?? 'coding', '--cwd', cwd,
         ...providers.flatMap(provider => ['--allow-provider', provider]),
@@ -245,6 +246,14 @@ function dispatchArgs(command, cwd, providers, verify, options = {}) {
  */
 function start({ python, script }, args, options) {
     return spawn(python, [script, ...args], { cwd: os.homedir(), ...options, shell: false });
+}
+
+/** Runners before 1.2.0 reject the --outside-antigravity flag on dispatch and plan. */
+const OUTSIDE_ANTIGRAVITY_RUNNER = '1.2.0';
+
+/** @param {string | null} version */
+function supportsOutsideAntigravity(version) {
+    return compareVersions(version, OUTSIDE_ANTIGRAVITY_RUNNER) >= 0;
 }
 
 /**
@@ -352,5 +361,5 @@ function follow(runner, args, onRecord) {
 
 module.exports = {
     compareVersions, containsPath, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
-    parseVerifier, resolveChangedFile, run, start,
+    parseVerifier, resolveChangedFile, run, start, supportsOutsideAntigravity,
 };

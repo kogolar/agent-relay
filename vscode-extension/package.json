@@ -148,7 +148,7 @@
             "No host from the extension. Relay uses a host saved in the Relay dashboard settings or set in AGY_ORCHESTRATOR_HOST_PROVIDER, if there is one.",
             "You also use Claude Code (for example its VS Code extension). Relay keeps part of the Claude quota for it.",
             "You also use Codex. Relay keeps part of the Codex quota for it.",
-            "You use Antigravity. Relay does not send work to Gemini through agy."
+            "You also use Gemini in Antigravity. In VS Code, Relay sends work to Gemini through agy only while more than Host Reserve Percent of each Gemini quota window is left. In the Antigravity editor, Relay does not use agy."
           ],
           "scope": "application",
           "markdownDescription": "The agent that you use at the same time as Relay, on the same account. Relay then keeps **Host Reserve Percent** of that agent's quota for you. Claude Code does not report its quota, so with `claude` Relay does not send work to Claude unless you also select **Allow Unknown Host Quota**. Only your user settings can set it."

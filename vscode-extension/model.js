@@ -24,7 +24,7 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   changed_files?: unknown[], started_at?: string }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
- *   allowUnknownHostQuota?: boolean }} JobOptions
+ *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean }} JobOptions
  */
 
 /** @param {any} job @returns {job is Job} */
@@ -241,7 +241,7 @@ function editorPrompt(text) {
  * Validate job options from settings or from the options picker.
  * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, preferredModel?: unknown,
  *   preferredEffort?: unknown, hostProvider?: unknown, hostReservePercent?: unknown,
- *   allowUnknownHostQuota?: unknown }} raw
+ *   allowUnknownHostQuota?: unknown, outsideAntigravity?: unknown }} raw
  * @param {string[]} taskTypes
  * @returns {JobOptions}
  */
@@ -289,7 +289,18 @@ function normalizeOptions(raw, taskTypes) {
         }
         if (raw.allowUnknownHostQuota === true) options.allowUnknownHostQuota = true;
     }
+    // The editor sets this, not the user. A host can also come from the dashboard settings or the environment,
+    // so the flag does not depend on Host Provider.
+    if (raw.outsideAntigravity === true) options.outsideAntigravity = true;
     return options;
+}
+
+/**
+ * Inside the Antigravity editor, a Gemini host delegates natively, so Relay must not start agy there.
+ * @param {unknown} appName The editor name from vscode.env.appName.
+ */
+function isAntigravityEditor(appName) {
+    return typeof appName === 'string' && /antigravity/i.test(appName);
 }
 
 /**
@@ -321,6 +332,6 @@ function describeOptions(options) {
 module.exports = {
     ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
-    formatAttempt, jobTitle, label, normalizeOptions, passed, planHost, pollDelay, statusIcon, suggestVerifiers,
+    formatAttempt, isAntigravityEditor, jobTitle, label, normalizeOptions, passed, planHost, pollDelay, statusIcon, suggestVerifiers,
     validJob, validPlan, verification,
 };

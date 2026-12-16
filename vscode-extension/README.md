@@ -147,7 +147,7 @@ You can use an agent yourself while Relay runs jobs, for example Claude Code in 
 | none | The extension sets no host. Relay uses the host saved in the dashboard **Settings**, or the host in the `AGY_ORCHESTRATOR_HOST_PROVIDER` environment variable, if there is one. Without either, Relay uses all permitted agents and keeps no reserve. |
 | `codex` | Relay prefers the other agents. It uses Codex only while more than **Host Reserve Percent** of each Codex quota window is left. |
 | `claude` | Relay prefers the other agents. Claude Code does not report its quota, so Relay does not use Claude. To let Relay use Claude anyway, select **Allow Unknown Host Quota**. Then Relay cannot keep the reserve. |
-| `gemini` | For Antigravity. Relay does not send work to Gemini through `agy`. |
+| `gemini` | You also use Gemini in Antigravity. Relay prefers the other agents. In VS Code, Relay sends work to Gemini through `agy` only while more than **Host Reserve Percent** of each Gemini quota window is left. If the Gemini quota is unknown, select **Allow Unknown Host Quota**. When the extension runs in the Antigravity editor, Relay does not use `agy`, because Antigravity runs Gemini itself. |
 
 The extension settings take precedence over the dashboard settings and the environment variable. The plan shows the host provider and the reserve that the job uses, from all three sources. Relay checks the quota when the job starts, so the plan can show a model that the job then skips.
 

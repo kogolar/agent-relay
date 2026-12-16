@@ -120,6 +120,22 @@ test('adds the host provider and its reserve as runner flags', () => {
         'without an extension reserve, the runner keeps the saved reserve or its default');
 });
 
+test('marks a caller outside Antigravity only for runners that know the flag', () => {
+    const { dispatchArgs, supportsOutsideAntigravity } = require('../runner');
+    const args = dispatchArgs('dispatch', '/w', ['gemini'], ['make'], {
+        taskType: 'coding', hostProvider: 'gemini', outsideAntigravity: true,
+    });
+    assert.deepEqual(args.slice(-5), ['--host-provider', 'gemini', '--outside-antigravity', '--prompt', '-']);
+    // A host can also come from the dashboard settings or the environment, so the flag does not need a host here.
+    assert.ok(dispatchArgs('plan', '/w', ['gemini'], ['make'], { taskType: 'coding', outsideAntigravity: true })
+        .includes('--outside-antigravity'));
+    assert.ok(!dispatchArgs('plan', '/w', ['gemini'], ['make'], { taskType: 'coding' }).includes('--outside-antigravity'));
+    assert.ok(supportsOutsideAntigravity('1.2.0'));
+    assert.ok(supportsOutsideAntigravity('2.0.0'));
+    assert.ok(!supportsOutsideAntigravity('1.1.0'), 'an older runner exits with an error for an unknown flag');
+    assert.ok(!supportsOutsideAntigravity(null));
+});
+
 test('follows a stream of JSON records and rejects malformed lines', async () => {
     const { follow } = require('../runner');
     const records = [];

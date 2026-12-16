@@ -7,6 +7,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
     containsPath, dispatchArgs, follow, jobsDirectory, locateRunner, parseVerifier, resolveChangedFile, run, start,
+    supportsOutsideAntigravity,
 } = require('./runner');
 const model = require('./model');
 
@@ -39,7 +40,7 @@ function taskCatalog(context) {
     return ids.map((id, index) => ({ id, description: descriptions[index] ?? '' }));
 }
 
-function settingsOptions(catalog) {
+function settingsOptions(catalog, runner) {
     const settings = vscode.workspace.getConfiguration(SETTINGS);
     return model.normalizeOptions({
         taskType: settings.get('taskType'),
@@ -50,6 +51,7 @@ function settingsOptions(catalog) {
         hostProvider: settings.get('hostProvider'),
         hostReservePercent: settings.get('hostReservePercent'),
         allowUnknownHostQuota: settings.get('allowUnknownHostQuota'),
+        outsideAntigravity: !model.isAntigravityEditor(vscode.env.appName) && supportsOutsideAntigravity(runner.version),
     }, catalog.map(task => task.id));
 }
 
@@ -674,7 +676,7 @@ function activate(context) {
         if (!task) return;
         const verify = await pickVerifier(context, output, cwd);
         if (!verify) return;
-        let options = settingsOptions(catalog);
+        let options = settingsOptions(catalog, runner);
         if (options.preferredModel && !(await modelCatalog(runner)).some(item => item.id === options.preferredModel)) {
             throw new Error(`The runner does not know the model ${options.preferredModel}. Change Relay: Preferred Model.`);
         }

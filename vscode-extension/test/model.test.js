@@ -132,6 +132,20 @@ test('validates the host provider and its quota reserve', () => {
     }
 });
 
+test('keeps the editor environment and detects the Antigravity editor', () => {
+    const tasks = ['coding'];
+    assert.deepEqual(model.normalizeOptions({ outsideAntigravity: true }, tasks),
+        { taskType: 'coding', outsideAntigravity: true });
+    assert.deepEqual(model.normalizeOptions({ outsideAntigravity: 'yes' }, tasks), { taskType: 'coding' });
+    const picked = model.normalizeOptions({ hostProvider: 'gemini', outsideAntigravity: true }, tasks);
+    assert.equal(model.normalizeOptions({ ...picked, taskType: 'coding' }, tasks).outsideAntigravity, true,
+        'the options picker normalizes again and must keep the environment');
+    assert.ok(model.isAntigravityEditor('Antigravity'));
+    assert.ok(model.isAntigravityEditor('Google Antigravity Insiders'));
+    assert.ok(!model.isAntigravityEditor('Visual Studio Code'));
+    assert.ok(!model.isAntigravityEditor(undefined));
+});
+
 test('describes the host that the runner plan reports', () => {
     const options = { taskType: 'coding' };
     assert.equal(model.planHost({ host_provider: null, host_reserve_percent: 20 }, options), 'Host provider: none');
