@@ -16,14 +16,6 @@ const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 const VERIFIER_FILES = ['package.json', 'Makefile', 'pubspec.yaml'];
 const READ_LIMIT = 1024 * 1024;
 
-async function runnerConfig() {
-    if (!vscode.workspace.isTrusted || vscode.env.remoteName || process.platform === 'win32') {
-        throw new Error('Open a trusted local workspace in VS Code on macOS or Linux.');
-    }
-    const settings = vscode.workspace.getConfiguration(SETTINGS);
-    return locateRunner(settings.get('pythonPath'), settings.get('runnerPath'));
-}
-
 async function workspacePaths() {
     const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
     return Promise.all(folders.map(folder => fsp.realpath(folder.uri.fsPath)));
@@ -429,6 +421,34 @@ function activate(context) {
         void vscode.window.showErrorMessage(message, 'Show Logs').then(choice => {
             if (choice) output.show(true);
         });
+    }
+
+    const bundledRunner = path.join(context.extensionPath, 'bundled-runner', 'orchestrator_job.py');
+    let announcedRunner;
+    const warnedInstalls = new Set();
+
+    async function runnerConfig() {
+        if (!vscode.workspace.isTrusted || vscode.env.remoteName || process.platform === 'win32') {
+            throw new Error('Open a trusted local workspace in VS Code on macOS or Linux.');
+        }
+        const settings = vscode.workspace.getConfiguration(SETTINGS);
+        const runner = await locateRunner(settings.get('pythonPath'), settings.get('runnerPath'), bundledRunner);
+        const version = runner.version ?? 'unknown version';
+        const label = `${runner.script} (${version}, ${runner.source})`;
+        if (label !== announcedRunner) {
+            announcedRunner = label;
+            output.info(`Runner: ${label}`);
+        }
+        for (const install of runner.olderInstalls) {
+            const key = `${install.script}\0${install.version}`;
+            if (warnedInstalls.has(key)) continue;
+            warnedInstalls.add(key);
+            const message = `The orchestrator skill at ${path.dirname(install.script)} is ${install.version ?? 'an older version'}. ` +
+                `The extension uses ${version}. Run install.sh again to update the skill for the terminal.`;
+            output.warn(message);
+            void vscode.window.showWarningMessage(message);
+        }
+        return runner;
     }
 
     function updateStatus() {

@@ -148,8 +148,10 @@
     }
   },
   "scripts": {
-    "check": "node --check extension.js && node --check runner.js && node --check model.js",
-    "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js",
+    "check": "node --check extension.js && node --check runner.js && node --check model.js && node --check scripts/bundle-runner.js && node --check scripts/check-package.js",
+    "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js test/package.test.js",
+    "vscode:prepublish": "node scripts/bundle-runner.js",
+    "check-package": "node scripts/check-package.js",
     "package": "npx @vscode/vsce package --no-dependencies"
   }
 }

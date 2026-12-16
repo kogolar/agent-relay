@@ -13,33 +13,136 @@ const OUTPUT_LIMIT = 16 * 1024 * 1024;
 
 /**
  * @typedef {{ python: string, script: string }} Runner
+ * @typedef {'setting' | 'installed' | 'bundled'} RunnerSource
+ * @typedef {{ script: string, version: string | null }} RunnerInstall
+ * @typedef {Runner & { version: string | null, source: RunnerSource, olderInstalls: RunnerInstall[] }} LocatedRunner
  * @typedef {import('./model').JobOptions} JobOptions
  */
 
-/** @param {string} python @param {string | undefined} configuredPath @returns {Promise<Runner>} */
-async function locateRunner(python, configuredPath) {
-    const home = os.homedir();
-    const candidates = configuredPath ? [configuredPath] : [
-        path.join(home, '.agents/skills/model-orchestrator/scripts/orchestrator_job.py'),
-        path.join(home, '.claude/skills/model-orchestrator/scripts/orchestrator_job.py'),
-        path.join(home, '.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts/orchestrator_job.py'),
+const RUNNER_FILE = 'orchestrator_job.py';
+// The file that holds RUNNER_VERSION. A `git pull` in a symlinked install can change it alone.
+const VERSION_FILE = 'runtime_state.py';
+
+/** @param {string} home @returns {string[]} The skill installs, in the order install.sh documents them. */
+function installedRunnerPaths(home = os.homedir()) {
+    return [
+        path.join(home, '.agents/skills/model-orchestrator/scripts', RUNNER_FILE),
+        path.join(home, '.claude/skills/model-orchestrator/scripts', RUNNER_FILE),
+        path.join(home, '.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts', RUNNER_FILE),
     ];
-    for (const script of candidates) {
-        if (!path.isAbsolute(script)) {
+}
+
+/** @param {string} script @returns {Promise<number | null>} A change stamp, or null when the runner is absent. */
+async function runnerStamp(script) {
+    try {
+        const stat = await fs.stat(script);
+        if (!stat.isFile()) return null;
+        let stamp = stat.mtimeMs;
+        try {
+            stamp = Math.max(stamp, (await fs.stat(path.join(path.dirname(script), VERSION_FILE))).mtimeMs);
+        } catch (error) {
+            if (/** @type {NodeJS.ErrnoException} */ (error).code !== 'ENOENT') throw error;
+        }
+        return stamp;
+    } catch (error) {
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return null;
+        throw new Error(`Check the permissions for the runner at ${script}.`, { cause: error });
+    }
+}
+
+/** @param {string} value */
+function parseVersion(value) {
+    const match = /^(\d+)\.(\d+)\.(\d+)$/.exec(value);
+    return match ? match.slice(1).map(Number) : null;
+}
+
+/**
+ * Compare two runner versions. An unknown version (null) is older than all known versions,
+ * because runners before 1.1.0 have no --version flag.
+ * @param {string | null} a @param {string | null} b
+ */
+function compareVersions(a, b) {
+    const left = a === null ? null : parseVersion(a);
+    const right = b === null ? null : parseVersion(b);
+    if (!left || !right) return (left ? 1 : 0) - (right ? 1 : 0);
+    for (let i = 0; i < 3; i++) {
+        if (left[i] !== right[i]) return left[i] - right[i];
+    }
+    return 0;
+}
+
+/** @type {Map<string, { stamp: number, version: string | null }>} */
+const versionCache = new Map();
+
+/**
+ * Ask a runner for its version. Cached for each Python, script, and change stamp, because the
+ * Jobs view locates the runner on each refresh.
+ * @param {string} python @param {string} script @param {number} stamp @returns {Promise<string | null>}
+ */
+async function runnerVersion(python, script, stamp) {
+    const key = `${python}\0${script}`;
+    const cached = versionCache.get(key);
+    if (cached && cached.stamp === stamp) return cached.version;
+    let stdout;
+    try {
+        ({ stdout } = await execute(python, [script, '--version'], { cwd: os.homedir(), timeout: 10_000 }));
+    } catch (error) {
+        const failure = /** @type {NodeJS.ErrnoException & { killed?: boolean }} */ (error);
+        if (failure.code === 'ENOENT') {
+            throw new Error('Could not start Python. Check Model Orchestrator: Python Path.', { cause: error });
+        }
+        // A slow start is not a version. Ask again on the next refresh.
+        if (failure.killed) return null;
+        // A runner before 1.1.0 exits with code 2 for the unknown flag. A broken install also fails.
+        // Both count as unknown, so that they lose to a runner that reports its version.
+        stdout = '';
+    }
+    let version = null;
+    try {
+        const data = JSON.parse(stdout);
+        if (typeof data?.runner === 'string' && parseVersion(data.runner)) version = data.runner;
+    } catch {
+        // Output that is not JSON comes from a runner without the flag: the version is unknown.
+    }
+    versionCache.set(key, { stamp, version });
+    return version;
+}
+
+/**
+ * Select the runner. The Runner Path setting always wins. Otherwise the newest of the skill
+ * installs and the runner bundled with the extension wins. On a tie an installed runner wins,
+ * so that the terminal and the extension use the same files.
+ * @param {string} python @param {string | undefined} configuredPath @param {string | undefined} bundledScript
+ * @param {{ home?: string }} [options]
+ * @returns {Promise<LocatedRunner>}
+ */
+async function locateRunner(python, configuredPath, bundledScript, { home = os.homedir() } = {}) {
+    if (configuredPath) {
+        if (!path.isAbsolute(configuredPath)) {
             throw new Error('Set Model Orchestrator: Runner Path to an absolute path.');
         }
-        try {
-            if ((await fs.stat(script)).isFile()) {
-                return { python, script };
-            }
-        } catch (error) {
-            const code = /** @type {NodeJS.ErrnoException} */ (error).code;
-            if (code !== 'ENOENT' && code !== 'ENOTDIR') {
-                throw new Error('Check permissions for Model Orchestrator: Runner Path.', { cause: error });
-            }
-        }
+        const stamp = await runnerStamp(configuredPath);
+        if (stamp === null) throw new Error('Model Orchestrator: Runner Path does not name a runner file.');
+        const version = await runnerVersion(python, configuredPath, stamp);
+        return { python, script: configuredPath, version, source: 'setting', olderInstalls: [] };
     }
-    throw new Error('Install the orchestrator or set Model Orchestrator: Runner Path.');
+    /** @type {(RunnerInstall & { source: RunnerSource })[]} */
+    const found = [];
+    const candidates = [
+        ...installedRunnerPaths(home).map(script => ({ script, source: /** @type {RunnerSource} */ ('installed') })),
+        ...(bundledScript ? [{ script: bundledScript, source: /** @type {RunnerSource} */ ('bundled') }] : []),
+    ];
+    for (const { script, source } of candidates) {
+        const stamp = await runnerStamp(script);
+        if (stamp !== null) found.push({ script, source, version: await runnerVersion(python, script, stamp) });
+    }
+    if (!found.length) throw new Error('Install the orchestrator or set Model Orchestrator: Runner Path.');
+    const chosen = found.reduce((best, next) => compareVersions(next.version, best.version) > 0 ? next : best);
+    const olderInstalls = found
+        .filter(item => item.source === 'installed' && compareVersions(item.version, chosen.version) < 0)
+        .map(({ script, version }) => ({ script, version }));
+    return { python, script: chosen.script, version: chosen.version, source: chosen.source, olderInstalls };
 }
 
 /**
@@ -243,5 +346,6 @@ function follow(runner, args, onRecord) {
 }
 
 module.exports = {
-    containsPath, dispatchArgs, follow, jobsDirectory, locateRunner, parseVerifier, resolveChangedFile, run, start,
+    compareVersions, containsPath, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
+    parseVerifier, resolveChangedFile, run, start,
 };

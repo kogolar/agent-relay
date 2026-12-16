@@ -117,3 +117,93 @@ test('finds the job folder the same way as the runner', () => {
     assert.equal(jobsDirectory({ AGY_ORCHESTRATOR_CACHE_DIR: '~/cache' }, '/home/user'), '/home/user/cache/jobs');
     assert.equal(jobsDirectory({ AGY_ORCHESTRATOR_CACHE_DIR: '/tmp/c/../d' }, '/home/user'), '/tmp/d/jobs');
 });
+
+/** Write a fake runner that reports `version`, or exits 2 like a runner before 1.1.0 when version is null. */
+async function fakeRunner(script, version) {
+    await fs.mkdir(path.dirname(script), { recursive: true });
+    const body = version === null
+        ? 'import sys\nsys.exit(2)\n'
+        : `import json\nprint(json.dumps({"runner": ${JSON.stringify(version)}, "cache_format": 1}))\n`;
+    await fs.writeFile(script, body);
+}
+
+async function withHome(callback) {
+    const home = await fs.mkdtemp(path.join(os.tmpdir(), 'orchestrator-home-'));
+    try {
+        const { installedRunnerPaths } = require('../runner');
+        const [agents, claude] = installedRunnerPaths(home);
+        await callback({ home, agents, claude, bundled: path.join(home, 'extension/bundled-runner/orchestrator_job.py') });
+    } finally {
+        await fs.rm(home, { recursive: true, force: true });
+    }
+}
+
+test('compares runner versions and puts unknown versions first', () => {
+    const { compareVersions } = require('../runner');
+    assert.ok(compareVersions('1.10.0', '1.9.9') > 0);
+    assert.ok(compareVersions('1.1.0', '1.1.1') < 0);
+    assert.equal(compareVersions('1.1.0', '1.1.0'), 0);
+    assert.ok(compareVersions(null, '0.0.1') < 0);
+    assert.equal(compareVersions(null, null), 0);
+});
+
+test('uses the newest runner and reports older skill installs', () => withHome(async ({ home, claude, bundled }) => {
+    const { locateRunner } = require('../runner');
+    await fakeRunner(claude, '1.0.5');
+    await fakeRunner(bundled, '1.2.0');
+    const runner = await locateRunner('python3', undefined, bundled, { home });
+    assert.equal(runner.script, bundled);
+    assert.equal(runner.source, 'bundled');
+    assert.equal(runner.version, '1.2.0');
+    assert.deepEqual(runner.olderInstalls, [{ script: claude, version: '1.0.5' }]);
+}));
+
+test('prefers an installed runner when it is as new as the bundled one', () => withHome(async ({ home, agents, bundled }) => {
+    const { locateRunner } = require('../runner');
+    await fakeRunner(agents, '1.2.0');
+    await fakeRunner(bundled, '1.2.0');
+    const runner = await locateRunner('python3', undefined, bundled, { home });
+    assert.equal(runner.script, agents);
+    assert.equal(runner.source, 'installed');
+    assert.deepEqual(runner.olderInstalls, []);
+}));
+
+test('a runner without a version or a broken install loses to a runner with a version', () => withHome(async ({ home, agents, claude, bundled }) => {
+    const { locateRunner } = require('../runner');
+    await fakeRunner(agents, null);
+    await fs.mkdir(path.dirname(claude), { recursive: true });
+    await fs.writeFile(claude, 'raise SystemExit("broken")\n');
+    await fakeRunner(bundled, '1.1.0');
+    const runner = await locateRunner('python3', undefined, bundled, { home });
+    assert.equal(runner.script, bundled);
+    assert.deepEqual(runner.olderInstalls, [{ script: agents, version: null }, { script: claude, version: null }]);
+}));
+
+test('the Runner Path setting wins over a newer runner', () => withHome(async ({ home, claude, bundled }) => {
+    const { locateRunner } = require('../runner');
+    await fakeRunner(claude, '1.0.0');
+    await fakeRunner(bundled, '9.0.0');
+    const runner = await locateRunner('python3', claude, bundled, { home });
+    assert.equal(runner.script, claude);
+    assert.equal(runner.source, 'setting');
+    await assert.rejects(locateRunner('python3', 'relative/orchestrator_job.py', bundled, { home }), /absolute path/);
+    await assert.rejects(locateRunner('python3', path.join(home, 'missing.py'), bundled, { home }), /does not name a runner/);
+}));
+
+test('reports a missing runner and a missing Python', () => withHome(async ({ home, bundled }) => {
+    const { locateRunner } = require('../runner');
+    await assert.rejects(locateRunner('python3', undefined, bundled, { home }), /Install the orchestrator/);
+    await fakeRunner(bundled, '1.1.0');
+    await assert.rejects(locateRunner(path.join(home, 'no-python'), undefined, bundled, { home }), /Could not start Python/);
+}));
+
+test('asks the runner again after its version file changes', () => withHome(async ({ home, claude }) => {
+    const { locateRunner } = require('../runner');
+    await fakeRunner(claude, '1.1.0');
+    assert.equal((await locateRunner('python3', undefined, undefined, { home })).version, '1.1.0');
+    await fakeRunner(claude, '1.3.0');
+    const later = new Date(Date.now() + 5000);
+    await fs.writeFile(path.join(path.dirname(claude), 'runtime_state.py'), '');
+    await fs.utimes(path.join(path.dirname(claude), 'runtime_state.py'), later, later);
+    assert.equal((await locateRunner('python3', undefined, undefined, { home })).version, '1.3.0');
+}));
