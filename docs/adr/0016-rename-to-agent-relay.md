@@ -11,7 +11,7 @@ The project was called "Model Orchestrator", with the slug `model-orchestrator`.
 ## Decision
 
 1. The product name is **Relay**. The slug is `agent-relay`.
-2. The VS Code extension ID is `kogolar.agent-relay`. Its display name is "Relay: Route Coding Tasks to Claude, Codex & Gemini".
+2. The VS Code extension ID is `kogolar.relay-agents`. (Amended 2026-12-16: the Marketplace refused `agent-relay`, because another publisher already has an extension with that name. Extension names must be unique across the whole Marketplace. Only the extension name changed. The repo, the skill and the `agentRelay` keys keep `agent-relay`.) Its display name is "Relay: Route Coding Tasks to Claude, Codex & Gemini".
 3. Commands, the view container, the view and the settings use the prefix `agentRelay`.
 4. The skill folder is `skills/agent-relay`. `plugin.json` and `install.sh` use `agent-relay`, so the install paths are `~/.gemini/config/plugins/agent-relay`, `~/.claude/skills/agent-relay` and `~/.agents/skills/agent-relay`.
 5. The GitHub repository becomes `kogolar/agent-relay`. The links in the repo already use that name.

@@ -2,7 +2,7 @@
 
 ## 1.0.0
 
-- Rename the extension to **Relay** with the new ID `kogolar.agent-relay`. Commands, the view and settings now use the `agentRelay` prefix. Settings under `modelOrchestrator` do not carry over: set them again.
+- Rename the extension to **Relay** with the new ID `kogolar.relay-agents`. Commands, the view and settings now use the `agentRelay` prefix. Settings under `modelOrchestrator` do not carry over: set them again.
 - Include the orchestrator runner in the extension. You do not have to install it separately, and an extension update also updates the runner.
 - Use the newest runner from the skill installs and the included runner. The **Runner Path** setting still wins. The output channel shows the runner that the extension uses.
 - Show a warning when a skill install for the terminal is older than the runner that the extension uses.

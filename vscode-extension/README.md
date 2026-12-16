@@ -33,7 +33,7 @@ You do not have to install the Relay runner. The extension includes it.
 Search for **Relay** in the Extensions view, or run this command:
 
 ```sh
-code --install-extension kogolar.agent-relay
+code --install-extension kogolar.relay-agents
 ```
 
 Then select the **Relay** icon in the Activity Bar.

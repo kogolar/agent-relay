@@ -22,7 +22,7 @@ async function waitForJob(runner, predicate) {
 async function run() {
     const phase = process.env.ORCHESTRATOR_EXTENSION_TEST_PHASE;
     assert.ok(['restricted', 'start', 'cancel'].includes(phase), 'Select a smoke test phase.');
-    const extension = vscode.extensions.getExtension('kogolar.agent-relay');
+    const extension = vscode.extensions.getExtension('kogolar.relay-agents');
     if (phase === 'restricted') {
         assert.equal(vscode.workspace.isTrusted, false);
         assert.ok(!extension?.isActive, 'The orchestrator must stay inactive in Restricted Mode.');
