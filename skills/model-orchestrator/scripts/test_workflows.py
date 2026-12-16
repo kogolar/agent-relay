@@ -305,6 +305,19 @@ class WorkflowTests(test_execution.ExecutionFixture):
         view = dashboard.snapshot(5, {"<test>": {}})
         self.assertIn("&lt;test&gt;", dashboard.html_report(view))
 
+    def test_html_snapshot_labels_and_escapes_rows(self) -> None:
+        view = {"stamp": "2026-01-01 00:00 UTC", "total": 1,
+                "counts": {"Active": 0, "For review": 1, "Accepted": 0, "Stopped": 0},
+                "providers": {"claude": 1}, "cooldowns": [],
+                "rows": [("a" * 32, "ui_prototype", "__ROWS__<b>", "high", "awaiting_acceptance",
+                          "1", "2.0s", "—")]}
+        report = dashboard.html_report(view)
+        self.assertNotRegex(report, r"__(STAMP|TOTAL|SHOWN|CARDS|PROVIDERS|COOLDOWNS|HEADERS)__")
+        self.assertIn("__ROWS__&lt;b&gt;", report)
+        self.assertIn('<span class="pill" data-tone="review">Needs review</span>', report)
+        self.assertIn(">Ui prototype<", report)
+        self.assertIn("None. Every provider is available.", report)
+
     def test_live_dashboard_follows_existing_jobs(self) -> None:
         legacy = Job(task="coding")
         with legacy.track():

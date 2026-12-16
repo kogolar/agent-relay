@@ -84,65 +84,63 @@ def terminal(view: dict[str, Any]) -> str:
     return "\n".join(lines)
 
 
+STATUS_NAMES = {
+    "planned": "Planned", "running": "Running", "verifying": "Verifying", "retry_pending": "Retry pending",
+    "awaiting_acceptance": "Needs review", "completed": "Approved", "rejected": "Rejected",
+    "waiting_for_approval": "Waiting for approval", "authentication_required": "Sign-in required",
+    "quota_blocked": "Quota blocked", "budget_blocked": "Budget blocked", "timed_out": "Timed out",
+}
+# (count key, card title, tone, hint). Titles match the live dashboard wording.
+SNAPSHOT_CARDS = (
+    ("Active", "Active", "active", "Planned, running, or verifying"),
+    ("For review", "Needs review", "review", "Finished and waiting for your decision"),
+    ("Accepted", "Approved", "accepted", "Results you approved"),
+    ("Stopped", "Stopped", "stopped", "Rejected, blocked, or failed"),
+)
+
+
+def readable(value: str) -> str:
+    return STATUS_NAMES.get(value) or value.replace("_", " ").capitalize()
+
+
+def status_tone(status: str) -> str:
+    if status in ACTIVE:
+        return "active"
+    return {"completed": "accepted", "awaiting_acceptance": "review"}.get(status, "stopped")
+
+
 def html_report(view: dict[str, Any]) -> str:
-    cards = "".join(f"<article>{label}<strong>{count}</strong></article>"
-                    for label, count in view["counts"].items())
-    providers = "".join(f'<li>{escape(name)} <meter min="0" max="{view["total"]}" value="{count}"></meter> '
-                        f'{count}</li>' for name, count in sorted(view["providers"].items()))
-    headers = "".join(f'<th scope="col">{label}</th>' for label in HEADERS)
+    cards = "".join(
+        f'<div class="total" data-tone="{tone}"><span class="total-label">{title}</span>'
+        f'<strong>{view["counts"][key]}</strong><span class="total-hint">{hint}</span></div>'
+        for key, title, tone, hint in SNAPSHOT_CARDS)
+    most = max(view["providers"].values(), default=0) or 1
+    providers = "".join(
+        f'<li><span>{escape(name)}</span><span class="bar" aria-hidden="true">'
+        f'<i style="width:{100 * count / most:.1f}%"></i></span><span>{count}</span></li>'
+        for name, count in sorted(view["providers"].items())) or '<li class="muted">No jobs yet.</li>'
+    cooldowns = "".join(f'<span class="chip">{escape(name)}</span>' for name in view["cooldowns"]) \
+        or '<p class="muted">None. Every provider is available.</p>'
     body = []
     for row in view["rows"]:
-        cells = "".join(f'<td data-label="{label}">{escape(value)}</td>' for label, value in zip(HEADERS, row))
-        body.append("<tr>" + cells + "</tr>")
-    return """<!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Model Orchestrator · Jobs</title><link rel="icon" href="data:,">
-<style>
-*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#172c30;font:15px/1.5 system-ui,sans-serif}
-main{width:min(1360px,94%);margin:38px auto}header,section,ul{display:flex;align-items:center;
-gap:16px;flex-wrap:wrap}header,section{justify-content:space-between}small{color:#496261}
-h1,h2{line-height:1.2;letter-spacing:-.035em;margin:8px 0 16px}h1{font-size:clamp(28px,5vw,44px)}
-h2{font-size:22px}header b{font:600 12px monospace;letter-spacing:.14em;color:#116958}
-.grid{display:grid;grid-template-columns:repeat(4,1fr);gap:12px;margin:18px 0}
-article,.table{border:1px solid #d5dfdc;background:white;border-radius:14px;overflow:auto}
-article{padding:18px;color:#425853}article:first-child{background:#12483e;color:white}
-strong{font-size:34px;display:block;font-variant-numeric:tabular-nums}ul{padding:0;list-style:none}
-meter{accent-color:#147857;margin:0 6px}section{margin-top:30px}
-input,select{background:white;border:1px solid #b5c8c0;border-radius:8px;padding:10px;font:inherit;width:min(100%,360px)}
-table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap}td,th{padding:14px 16px;
-border-bottom:1px solid #e6ece9}th{font-size:12px;background:#e6eeeb}td:first-child{font:12px monospace;
-max-width:16ch;overflow:hidden;text-overflow:ellipsis}td:first-child:hover,td:first-child:focus{max-width:none}
-td:nth-child(5){color:#146257;font-weight:600}tr:hover{background:#f4faf7}
-@media(max-width:850px){
-.grid{grid-template-columns:1fr 1fr}main{margin:20px auto}article{padding:12px}
-table,tbody,tr:not([hidden]){display:block}thead{position:absolute;clip-path:inset(100%)}
-tr{padding:10px 0;border-bottom:3px solid #d5dfdc}td,td:first-child{display:grid;grid-template-columns:6rem 1fr;
-align-items:center;padding:5px 12px;max-width:none;white-space:normal;overflow-wrap:anywhere;border:0}
-td:before{content:attr(data-label);font:500 13px system-ui;color:#496261}
-td:first-child{background:#e6eeeb;margin-bottom:8px}input{width:100%}section{gap:0}
-}
-</style></head><body><main>""" + f"""
-<header><div><b>MODEL ORCHESTRATOR</b><h1>Job overview</h1></div><small id="stamp">Local snapshot · {view['stamp']}</small></header>
-<div class="grid">{cards}</div>
-<ul id="providers">{providers}</ul>
-<p id="cooldowns">Providers on cooldown · {escape(', '.join(view['cooldowns']) or 'none')}</p>
-<section><h2>Recent jobs</h2><input id="filter" type="search" aria-label="Filter jobs" placeholder="Filter by model, ID or status"></section>
-<p id="count" aria-live="polite">{len(body)} of {view['total']} jobs</p>
-<div class="table" tabindex="0"><table><thead><tr>{headers}</tr></thead><tbody>{''.join(body)}</tbody></table></div>
-""" + """</main><script>
-const search=document.querySelector('#filter'), table=document.querySelector('tbody');
-let rows=[...table.rows], total=Number(document.querySelector('#count').textContent.split(' of ')[1]);
-for(const row of rows) row.cells[0].tabIndex=0;
-function filterJobs(){
- const q=search.value.toLowerCase().trim();
- for(const row of rows) row.hidden=!row.textContent.toLowerCase().includes(q);
- const n=rows.filter(r=>!r.hidden).length;
- const count=q?n+(n===1?' matching job':' matching jobs'):`${n} of ${total} jobs`;
- const label=document.querySelector('#count');
- if(label.textContent!==count) label.textContent=count;
-}
-search.addEventListener('input', filterJobs);
-</script></body></html>"""
+        cells = []
+        for label, value in zip(HEADERS, row):
+            if label == "Status":
+                content = f'<span class="pill" data-tone="{status_tone(value)}">{escape(readable(value))}</span>'
+            elif label == "Task":
+                content = escape(readable(value))
+            else:
+                content = escape(value)
+            cells.append(f'<td data-label="{label}">{content}</td>')
+        body.append("<tr>" + "".join(cells) + "</tr>")
+    values = {
+        "STAMP": escape(view["stamp"]), "TOTAL": str(view["total"]), "SHOWN": str(len(body)),
+        "CARDS": cards, "PROVIDERS": providers, "COOLDOWNS": cooldowns,
+        "HEADERS": "".join(f'<th scope="col">{label}</th>' for label in HEADERS), "ROWS": "".join(body),
+    }
+    template = Path(__file__).with_name("dashboard_snapshot.html").read_text(encoding="utf-8")
+    # One pass, so placeholder-like text inside job data is never expanded again.
+    return re.sub(r"__([A-Z]+)__", lambda match: values[match[1]], template)
 
 
 def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]],

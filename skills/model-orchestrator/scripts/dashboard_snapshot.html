@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Model Orchestrator · Job snapshot</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Crect width='512' height='512' rx='112' fill='%230E1A33'/%3E%3Cg fill='none' stroke='%23A9C7EE' stroke-width='24' stroke-linecap='round'%3E%3Cpath d='M146 256C206 256 196 160 256 160C316 160 306 256 366 256'/%3E%3Cpath d='M146 256C206 256 196 352 256 352C316 352 306 256 366 256'/%3E%3Cpath d='M146 256H366'/%3E%3C/g%3E%3Ccircle cx='256' cy='160' r='30' fill='%237FB2F0'/%3E%3Ccircle cx='256' cy='256' r='30' fill='%23F5A65B'/%3E%3Ccircle cx='256' cy='352' r='30' fill='%23C59BF5'/%3E%3Ccircle cx='120' cy='256' r='40' fill='%23FFFFFF'/%3E%3Ccircle cx='392' cy='256' r='40' fill='%233EE6B5'/%3E%3C/svg%3E">
+<style>
+:root{
+ --brand:#0e1a33;--brand-2:#16264a;--brand-line:#253a66;--brand-ink:#dfe8f7;--brand-muted:#9db0d0;
+ --ground:#f3f5f9;--paper:#fff;--sunken:#f7f9fc;--ink:#0e1a33;--muted:#58657d;--line:#e1e6ee;--line-strong:#cbd3df;
+ --accent:#2a64c5;--accent-bg:#e7effb;--accent-line:#b9cdee;
+ --teal:#0b7a5e;--teal-bg:#dcf4ec;--amber:#875500;--amber-bg:#fcefd9;--red:#a3323e;--red-bg:#fbe5e7;
+ --shadow:0 1px 2px #0e1a330d,0 2px 8px #0e1a330a;--radius:12px;--focus:#2a64c5;
+ font:15px/1.5 "Inter","Aptos","Segoe UI",-apple-system,"Helvetica Neue",system-ui,sans-serif;
+ color:var(--ink);background:var(--ground);-webkit-font-smoothing:antialiased
+}
+@media (prefers-color-scheme:dark){
+ :root{
+  --ground:#0a1020;--paper:#111a2d;--sunken:#0d1526;--ink:#e5ebf5;--muted:#97a5bd;--line:#212e48;--line-strong:#2e3e5e;
+  --accent:#8cb8f2;--accent-bg:#1a2b4d;--accent-line:#2f4f86;
+  --teal:#5fe0bb;--teal-bg:#103a33;--amber:#f5bf73;--amber-bg:#3a2a10;--red:#f19aa3;--red-bg:#3e1820;
+  --shadow:0 1px 2px #0006;--focus:#8cb8f2
+ }
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+body{margin:0;min-height:100vh;display:flex;flex-direction:column}
+input{font:inherit;color:inherit;border:1px solid var(--line-strong);border-radius:8px;padding:.5rem .75rem .5rem 2.1rem;background:var(--paper);width:100%}
+input:hover{border-color:var(--accent-line)}
+:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(1.45rem,3vw,1.85rem);line-height:1.2;letter-spacing:-.025em;font-weight:700}
+h2{font-size:1.08rem;line-height:1.3;letter-spacing:-.015em;font-weight:650}
+.mono{font:.84em ui-monospace,SFMono-Regular,"JetBrains Mono",Consolas,monospace}
+.icon{width:1.05em;height:1.05em;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+.muted{color:var(--muted);font-size:.85rem}
+
+.top{background:linear-gradient(180deg,var(--brand) 0%,var(--brand-2) 100%);color:var(--brand-ink);border-bottom:1px solid var(--brand-line)}
+.top-inner,main,.foot-inner{width:100%;max-width:1540px;margin:auto;padding-inline:clamp(1rem,3vw,2.5rem)}
+.top-inner{min-height:68px;display:flex;align-items:center;gap:1.25rem;flex-wrap:wrap;padding-block:.7rem}
+.brand{display:flex;align-items:center;gap:.7rem;color:white}
+.brand svg{width:36px;height:36px;flex:none;border-radius:9px;box-shadow:0 0 0 1px #ffffff1f}
+.brand-name{display:grid;line-height:1.15}
+.brand-name strong{font-size:1.02rem;font-weight:700;letter-spacing:-.02em}
+.brand-name span{font-size:.75rem;color:var(--brand-muted);letter-spacing:.06em;text-transform:uppercase;font-weight:600}
+.top-meta{display:flex;align-items:center;gap:.5rem;margin-left:auto;flex-wrap:wrap}
+.stamp{display:inline-flex;align-items:center;gap:.5rem;font-size:.8rem;color:var(--brand-muted);padding:.32rem .7rem;border:1px solid #ffffff1a;border-radius:999px;font-variant-numeric:tabular-nums}
+.stamp::before{content:"";width:.5rem;height:.5rem;border-radius:50%;background:#7fb2f0;flex:none}
+.top-link{display:inline-flex;align-items:center;gap:.4rem;padding:.38rem .7rem;border-radius:8px;color:var(--brand-ink);text-decoration:none;font-size:.85rem;font-weight:550;border:1px solid #ffffff1a}
+.top-link:hover{background:#ffffff14;color:white}
+
+main{flex:1;padding-block:1.6rem 2.5rem}
+.heading{margin-bottom:1.25rem}
+.heading p{color:var(--muted);margin-top:.3rem;max-width:80ch}
+.panel{min-width:0;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+
+.totals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:.85rem;margin:0 0 1.25rem}
+.total{position:relative;display:grid;grid-template-columns:1fr auto;align-items:center;gap:.1rem .75rem;padding:.95rem 1.1rem;
+ background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);overflow:hidden}
+.total::before{content:"";position:absolute;inset:0 auto 0 0;width:4px;background:var(--tone)}
+.total[data-tone="active"]{--tone:var(--accent)}
+.total[data-tone="review"]{--tone:var(--amber)}
+.total[data-tone="accepted"]{--tone:var(--teal)}
+.total[data-tone="stopped"]{--tone:var(--red)}
+.total-label{font-weight:650;font-size:.9rem}
+.total-hint{grid-column:1;font-size:.78rem;color:var(--muted)}
+.total strong{grid-row:1/3;grid-column:2;font-size:1.7rem;font-weight:700;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+
+.overview{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:1.25rem;margin-bottom:1.25rem}
+.overview .panel{padding:1.1rem 1.2rem}
+.overview h2{margin-bottom:.8rem}
+.bars{list-style:none;margin:0;padding:0;display:grid;gap:.55rem}
+.bars li{display:grid;grid-template-columns:minmax(5rem,9rem) 1fr 3rem;align-items:center;gap:.75rem;font-size:.9rem}
+.bars span:first-child{font-weight:600}
+.bar{height:.5rem;border-radius:999px;background:var(--sunken);border:1px solid var(--line);overflow:hidden}
+.bar i{display:block;height:100%;background:var(--accent);border-radius:inherit}
+.bars span:last-child{text-align:right;font-variant-numeric:tabular-nums;color:var(--muted)}
+.chips{display:flex;flex-wrap:wrap;gap:.45rem}
+.chip{display:inline-flex;align-items:center;gap:.38rem;padding:.2rem .6rem;border-radius:999px;background:var(--amber-bg);color:var(--amber);font-size:.8rem;font-weight:650}
+.chip::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor}
+
+.toolbar{display:flex;align-items:center;justify-content:space-between;gap:.75rem;flex-wrap:wrap;padding:.9rem 1.1rem;border-bottom:1px solid var(--line)}
+.search-box{position:relative;display:block;flex:0 1 26rem}
+.search-box .icon{position:absolute;left:.7rem;top:50%;transform:translateY(-50%);color:var(--muted);pointer-events:none}
+.table-wrap{position:relative;overflow:auto}
+table{width:100%;border-collapse:collapse;text-align:left;font-size:.9rem}
+th,td{border-bottom:1px solid var(--line);padding:.65rem 1.1rem;vertical-align:middle;white-space:nowrap}
+th{background:var(--sunken);font-size:.72rem;font-weight:650;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+tbody tr:hover td{background:var(--sunken)}
+td:first-child{font:.8rem ui-monospace,SFMono-Regular,Consolas,monospace;color:var(--muted);max-width:12ch;overflow:hidden;text-overflow:ellipsis}
+td:first-child:hover,td:first-child:focus{max-width:none}
+td:nth-child(2){font-weight:650}
+td:nth-child(7){font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.84rem}
+td:last-child{white-space:normal;color:var(--muted);min-width:12rem}
+.pill{display:inline-flex;align-items:center;gap:.38rem;padding:.18rem .55rem;border-radius:999px;font-size:.75rem;font-weight:650;white-space:nowrap}
+.pill::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor;flex:none}
+.pill[data-tone="active"]{background:var(--accent-bg);color:var(--accent)}
+.pill[data-tone="accepted"]{background:var(--teal-bg);color:var(--teal)}
+.pill[data-tone="review"]{background:var(--amber-bg);color:var(--amber)}
+.pill[data-tone="stopped"]{background:var(--red-bg);color:var(--red)}
+.empty{padding:1.25rem 1.1rem;color:var(--muted)}
+
+.foot{border-top:1px solid var(--line);background:var(--paper);color:var(--muted);font-size:.85rem}
+.foot-inner{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding-block:1.1rem}
+.foot-brand{display:flex;align-items:center;gap:.6rem}
+.foot-brand svg{width:24px;height:24px;border-radius:6px;flex:none}
+.foot-brand strong{color:var(--ink);font-weight:650}
+.foot-links{display:flex;gap:1.1rem;flex-wrap:wrap}
+.foot-links a{color:var(--muted);text-decoration:none;display:inline-flex;align-items:center;gap:.35rem}
+.foot-links a:hover{color:var(--accent)}
+
+@media(max-width:1180px){.totals{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:980px){.overview{grid-template-columns:1fr}.top-meta{margin-left:0;width:100%}}
+@media(max-width:850px){
+ .totals{gap:.6rem}.total-hint{display:none}.total strong{font-size:1.4rem}
+ .top-link span{display:none}
+ table,tbody,tr:not([hidden]){display:block}
+ thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(100%)}
+ td .pill{justify-self:start}
+ tr{padding:.6rem 0;border-bottom:1px solid var(--line-strong)}
+ td,td:first-child,td:last-child{display:grid;grid-template-columns:6rem 1fr;align-items:center;gap:.5rem;padding:.3rem 1.1rem;
+  max-width:none;min-width:0;white-space:normal;overflow-wrap:anywhere;border:0}
+ td::before{content:attr(data-label);font:600 .72rem system-ui,sans-serif;color:var(--muted);text-transform:uppercase;letter-spacing:.05em}
+ tbody tr:hover td{background:transparent}
+ .bars li{grid-template-columns:minmax(4rem,7rem) 1fr 2.5rem}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+ <symbol id="logo" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#0E1A33"/>
+  <g fill="none" stroke="#A9C7EE" stroke-width="22" stroke-linecap="round">
+   <path d="M146 256 C206 256 196 160 256 160 C316 160 306 256 366 256"/>
+   <path d="M146 256 C206 256 196 352 256 352 C316 352 306 256 366 256"/>
+   <path d="M146 256 H366"/>
+  </g>
+  <circle cx="256" cy="160" r="28" fill="#7FB2F0"/>
+  <circle cx="256" cy="256" r="28" fill="#F5A65B"/>
+  <circle cx="256" cy="352" r="28" fill="#C59BF5"/>
+  <circle cx="120" cy="256" r="36" fill="#FFFFFF"/>
+  <circle cx="392" cy="256" r="36" fill="#3EE6B5"/>
+ </symbol>
+ <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="6.5"/><path d="m20 20-4.2-4.2"/></symbol>
+ <symbol id="i-github" viewBox="0 0 24 24"><path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/></symbol>
+ <symbol id="i-issue" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="1.5"/></symbol>
+ <symbol id="i-book" viewBox="0 0 24 24"><path d="M4 5a2 2 0 0 1 2-2h13v16H6a2 2 0 0 0-2 2V5Z"/><path d="M4 19a2 2 0 0 1 2-2h13"/></symbol>
+ <symbol id="i-license" viewBox="0 0 24 24"><path d="M12 3v18M5 7h14M5 7l-2.5 6a3 3 0 0 0 5 0L5 7ZM19 7l-2.5 6a3 3 0 0 0 5 0L19 7ZM8 21h8"/></symbol>
+</svg>
+<header class="top">
+ <div class="top-inner">
+  <div class="brand">
+   <svg role="img" aria-label="Model Orchestrator logo"><use href="#logo"/></svg>
+   <span class="brand-name"><strong>Model Orchestrator</strong><span>Job snapshot</span></span>
+  </div>
+  <div class="top-meta">
+   <span class="stamp" id="stamp">Saved __STAMP__</span>
+   <a class="top-link" aria-label="GitHub repository" href="https://github.com/Kogolar/model-orchestrator" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg><span>GitHub</span></a>
+   <a class="top-link" aria-label="Report an issue on GitHub" href="https://github.com/Kogolar/model-orchestrator/issues" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-issue"/></svg><span>Report an issue</span></a>
+  </div>
+ </div>
+</header>
+<main>
+ <div class="heading">
+  <h1>Job overview</h1>
+  <p>An offline snapshot of __TOTAL__ local jobs. It does not update. Run <span class="mono">dashboard --live</span> to follow jobs as they run.</p>
+ </div>
+ <div class="totals">__CARDS__</div>
+ <div class="overview">
+  <section class="panel" aria-labelledby="providers-title">
+   <h2 id="providers-title">Jobs by provider</h2>
+   <ul class="bars" id="providers">__PROVIDERS__</ul>
+  </section>
+  <section class="panel" aria-labelledby="cooldowns-title">
+   <h2 id="cooldowns-title">Providers on cooldown</h2>
+   <div class="chips" id="cooldowns">__COOLDOWNS__</div>
+  </section>
+ </div>
+ <section class="panel" aria-labelledby="jobs-title">
+  <div class="toolbar">
+   <div><h2 id="jobs-title">Recent jobs</h2><p class="muted" id="count" aria-live="polite">__SHOWN__ of __TOTAL__ jobs</p></div>
+   <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="filter" type="search" aria-label="Filter jobs" placeholder="Filter by model, ID, or status"></span>
+  </div>
+  <div class="table-wrap" tabindex="0"><table><thead><tr>__HEADERS__</tr></thead><tbody>__ROWS__</tbody></table></div>
+  <p class="empty" id="empty" hidden>No jobs match this filter.</p>
+ </section>
+</main>
+<footer class="foot">
+ <div class="foot-inner">
+  <div class="foot-brand">
+   <svg aria-hidden="true"><use href="#logo"/></svg>
+   <span><strong>Model Orchestrator</strong> · Made from the local cache. It contains no prompts or file paths.</span>
+  </div>
+  <nav class="foot-links" aria-label="Project links">
+   <a href="https://github.com/Kogolar/model-orchestrator" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>Repository</a>
+   <a href="https://github.com/Kogolar/model-orchestrator#readme" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Documentation</a>
+   <a href="https://github.com/Kogolar/model-orchestrator/issues" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-issue"/></svg>Issues</a>
+   <a href="https://github.com/Kogolar/model-orchestrator/blob/main/LICENSE" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-license"/></svg>License</a>
+  </nav>
+ </div>
+</footer>
+<script>
+const search = document.querySelector('#filter');
+const rows = [...document.querySelector('tbody').rows];
+const counter = document.querySelector('#count');
+const initial = counter.textContent;
+for (const row of rows) row.cells[0].tabIndex = 0;
+search.addEventListener('input', () => {
+ const query = search.value.toLowerCase().trim();
+ for (const row of rows) row.hidden = !row.textContent.toLowerCase().includes(query);
+ const shown = rows.filter(row => !row.hidden).length;
+ const text = query ? shown + (shown === 1 ? ' matching job' : ' matching jobs') : initial;
+ if (counter.textContent !== text) counter.textContent = text;
+ document.querySelector('#empty').hidden = shown > 0;
+});
+</script>
+</body>
+</html>
