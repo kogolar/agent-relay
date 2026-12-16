@@ -1289,8 +1289,10 @@ def extract_run_diagnostics(
 
 
 # Options that continue a session or replace the result schema and output format of the runner.
+# The short form includes Claude boolean options that are grouped before -r or -c.
 CONTINUATION_OR_OUTPUT_FLAG = re.compile(
-    r"(?:--(?:resume|continue|json-schema|output-schema|output-format)(?:=.*)?|-[rc].*)", re.DOTALL)
+    r"(?:--(?:resume|continue|from-pr|fork-session|teleport|json-schema|output-schema|output-format)(?:=.*)?"
+    r"|-[pdvh]*[rc].*)", re.DOTALL)
 
 
 def continuation_or_output_flags(provider: str, args: list[str]) -> list[str]:
@@ -1312,6 +1314,11 @@ def check_result_jobs(specs: list[dict[str, Any]], sources: dict[str, list[str]]
         flags = continuation_or_output_flags(provider, normalize_str_list(spec.get("extra_args")))
         if flags:
             raise ValueError(f"Job {key} passes or receives results. Remove these arguments: {', '.join(flags)}")
+        if provider == "claude":
+            # Each tool entry is a separate argument, so the CLI reads a leading hyphen as an option.
+            for field in ("allowed_tools", "disallowed_tools"):
+                if any(tool.startswith("-") for tool in normalize_str_list(spec.get(field))):
+                    raise ValueError(f"Job {key} passes or receives results. {field} cannot contain options.")
 
 
 def execution_settings(provider: str, model: str | None, effort: str | None,

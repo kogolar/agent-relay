@@ -278,7 +278,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def test_producer_and_consumer_reject_continuation_and_output_flags(self) -> None:
         forms = [("claude", [flag]) for flag in (
             "--resume", "--resume=x", "--continue", "--json-schema={}", "--output-schema=x",
-            "--output-format", "-r", "-rabc", "-c", "-cabc")]
+            "--output-format", "-r", "-rabc", "-c", "-cabc", "-pc", "-prID", "-dvhr=x", "--from-pr",
+            "--from-pr=1", "--fork-session", "--fork-session=x", "--teleport", "--teleport=x")]
         forms.append(("codex", ["resume", "id"]))
         for role in ("a", "b"):
             for provider, extra in forms:
@@ -286,6 +287,15 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
                     next(s for s in specs if s["id"] == role).update(provider=provider, extra_args=extra)
                     self.reject_specs(specs, extra[0])
+
+    def test_producer_and_consumer_reject_flags_in_tool_lists(self) -> None:
+        for role in ("a", "b"):
+            for field in ("allowed_tools", "disallowed_tools"):
+                for value in (["Read", "--continue"], "-pc"):
+                    with self.subTest(role=role, field=field, value=value):
+                        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+                        next(s for s in specs if s["id"] == role)[field] = value
+                        self.reject_specs(specs, field)
 
     def test_producer_and_consumer_reject_resume(self) -> None:
         for role in ("a", "b"):
@@ -302,10 +312,12 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def test_steps_without_results_keep_their_arguments(self) -> None:
         specs = [{"id": "a", "output_format": "json"},
                  {"id": "b", "depends_on": ["a"], "results_from": ["a"], "output_format": "text"},
-                 {"id": "c", "extra_args": ["-c"], "output_format": "text"}]
+                 {"id": "c", "extra_args": ["-c"], "allowed_tools": ["--continue"], "output_format": "text"},
+                 {"id": "d", "depends_on": ["a"], "results_from": ["a"],
+                  "extra_args": ["--session-id=x"], "allowed_tools": ["Read"]}]
         report = self.cli("parallel", "--dry-run", "--default-cwd", str(self.repo), "--jobs-json",
                           json.dumps([{"prompt": "edit", **s} for s in specs]))
-        self.assertEqual(len(report["jobs"]), 3)
+        self.assertEqual(len(report["jobs"]), 4)
 
     def test_results_from_order_is_kept(self) -> None:
         specs = [{"id": "a"}, {"id": "b"},
