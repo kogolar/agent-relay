@@ -1,87 +1,162 @@
 # Relay for VS Code
 
-Select **Relay** in the Activity Bar to see jobs in the open workspace. Expand a job to see its attempts and changed files. Select a changed file to see its diff against `HEAD`. A status bar item shows the number of active jobs. When a job finishes, a notification shows the result, also for jobs that you started outside VS Code.
+Relay sends one coding task to an AI coding agent on your computer: **Claude Code**, **Codex**, or **Gemini** (through Antigravity). It selects the model for the task, checks your quota, runs your test command on the result, and shows every changed file as a diff in VS Code.
+
+You decide which agents can receive the task. You see the plan before anything runs. Relay never commits, merges, or pushes your code.
+
+## What you can do
+
+- **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
+- **Preview the route**: see the folder, the agents, the models, the check command, and the task before you approve the job.
+- **Watch jobs live**: the **Relay Jobs** view, the status bar, and a notification when a job finishes. Jobs that you start in a terminal show too.
+- **Review each change**: select a changed file to open its diff against `HEAD`.
+- **Control the cost**: set a cost limit for each job, the number of attempts, and a preferred model.
+- **Stop a job** at any time.
+- **Open the dashboard** in your browser for history, costs, and to record your review decision.
+
+## Before you start
+
+| You need | Details |
+|---|---|
+| Desktop VS Code on macOS or Linux | VS Code for the web and Windows are not supported. |
+| Python 3.10 or later | Relay runs a small Python program. If VS Code cannot find `python3`, set **Relay: Python Path**. |
+| At least one agent CLI, installed and signed in | `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity, for Gemini). Relay uses your own sign-in and your own plan. |
+| A trusted workspace | Relay runs programs that can change files. It stays off in Restricted Mode. |
+| A local check command | For example `npm test` or `pytest`. Relay runs it after each attempt. A job passes only when the check passes. |
+
+You do not have to install the Relay runner. The extension includes it.
 
 ## Install
 
-Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.agent-relay), or run this command:
+Search for **Relay** in the Extensions view, or run this command:
 
 ```sh
 code --install-extension kogolar.agent-relay
 ```
 
-## Run locally
+Then select the **Relay** icon in the Activity Bar.
 
-Use desktop VS Code on macOS or Linux and Python 3.10 or later. The extension includes the orchestrator runner, so you do not have to install it separately. To run jobs, install and sign in to Claude Code, Codex, Gemini, or more than one of them.
+## Quick start
 
-From the repository root, open a development window for a trusted project:
+1. Open a project folder and trust it.
+2. In the **Relay Jobs** view, select the **play** button (**Preview and Run Job**).
+3. Select the agents that can receive the task. The agents in **Relay: Providers** are selected first.
+4. Type the task, for example `Add input validation to the signup form and add tests`.
+5. Select the check command. Relay shows the last command that you used in this folder, and the commands that it finds in your project. To type another command, select **Enter a command…**.
+6. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
+7. Select **Run Job**.
+8. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.
+9. Keep or undo the changes with your usual Git tools. Relay does not commit anything.
 
-```sh
-code --extensionDevelopmentPath="$PWD/vscode-extension" /path/to/project
-```
+## Four ways to start a job
 
-The extension compares the runner that it includes with the runners in the standard Codex, Claude Code, and Antigravity install paths. It uses the newest one. If an installed runner has the same version, the extension uses the installed runner, so that the terminal and the extension run the same files. The **Relay** output channel shows the runner that the extension uses. If a skill install for the terminal is older, the extension shows a warning. To update that install, run `install.sh` again. See [the decision record](../docs/adr/0015-bundle-runner-in-extension.md).
-
-To use the runner from a checkout or another location, set **Relay: Runner Path** in your VS Code user settings to the absolute path of `skills/agent-relay/scripts/orchestrator_job.py`. If VS Code cannot find Python, set **Relay: Python Path**. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable so the terminal and the extension use the same job records.
-
-## Run a job
-
-You can start a job in four ways:
-
-| Start from | Command | The task contains |
+| Start from | Command | Relay sends to the agent |
 |---|---|---|
-| The play button in the **Relay Jobs** view | **Preview and Run Job** | The text that you type |
-| A selection in an editor (right-click) | **Run Job with Selection** | Your instruction, the file path, the line numbers, and the selected text |
-| A file in the Explorer or an editor tab (right-click) | **Run Job for This File** | Your instruction and the file path |
-| An editor with the task text, for example a new untitled file | **Run Job from Editor Text** | All text in the editor |
+| The **play** button in the **Relay Jobs** view | **Relay: Preview and Run Job** | The task that you type |
+| Selected code (right-click in the editor) | **Relay: Run Job with Selection** | Your instruction, the file path, the line numbers, and the selected code |
+| A file (right-click in the Explorer or on an editor tab) | **Relay: Run Job for This File** | Your instruction and the file path |
+| An editor that holds the task, for example a new untitled file | **Relay: Run Job from Editor Text** | All the text in that editor |
 
-Then:
+Use **Run Job from Editor Text** for a long task with steps, file names, and acceptance checks.
 
-1. Select the providers that you permit to receive the task.
-2. Select the local check command. The list shows the last command that you used in this folder, and commands detected from `package.json`, `Makefile`, `pyproject.toml`, `Cargo.toml`, `go.mod`, and `pubspec.yaml`. To enter another command, use a JSON array, such as `["npm", "test"]`.
-3. Read the plan. Select **Change Options** to change the task type, the maximum attempts, the cost limit, or the preferred model and effort for this job. Then select **Run Job**. Live quota checks can change the selected model within the permitted providers.
-4. To stop the job, select **Cancel** in the progress notification, or the stop button on the job in the Jobs view. Then check the job status to confirm that the runner stopped it.
+## The plan
 
-A job can continue after you close the editor. Reopen the same workspace to see its current state.
+Before a job runs, Relay shows a plan:
+
+- The folder that the agent works in.
+- The agents that you permitted.
+- Each planned attempt: agent, model, and reasoning effort.
+- The check command.
+- The start of the task text.
+
+Live quota checks can change the model when the job starts. Relay always stays inside the agents that you permitted.
+
+## Follow a job
+
+Each job in the **Relay Jobs** view has an icon:
+
+| Icon | Status | Meaning |
+|---|---|---|
+| Spinning | planned, running, verifying, retry pending | The job is active. |
+| Eye | awaiting acceptance | The job is done and the check passed. Review the changes. |
+| Check mark | completed | You approved the result in the dashboard. |
+| Cross | rejected | You rejected the result in the dashboard. |
+| Slash | cancelled | The job was stopped. |
+| Warning | quota blocked, rate limited | The agent reached a usage limit. Try again later or permit another agent. |
+| Error | failed, authentication required, budget blocked, timed out | The job stopped with a problem. Open the logs. See [Troubleshooting](#troubleshooting). |
+
+Expand a job to see its attempts and the changed files.
+
+The buttons on a job:
+
+- **Show Job Logs** (output icon): opens the **Relay** output channel with the state changes and the result of each attempt. Lines appear live for an active job. The log does not show the model's own output.
+- **Show Job Details**: shows the status, the check result, the model, and the changed files.
+- **Cancel Active Job** (stop icon): asks the agent to stop. Check the status to confirm that it stopped.
+
+The status bar shows the number of active jobs. A notification shows the result when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
+
+A job continues when you close VS Code. Open the same folder again to see its current state.
+
+## Review the changes
+
+The agent changes the files in your open folder directly. Nothing is committed.
+
+- Select a changed file in the job to open a diff against `HEAD`.
+- Select **Open Source Control** on the changes to use the normal Git view.
+- To keep a change, commit it. To undo it, discard it in Source Control.
+
+Start a job on a clean working tree when you can. Then the diff shows only the agent's changes.
+
+To record your decision, open the dashboard and select **Record approval** or **Record rejection**. This only saves the decision in the job history. It does not change files.
+
+## The dashboard
+
+Run **Relay: Open Dashboard**, or select the dashboard button in the **Relay Jobs** view. The dashboard opens in your browser on your own computer. It shows the job history, attempts, routing decisions, costs, and quota cooldowns. It can also show jobs from other folders.
 
 ## Settings
 
-| Setting | Default | Use |
+Open the settings with **Preferences: Open Settings (UI)** and search for **Relay**. You can change most of them for one job with **Change Options** in the plan.
+
+| Setting | Default | What it does |
 |---|---|---|
-| **Providers** | Claude, Codex | Providers that are selected first for a new job |
-| **Task Type** | `coding` | Task type for the router |
-| **Max Attempts** | runner default | 1, 2, or 3 worker attempts |
-| **Max Job Cost Usd** | no limit | Cost limit for each job. Only your user settings can set it. |
-| **Preferred Model**, **Preferred Effort** | router choice | The model that the router tries first |
-| **Notify On Finish** | on | A notification when a job finishes |
+| **Providers** | Claude, Codex | The agents that are selected first for a new job. |
+| **Task Type** | `coding` | The kind of work. The router uses it to select the model. |
+| **Max Attempts** | runner default | The number of tries: 1, 2, or 3. A failed check starts the next try. |
+| **Max Job Cost Usd** | no limit | The cost limit for each job, in US dollars. Only your user settings can set it, so a project cannot remove your limit. |
+| **Preferred Model** | router choice | The model that the router tries first, for example `claude-sonnet-5-5`. |
+| **Preferred Effort** | router choice | The reasoning effort for the preferred model. |
+| **Notify On Finish** | on | Show a notification when a job finishes. |
+| **Python Path** | `python3` | The Python 3.10+ program that runs Relay. |
+| **Runner Path** | empty | Leave it empty. Set it only to use a runner from a source checkout. |
 
-## Logs and the dashboard
+## Privacy and safety
 
-Select the output icon on a job, or **Relay: Show Job Logs**, to open the **Relay** output channel. It shows the job's state changes and the result of each attempt. For an active job, new lines appear while the job runs. The runner does not stream model output, so the log does not show it. Errors from the extension also go to this channel.
+- Relay sends the task text, and for some commands file paths and selected code, only to the agents that you select. Each agent CLI uses its own sign-in and its own terms.
+- The agents work in the open folder and can change any file in it. Use a trusted folder, and review every change before you commit.
+- Relay stays off in Restricted Mode and in virtual workspaces.
+- Relay keeps job records on your computer in `~/.cache/agy-orchestrator`. The dashboard reads these records locally.
 
-Use **Relay: Open Dashboard** to view the local dashboard in your browser. The dashboard can show jobs from other workspaces that use the same cache. It does not open inside VS Code, because the dashboard does not permit other pages to frame it.
+## Troubleshooting
 
-## How the view updates
+| Message or problem | What to do |
+|---|---|
+| "Could not start Python" | Install Python 3.10 or later, or set **Relay: Python Path** to its absolute path. |
+| A provider is not ready, or the plan fails | Install the CLI for that agent (`claude`, `codex`, or `agy`), and sign in to it in a terminal. |
+| "The runner does not know the model …" | Change **Relay: Preferred Model**, or leave it empty. |
+| The job stops with "quota blocked" or "rate limited" | Wait for the limit to reset, or permit another agent for the next job. |
+| The job is "failed" after all its attempts | The check command failed on each try. Open the logs and the diffs. Then fix the change, or run a new job with a clearer task or more attempts. |
+| The job is "authentication required" | Sign in to that agent's CLI in a terminal, then run the job again. |
+| The job is "budget blocked" | The job reached **Relay: Max Job Cost Usd**. Raise the limit, or run a smaller task. |
+| The job is "timed out" | The agent or the check command ran too long. Make the task smaller, or check that the check command ends on its own. |
+| The Relay view is empty | Trust the workspace. Relay shows only jobs for the open folders. |
+| A warning says that a skill install is older | Run `install.sh` again in your Relay checkout. This updates the copy that your terminal uses. |
 
-The extension watches the job folder of the cache and refreshes the view when a job record changes. It also polls: every 3 seconds when a job is active and the view is visible, every 10 seconds when a job is active, and every 30 seconds when no job is active. See [the decision record](../docs/adr/0013-vscode-extension-job-updates.md).
+Errors from the extension also go to the **Relay** output channel.
 
-## Verify the extension
+## Use Relay from the terminal too
 
-```sh
-npm --prefix vscode-extension run check
-npm --prefix vscode-extension test
-bash vscode-extension/test/smoke.sh
-```
+The extension and the terminal share the same job records. Jobs that you start in Claude Code, Codex, or Antigravity with the Relay skill show in the **Relay Jobs** view. To install the skill for those tools, see the [Relay repository](https://github.com/kogolar/agent-relay#readme).
 
-Run these commands from the repository root. Pass the path to the VS Code executable as the first argument to the smoke test if `code` is unavailable. On macOS, this is `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`. The smoke test checks Restricted Mode, the registered commands, the runner option flags, and the `watch` stream. Then it opens and closes VS Code to check that an active job survives a restart. It uses a temporary profile, a temporary cache, and a local worker stub.
+## Feedback
 
-`npm test` also checks that the task types, efforts, and providers in the settings match the runner.
-
-To build a `.vsix` package, run `npm --prefix vscode-extension run package`. This command downloads `@vscode/vsce` with `npx`. Before it packages the extension, it copies the runner from `skills/agent-relay/scripts/` to `vscode-extension/bundled-runner/`, without the tests. Git ignores that folder. To check that the package holds only the permitted files, run `npm --prefix vscode-extension run check-package`.
-
-## Release the extension
-
-Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v0.3.0`. The **Release VS Code extension** workflow runs all tests and the package check. Then it waits for approval in the `marketplace` environment, and publishes. Set these in the GitHub repository settings first:
-
-- An environment with the name `marketplace` and a required reviewer.
-- A `VSCE_PAT` secret in that environment. Use a Marketplace token with two-factor authentication on the publisher account.
+Report problems and ideas on [GitHub Issues](https://github.com/kogolar/agent-relay/issues). For how to build and test the extension, see [CONTRIBUTING.md](https://github.com/kogolar/agent-relay/blob/main/CONTRIBUTING.md#vs-code-extension).

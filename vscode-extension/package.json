@@ -1,7 +1,7 @@
 {
   "name": "agent-relay",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
-  "description": "Run one coding task across Claude Code, Codex and Gemini CLI. Preview the route, watch quota, and review each change in VS Code.",
+  "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay never commits.",
   "version": "0.2.1",
   "private": true,
   "publisher": "kogolar",
@@ -79,20 +79,20 @@
           "type": "string",
           "default": "",
           "scope": "application",
-          "description": "Absolute path to orchestrator_job.py. Leave empty to search the standard install paths."
+          "markdownDescription": "Leave this empty. Relay then uses the runner that the extension includes, or a newer installed runner. Set it only to use `orchestrator_job.py` from a source checkout. Use an absolute path."
         },
         "agentRelay.pythonPath": {
           "type": "string",
           "default": "python3",
           "scope": "application",
-          "description": "Python 3 executable on PATH or its absolute path."
+          "markdownDescription": "The Python 3.10 or later program that runs Relay. Use a name on your `PATH`, such as `python3`, or an absolute path."
         },
         "agentRelay.providers": {
           "type": "array",
           "items": { "type": "string", "enum": ["claude", "codex", "gemini"] },
           "uniqueItems": true,
           "default": ["claude", "codex"],
-          "description": "Providers that are selected first when you start a job. You can change the selection for each job."
+          "markdownDescription": "The agents that are selected first when you start a job: `claude` (Claude Code), `codex` (Codex CLI), and `gemini` (through Antigravity, `agy`). Only the agents that you select for a job can receive its task. You can change the selection for each job."
         },
         "agentRelay.taskType": {
           "type": "string",
@@ -113,36 +113,36 @@
             "Get an independent check for defects and regressions. Use a provider different from the author’s.",
             "Find the cause of a difficult failure when routine debugging is insufficient."
           ],
-          "description": "Default task type for new jobs. The router uses it to select the model. You can change it for each job."
+          "markdownDescription": "The kind of work for a new job. The router uses it to select the agent, the model, and the effort. You can change it for each job with **Change Options** in the plan."
         },
         "agentRelay.maxAttempts": {
           "type": ["integer", "null"],
           "default": null,
           "enum": [null, 1, 2, 3],
-          "description": "Maximum worker attempts for each job. Leave empty to use the runner default."
+          "markdownDescription": "The number of tries for each job: 1, 2, or 3. When the check command fails, Relay starts the next try. Leave it empty to use the runner default."
         },
         "agentRelay.maxJobCostUsd": {
           "type": ["number", "null"],
           "default": null,
           "exclusiveMinimum": 0,
           "scope": "application",
-          "description": "Cost limit in USD for each job. Leave empty for no limit. Only user settings can set it, so a workspace cannot remove your limit."
+          "markdownDescription": "The cost limit for each job, in US dollars. Leave it empty for no limit. Only your user settings can set it, so a workspace cannot remove your limit."
         },
         "agentRelay.preferredModel": {
           "type": "string",
           "default": "",
-          "description": "Model that the router tries first when it passes the routing checks, for example claude-sonnet-5-5. Leave empty to let the router choose."
+          "markdownDescription": "The model that the router tries first, for example `claude-sonnet-5-5`. The router uses it only when it passes the routing and quota checks. Leave it empty to let the router choose."
         },
         "agentRelay.preferredEffort": {
           "type": "string",
           "default": "",
           "enum": ["", "medium", "high", "xhigh", "max"],
-          "description": "Reasoning effort for the preferred model. It applies only when Preferred Model is set."
+          "markdownDescription": "The reasoning effort for **Preferred Model**. It applies only when **Preferred Model** is set."
         },
         "agentRelay.notifyOnFinish": {
           "type": "boolean",
           "default": true,
-          "description": "Show a notification when a job in this workspace finishes, also for jobs started outside VS Code."
+          "markdownDescription": "Show a notification when a job in this workspace finishes. This includes jobs that you started in a terminal."
         }
       }
     }

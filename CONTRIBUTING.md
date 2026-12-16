@@ -33,6 +33,47 @@ python3 skills/agent-relay/scripts/orchestrator_job.py --help
 python3 skills/agent-relay/scripts/orchestrator_job.py route --task-type coding
 ```
 
+## VS Code extension
+
+The user guide for the extension is [vscode-extension/README.md](vscode-extension/README.md). The Marketplace shows that file, so keep developer notes here.
+
+### Run it from a checkout
+
+From the repository root, open a development window for a trusted project:
+
+```sh
+code --extensionDevelopmentPath="$PWD/vscode-extension" /path/to/project
+```
+
+The extension compares the runner that it includes with the runners in the standard Codex, Claude Code, and Antigravity install paths. It uses the newest one. If an installed runner has the same version, the extension uses the installed runner, so that the terminal and the extension run the same files. The **Relay** output channel shows the runner that the extension uses. See [ADR-0015](docs/adr/0015-bundle-runner-in-extension.md).
+
+To use the runner from this checkout, set **Relay: Runner Path** in your VS Code user settings to the absolute path of `skills/agent-relay/scripts/orchestrator_job.py`. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable, so that the terminal and the extension use the same job records.
+
+The extension watches the job folder of the cache and refreshes the view when a job record changes. It also polls: every 3 seconds when a job is active and the view is visible, every 10 seconds when a job is active, and every 30 seconds when no job is active. See [ADR-0013](docs/adr/0013-vscode-extension-job-updates.md).
+
+### Test it
+
+```sh
+npm --prefix vscode-extension run check
+npm --prefix vscode-extension test
+bash vscode-extension/test/smoke.sh
+```
+
+Run these commands from the repository root. If `code` is not on your PATH, pass the path to the VS Code executable as the first argument to the smoke test. On macOS, this is `"/Applications/Visual Studio Code.app/Contents/Resources/app/bin/code"`. The smoke test checks Restricted Mode, the registered commands, the runner option flags, and the `watch` stream. Then it opens and closes VS Code to check that an active job survives a restart. It uses a temporary profile, a temporary cache, and a local worker stub.
+
+`npm test` also checks that the task types, efforts, and providers in the settings match the runner.
+
+### Package it
+
+Run `npm --prefix vscode-extension run package` to build a `.vsix` file. This command downloads `@vscode/vsce` with `npx`. Before it packages the extension, it copies the runner from `skills/agent-relay/scripts/` to `vscode-extension/bundled-runner/`, without the tests. Git ignores that folder. To check that the package holds only the permitted files, run `npm --prefix vscode-extension run check-package`.
+
+### Release it
+
+Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v0.3.0`. The **Release VS Code extension** workflow runs all tests and the package check. Then it waits for approval in the `marketplace` environment, and publishes. Set these in the GitHub repository settings first:
+
+- An environment with the name `marketplace` and a required reviewer.
+- A `VSCE_PAT` secret in that environment. Use a Marketplace token with two-factor authentication on the publisher account.
+
 ## Adding or Updating Models
 
 1. Update `skills/agent-relay/scripts/models.json`: the model catalog, default models, task routes, effort limits and the premium, small and extreme tiers. `routing.py` reads it; it holds no model names. `test_routing_data.py` checks that every named model is in the catalog under the right provider.
