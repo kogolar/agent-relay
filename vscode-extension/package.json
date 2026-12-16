@@ -140,6 +140,33 @@
           "enum": ["", "medium", "high", "xhigh", "max"],
           "markdownDescription": "The reasoning effort for **Preferred Model**. It applies only when **Preferred Model** is set."
         },
+        "agentRelay.hostProvider": {
+          "type": "string",
+          "default": "",
+          "enum": ["", "claude", "codex", "gemini"],
+          "enumDescriptions": [
+            "No host. Relay does not protect the quota of an agent that you use at the same time.",
+            "You also use Claude Code (for example its VS Code extension). Relay keeps part of the Claude quota for it.",
+            "You also use Codex. Relay keeps part of the Codex quota for it.",
+            "You use Antigravity. Relay does not send work to Gemini through agy."
+          ],
+          "scope": "application",
+          "markdownDescription": "The agent that you use at the same time as Relay, on the same account. Relay then keeps **Host Reserve Percent** of that agent's quota for you. Claude Code does not report its quota, so with `claude` Relay does not send work to Claude unless you also select **Allow Unknown Host Quota**. Only your user settings can set it."
+        },
+        "agentRelay.hostReservePercent": {
+          "type": "integer",
+          "default": 20,
+          "minimum": 0,
+          "maximum": 100,
+          "scope": "application",
+          "markdownDescription": "The part of each **Host Provider** quota window that Relay does not use, in percent. Relay skips the host's models when this part or less is left. It applies only when **Host Provider** is set. Only your user settings can set it."
+        },
+        "agentRelay.allowUnknownHostQuota": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Let Relay send work to the **Host Provider** when it cannot read that provider's quota. Then Relay cannot keep the reserve. It applies only when **Host Provider** is set. Only your user settings can set it."
+        },
         "agentRelay.notifyOnFinish": {
           "type": "boolean",
           "default": true,

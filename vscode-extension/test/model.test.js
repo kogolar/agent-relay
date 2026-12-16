@@ -115,6 +115,31 @@ test('validates job options from settings', () => {
     assert.throws(() => model.normalizeOptions({ preferredModel: 'm', preferredEffort: 'low' }, tasks), /Preferred Effort/);
 });
 
+test('validates the host provider and its quota reserve', () => {
+    const tasks = ['coding'];
+    assert.deepEqual(model.normalizeOptions({ hostProvider: '', hostReservePercent: 50, allowUnknownHostQuota: true }, tasks),
+        { taskType: 'coding' }, 'reserve options without a host are ignored');
+    assert.deepEqual(model.normalizeOptions({ hostProvider: 'claude' }, tasks),
+        { taskType: 'coding', hostProvider: 'claude', hostReservePercent: 20 });
+    assert.deepEqual(model.normalizeOptions({ hostProvider: 'codex', hostReservePercent: 0, allowUnknownHostQuota: true }, tasks),
+        { taskType: 'coding', hostProvider: 'codex', hostReservePercent: 0, allowUnknownHostQuota: true });
+    assert.deepEqual(model.normalizeOptions({ hostProvider: 'codex', allowUnknownHostQuota: false }, tasks),
+        { taskType: 'coding', hostProvider: 'codex', hostReservePercent: 20 });
+    assert.throws(() => model.normalizeOptions({ hostProvider: 'openai' }, tasks), /Host Provider/);
+    for (const percent of [-1, 101, 2.5, '20']) {
+        assert.throws(() => model.normalizeOptions({ hostProvider: 'claude', hostReservePercent: percent }, tasks),
+            /Host Reserve Percent/);
+    }
+});
+
+test('describes the host provider in the plan', () => {
+    assert.ok(model.describeOptions({ taskType: 'coding' }).includes('Host provider: none'));
+    assert.ok(model.describeOptions({ taskType: 'coding', hostProvider: 'codex', hostReservePercent: 30 })
+        .includes('Host provider: codex (keep 30% of its quota)'));
+    assert.ok(model.describeOptions({ taskType: 'coding', hostProvider: 'claude', hostReservePercent: 20,
+        allowUnknownHostQuota: true }).includes('Host provider: claude (keep 20% of its quota, share an unknown quota)'));
+});
+
 test('validates job records', () => {
     assert.ok(model.validJob(job()));
     assert.ok(!model.validJob(job({ job_id: 'short' })));

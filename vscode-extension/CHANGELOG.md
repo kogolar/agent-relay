@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Add the **Host Provider**, **Host Reserve Percent** and **Allow Unknown Host Quota** settings. Set the agent that you use at the same time as Relay, and Relay keeps part of its quota for you. The plan shows the host provider.
+
 ## 1.0.0
 
 - Rename the extension to **Relay** with the new ID `kogolar.relay-agents`. Commands, the view and settings now use the `agentRelay` prefix. Settings under `modelOrchestrator` do not carry over: set them again.

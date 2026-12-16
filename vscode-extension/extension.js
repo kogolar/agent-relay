@@ -47,6 +47,9 @@ function settingsOptions(catalog) {
         maxCostUsd: settings.get('maxJobCostUsd'),
         preferredModel: settings.get('preferredModel'),
         preferredEffort: settings.get('preferredEffort'),
+        hostProvider: settings.get('hostProvider'),
+        hostReservePercent: settings.get('hostReservePercent'),
+        allowUnknownHostQuota: settings.get('allowUnknownHostQuota'),
     }, catalog.map(task => task.id));
 }
 

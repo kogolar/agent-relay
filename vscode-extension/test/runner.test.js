@@ -96,6 +96,19 @@ test('adds job options as runner flags before the prompt', () => {
     assert.ok(!dispatchArgs('plan', '/w', ['claude'], ['make'], { preferredEffort: 'max' }).includes('--preferred-effort'));
 });
 
+test('adds the host provider and its reserve as runner flags', () => {
+    const { dispatchArgs } = require('../runner');
+    assert.deepEqual(dispatchArgs('plan', '/w', ['codex'], ['make'], {
+        taskType: 'coding', hostProvider: 'claude', hostReservePercent: 30, allowUnknownHostQuota: true,
+    }), [
+        'plan', '--task-type', 'coding', '--cwd', '/w', '--allow-provider', 'codex', '--verify-json', '["make"]',
+        '--host-provider', 'claude', '--host-reserve-percent', '30', '--allow-unknown-host-quota', '--prompt', '-',
+    ]);
+    const plain = dispatchArgs('plan', '/w', ['codex'], ['make'], { taskType: 'coding', hostReservePercent: 30 });
+    assert.ok(!plain.some(flag => flag.startsWith('--host') || flag === '--allow-unknown-host-quota'),
+        'the runner rejects reserve flags without a host provider');
+});
+
 test('follows a stream of JSON records and rejects malformed lines', async () => {
     const { follow } = require('../runner');
     const records = [];

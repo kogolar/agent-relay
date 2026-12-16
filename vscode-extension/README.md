@@ -131,9 +131,25 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Max Job Cost Usd** | no limit | The cost limit for each job, in US dollars. Only your user settings can set it, so a project cannot remove your limit. |
 | **Preferred Model** | router choice | The model that the router tries first, for example `claude-sonnet-5-5`. |
 | **Preferred Effort** | router choice | The reasoning effort for the preferred model. |
+| **Host Provider** | none | The agent that you use at the same time as Relay, for example Claude Code in VS Code. Relay keeps part of its quota for you. See [Protect the quota of your own agent](#protect-the-quota-of-your-own-agent). Only your user settings can set it. |
+| **Host Reserve Percent** | 20 | The part of each host quota window that Relay does not use. Only your user settings can set it. |
+| **Allow Unknown Host Quota** | off | Let Relay use the host provider when it cannot read the host's quota. Only your user settings can set it. |
 | **Notify On Finish** | on | Show a notification when a job finishes. |
 | **Python Path** | `python3` | The Python 3.10+ program that runs Relay. |
 | **Runner Path** | empty | Leave it empty. Set it only to use a runner from a source checkout. |
+
+## Protect the quota of your own agent
+
+You can use an agent yourself while Relay runs jobs, for example Claude Code in the VS Code side bar. If both use the same account, a Relay job can use the quota that you need. Set **Relay: Host Provider** to that agent to prevent this.
+
+| Host Provider | What Relay does |
+|---|---|
+| none | Relay uses all permitted agents. It does not keep a reserve. |
+| `codex` | Relay prefers the other agents. It uses Codex only while more than **Host Reserve Percent** of each Codex quota window is left. |
+| `claude` | Relay prefers the other agents. Claude Code does not report its quota, so Relay does not use Claude. To let Relay use Claude anyway, select **Allow Unknown Host Quota**. Then Relay cannot keep the reserve. |
+| `gemini` | For Antigravity. Relay does not send work to Gemini through `agy`. |
+
+The plan shows the host provider and its reserve. Relay checks the quota when the job starts, so the plan can show a model that the job then skips.
 
 ## Privacy and safety
 

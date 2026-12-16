@@ -12,6 +12,8 @@ const EFFORTS = ['medium', 'high', 'xhigh', 'max'];
 const CHANGE_ENTRY = /^[ MADRCU?!T]{2} ./;
 const SELECTION_LIMIT = 20_000;
 const EDITOR_PROMPT_LIMIT = 100_000;
+// Matches HostReserve.percent in provider_quota.py.
+const DEFAULT_HOST_RESERVE_PERCENT = 20;
 
 /**
  * @typedef {{ status?: string, phase?: string | null, provider?: string | null, model?: string | null,
@@ -23,7 +25,8 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   verified?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
  *   changed_files?: unknown[], started_at?: string }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
- *   preferredEffort?: string }} JobOptions
+ *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
+ *   allowUnknownHostQuota?: boolean }} JobOptions
  */
 
 /** @param {any} job @returns {job is Job} */
@@ -239,7 +242,8 @@ function editorPrompt(text) {
 /**
  * Validate job options from settings or from the options picker.
  * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, preferredModel?: unknown,
- *   preferredEffort?: unknown }} raw
+ *   preferredEffort?: unknown, hostProvider?: unknown, hostReservePercent?: unknown,
+ *   allowUnknownHostQuota?: unknown }} raw
  * @param {string[]} taskTypes
  * @returns {JobOptions}
  */
@@ -271,7 +275,28 @@ function normalizeOptions(raw, taskTypes) {
             options.preferredEffort = raw.preferredEffort;
         }
     }
+    // The runner rejects the reserve flags without a host, so they apply only when a host is set.
+    if (raw.hostProvider !== undefined && raw.hostProvider !== null && raw.hostProvider !== '') {
+        if (typeof raw.hostProvider !== 'string' || !PROVIDERS.includes(raw.hostProvider)) {
+            throw new Error(`Set Relay: Host Provider to ${PROVIDERS.join(', ')}, or leave it empty.`);
+        }
+        options.hostProvider = raw.hostProvider;
+        const percent = raw.hostReservePercent ?? DEFAULT_HOST_RESERVE_PERCENT;
+        if (!Number.isInteger(percent) || /** @type {number} */ (percent) < 0 || /** @type {number} */ (percent) > 100) {
+            throw new Error('Set Relay: Host Reserve Percent to a whole number from 0 to 100.');
+        }
+        options.hostReservePercent = /** @type {number} */ (percent);
+        if (raw.allowUnknownHostQuota === true) options.allowUnknownHostQuota = true;
+    }
     return options;
+}
+
+/** @param {JobOptions} options */
+function describeHost(options) {
+    if (!options.hostProvider) return 'Host provider: none';
+    const terms = [`keep ${options.hostReservePercent ?? DEFAULT_HOST_RESERVE_PERCENT}% of its quota`];
+    if (options.allowUnknownHostQuota) terms.push('share an unknown quota');
+    return `Host provider: ${options.hostProvider} (${terms.join(', ')})`;
 }
 
 /** @param {JobOptions} options */
@@ -283,6 +308,7 @@ function describeOptions(options) {
         `Preferred model: ${options.preferredModel
             ? `${options.preferredModel}${options.preferredEffort ? ` (${options.preferredEffort})` : ''}`
             : 'router choice'}`,
+        describeHost(options),
     ];
 }
 

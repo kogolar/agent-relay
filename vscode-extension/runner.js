@@ -227,6 +227,11 @@ function dispatchArgs(command, cwd, providers, verify, options = {}) {
         flags.push('--preferred-model', options.preferredModel);
         if (options.preferredEffort) flags.push('--preferred-effort', options.preferredEffort);
     }
+    if (options.hostProvider) {
+        flags.push('--host-provider', options.hostProvider);
+        if (options.hostReservePercent !== undefined) flags.push('--host-reserve-percent', String(options.hostReservePercent));
+        if (options.allowUnknownHostQuota) flags.push('--allow-unknown-host-quota');
+    }
     return [
         command, '--task-type', options.taskType ?? 'coding', '--cwd', cwd,
         ...providers.flatMap(provider => ['--allow-provider', provider]),
