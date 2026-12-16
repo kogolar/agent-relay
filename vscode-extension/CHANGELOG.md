@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.0
 
 - Rename the extension to **Relay** with the new ID `kogolar.agent-relay`. Commands, the view and settings now use the `agentRelay` prefix. Settings under `modelOrchestrator` do not carry over: set them again.
 - Include the orchestrator runner in the extension. You do not have to install it separately, and an extension update also updates the runner.

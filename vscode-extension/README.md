@@ -4,6 +4,8 @@ Relay sends one coding task to an AI coding agent on your computer: **Claude Cod
 
 You decide which agents can receive the task. You see the plan before anything runs. Relay never commits, merges, or pushes your code.
 
+![The Relay Jobs view with a finished job, its attempt and changed files, and the diff of a changed file](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
+
 ## What you can do
 
 - **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
@@ -69,6 +71,8 @@ Before a job runs, Relay shows a plan:
 - The check command.
 - The start of the task text.
 
+![The plan dialog with the folder, providers, options, model, check command and task](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/plan.png)
+
 Live quota checks can change the model when the job starts. Relay always stays inside the agents that you permitted.
 
 ## Follow a job
@@ -92,6 +96,8 @@ The buttons on a job:
 - **Show Job Logs** (output icon): opens the **Relay** output channel with the state changes and the result of each attempt. Lines appear live for an active job. The log does not show the model's own output.
 - **Show Job Details**: shows the status, the check result, the model, and the changed files.
 - **Cancel Active Job** (stop icon): asks the agent to stop. Check the status to confirm that it stopped.
+
+![The Relay output channel that follows a running job](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/logs.png)
 
 The status bar shows the number of active jobs. A notification shows the result when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
 
