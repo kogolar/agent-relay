@@ -121,11 +121,11 @@
 - Produces: `extract_result(provider: str, parsed: object, stdout: str) -> object | None` in `worker_output.py`. Claude: `parsed["structured_output"]`. agy: the structured value if there is one, else `json.loads` of `result`. Codex: `json.loads` of the final agent message only. A parse error returns the raw string, so `validate_result` reports `invalid`. A missing answer returns `None`.
 - Produces: the entry field `result_status`: `"valid"`, `"invalid"` or `"missing"`. A worker that ends with a rate limit, an auth error or a non-zero exit gets `"missing"`, and the runner does not look at its output.
 
-- [ ] **Step 1: Write the failing tests.** In `test_orchestrator_job.py`: `test_producer_command_has_schema_flag` (one sub-test per provider; the Codex file is under `tmp/`, has mode 0600 and is gone after the run). `test_dry_run_writes_no_schema_file`. In `test_execution.py`, with fake workers: `test_claude_structured_output_is_valid`, `test_codex_final_message_json_is_valid`, `test_prose_around_json_is_invalid` (Review Focus 1), `test_rate_limited_producer_has_missing_result`, `test_result_is_only_in_the_sink` (the entry has no key that holds the result).
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS.
-- [ ] **Step 5: Commit** `Request and validate structured results from producers`.
+- [x] **Step 1: Write the failing tests.** In `test_orchestrator_job.py`: `test_producer_command_has_schema_flag` (one sub-test per provider; the Codex file is under `tmp/`, has mode 0600 and is gone after the run). `test_dry_run_writes_no_schema_file`. In `test_execution.py`, with fake workers: `test_claude_structured_output_is_valid`, `test_codex_final_message_json_is_valid`, `test_prose_around_json_is_invalid` (Review Focus 1), `test_rate_limited_producer_has_missing_result`, `test_result_is_only_in_the_sink` (the entry has no key that holds the result).
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS.
+- [x] **Step 5: Commit** `Request and validate structured results from producers`.
 
 ### Task 5: Workflow records, the `skipped` status and the scheduler
 
