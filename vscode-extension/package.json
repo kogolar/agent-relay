@@ -4,7 +4,7 @@
   "description": "Run one coding task across Claude Code, Codex and Gemini CLI. Preview the route, watch quota, and review each change in VS Code.",
   "version": "0.2.1",
   "private": true,
-  "publisher": "model-orchestrator",
+  "publisher": "kogolar",
   "icon": "icon.png",
   "license": "MIT",
   "repository": { "type": "git", "url": "https://github.com/kogolar/model-orchestrator.git", "directory": "vscode-extension" },

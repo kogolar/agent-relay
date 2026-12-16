@@ -4,10 +4,10 @@ Select **Model Orchestrator** in the Activity Bar to see jobs in the open worksp
 
 ## Install
 
-Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=model-orchestrator.model-orchestrator), or run this command:
+Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.model-orchestrator), or run this command:
 
 ```sh
-code --install-extension model-orchestrator.model-orchestrator
+code --install-extension kogolar.model-orchestrator
 ```
 
 ## Run locally
