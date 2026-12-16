@@ -13,7 +13,7 @@
   "main": "./extension.js",
   "extensionKind": ["ui"],
   "categories": ["AI", "Other"],
-  "keywords": ["ai", "agent", "multi-agent", "relay", "orchestrator", "claude", "claude code", "codex", "gemini", "llm", "cli", "automation", "code review"],
+  "keywords": ["ai", "agent", "multi-agent", "relay", "orchestrator", "claude", "claude code", "codex", "gemini", "llm", "cli", "automation", "code review", "coding agent", "ai agent", "diff", "quota", "gpt"],
   "activationEvents": ["onStartupFinished"],
   "capabilities": {
     "untrustedWorkspaces": {
