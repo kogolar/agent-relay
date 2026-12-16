@@ -2,6 +2,14 @@
 
 Select **Model Orchestrator** in the Activity Bar to see jobs in the open workspace. Expand a job to see its attempts and changed files. Select a changed file to see its diff against `HEAD`. A status bar item shows the number of active jobs. When a job finishes, a notification shows the result, also for jobs that you started outside VS Code.
 
+## Install
+
+Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=model-orchestrator.model-orchestrator), or run this command:
+
+```sh
+code --install-extension model-orchestrator.model-orchestrator
+```
+
 ## Run locally
 
 Use desktop VS Code on macOS or Linux, Python 3.10 or later, and a local install of the orchestrator. To run jobs, install and sign in to Claude Code, Codex, Gemini, or more than one of them.

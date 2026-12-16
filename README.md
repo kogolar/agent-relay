@@ -9,6 +9,7 @@
 
 [![Tests](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml/badge.svg)](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/model-orchestrator.model-orchestrator?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=model-orchestrator.model-orchestrator)
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
@@ -157,7 +158,7 @@ The runner rejects cycles, missing prerequisites and duplicate IDs before launch
 
 ### VS Code extension
 
-Use **Model Orchestrator** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. See the [VS Code extension setup](vscode-extension/README.md).
+Use **Model Orchestrator** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. Install it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=model-orchestrator.model-orchestrator), or run `code --install-extension model-orchestrator.model-orchestrator`. See the [VS Code extension setup](vscode-extension/README.md).
 
 ### Local dashboards
 
