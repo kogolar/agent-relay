@@ -13,7 +13,15 @@ test('dispatch sends the prompt on stdin and keeps verifier arguments literal', 
         const prompt = 'Keep --flags, quotes and $(literal) intact.';
         const verify = ['python3', 'check me.py', '$(literal)'];
         const args = dispatchArgs('dispatch', folder, ['codex'], verify);
-        const result = await run({ python: 'python3', script }, args, { input: prompt, detached: true });
+        // run() unrefs a detached child. Node 20 then has no active handle and cancels the test file,
+        // so hold one for the test. The VS Code extension host always keeps its event loop alive.
+        const keepAlive = setInterval(() => {}, 1_000);
+        let result;
+        try {
+            result = await run({ python: 'python3', script }, args, { input: prompt, detached: true });
+        } finally {
+            clearInterval(keepAlive);
+        }
         assert.equal(result.code, 0);
         assert.deepEqual(result.data, [args, prompt]);
         assert.equal(args[args.indexOf('--verify-json') + 1], JSON.stringify(verify));

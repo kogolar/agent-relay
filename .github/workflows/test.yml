@@ -45,3 +45,28 @@ jobs:
 
       - name: Check install script syntax
         run: bash -n install.sh
+
+  # Same Node version and steps as the release workflow, so a push shows a
+  # release failure before a tag does.
+  extension:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+
+      - name: Run extension checks and tests
+        run: |
+          npm --prefix vscode-extension run check
+          npm --prefix vscode-extension test
+
+      - name: Check the package contents
+        run: npm --prefix vscode-extension run check-package
