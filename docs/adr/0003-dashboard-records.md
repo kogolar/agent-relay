@@ -1,4 +1,8 @@
-# Browse local orchestrator records
+# ADR-0003 Browse local orchestrator records
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

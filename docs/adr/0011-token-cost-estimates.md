@@ -1,4 +1,8 @@
-# Estimate model costs from recorded tokens
+# ADR-0011 Estimate model costs from recorded tokens
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

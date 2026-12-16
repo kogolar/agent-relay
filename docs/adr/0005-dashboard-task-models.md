@@ -1,4 +1,8 @@
-# Dashboard model preferences by task
+# ADR-0005 Dashboard model preferences by task
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

@@ -1,4 +1,8 @@
-# Local workflow coordination
+# ADR-0009 Local workflow coordination
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

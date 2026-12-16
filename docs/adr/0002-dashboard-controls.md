@@ -1,4 +1,8 @@
-# Operate jobs from the local dashboard
+# ADR-0002 Operate jobs from the local dashboard
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 
