@@ -1,3 +1,10 @@
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-lockup-dark.svg">
+    <img src="docs/assets/logo-lockup.svg" alt="Model Orchestrator" width="420">
+  </picture>
+</p>
+
 # Model Orchestrator for Antigravity
 
 [![Tests](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml/badge.svg)](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml)

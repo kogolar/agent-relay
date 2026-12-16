@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="Model Orchestrator">
+  <rect width="512" height="512" rx="112" fill="#0E1A33"/>
+  <g fill="none" stroke="#A9C7EE" stroke-width="20" stroke-linecap="round">
+    <path d="M146 256 C206 256 196 160 256 160 C316 160 306 256 366 256"/>
+    <path d="M146 256 C206 256 196 352 256 352 C316 352 306 256 366 256"/>
+    <path d="M146 256 H366"/>
+  </g>
+  <circle cx="256" cy="160" r="26" fill="#7FB2F0"/>
+  <circle cx="256" cy="256" r="26" fill="#F5A65B"/>
+  <circle cx="256" cy="352" r="26" fill="#C59BF5"/>
+  <circle cx="120" cy="256" r="34" fill="#FFFFFF"/>
+  <circle cx="392" cy="256" r="34" fill="#3EE6B5"/>
+</svg>

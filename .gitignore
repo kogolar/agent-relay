@@ -20,3 +20,6 @@ Thumbs.db
 !.env.example
 *.log
 .cache/
+
+# Built VS Code extension packages
+*.vsix
