@@ -6,15 +6,28 @@ on:
   pull_request:
     branches: [main]
 
+# A newer push makes the older run on the same branch useless, and hosted
+# macOS runners are scarce, so free the queue instead of waiting on stale runs.
+concurrency:
+  group: tests-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        os: [ubuntu-latest]
         python-version: ["3.10", "3.12", "3.13"]
+        # Ubuntu covers every Python version. One macOS job covers the OS:
+        # three macOS jobs often waited out GitHub's runner capacity and
+        # were cancelled before any step ran.
+        include:
+          - os: macos-latest
+            python-version: "3.12"
 
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
