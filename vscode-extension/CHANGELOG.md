@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.2.1
+
+- Update the Marketplace name, description, keywords, and category so that the extension is easier to find. No change in behavior.
+
 ## 0.2.0
 
 - Show job logs: state changes and attempt results in the **Model Orchestrator** output channel, live for active jobs.

@@ -1,8 +1,8 @@
 {
   "name": "model-orchestrator",
-  "displayName": "Model Orchestrator",
-  "description": "Preview, run, and monitor Model Orchestrator jobs in VS Code.",
-  "version": "0.2.0",
+  "displayName": "Model Orchestrator: Multi-Agent AI Jobs",
+  "description": "Run one coding task across Claude Code, Codex and Gemini CLI. Preview the route, watch quota, and review each change in VS Code.",
+  "version": "0.2.1",
   "private": true,
   "publisher": "model-orchestrator",
   "icon": "icon.png",
@@ -11,7 +11,8 @@
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
   "extensionKind": ["ui"],
-  "categories": ["Other"],
+  "categories": ["AI", "Other"],
+  "keywords": ["ai", "agent", "multi-agent", "orchestrator", "claude", "claude code", "codex", "gemini", "llm", "cli", "automation", "code review"],
   "activationEvents": ["onStartupFinished"],
   "capabilities": {
     "untrustedWorkspaces": {
