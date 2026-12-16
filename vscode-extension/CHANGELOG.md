@@ -1,0 +1,21 @@
+# Changelog
+
+## 0.2.0
+
+- Show job logs: state changes and attempt results in the **Model Orchestrator** output channel, live for active jobs.
+- Expand a job in the Jobs view to see its attempts and changed files. Each status has its own icon.
+- Open a changed file as a diff against `HEAD`. Deleted and renamed files are supported.
+- Remember the last check command for each folder, and suggest check commands from the project files.
+- Start a job from a selection, a file, or the text of an editor.
+- Show the number of active jobs in the status bar, and a notification when a job finishes.
+- Add Gemini as a provider, and settings for the task type, max attempts, cost limit, and preferred model and effort. You can change them for each job before it runs.
+- Refresh the view when job records change. Poll less often when no job is active.
+- Cancel a new job from its progress notification.
+
+## 0.1.1
+
+- Put the Jobs view in the Activity Bar.
+
+## 0.1.0
+
+- First version: preview, run, monitor, and cancel local orchestrator jobs.
