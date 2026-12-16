@@ -97,11 +97,11 @@
 - Produces: `compose_prompt(prompt: str, context_block: str, upstream_block: str = "") -> str`. It raises `ValueError("Context exceeds 16000 characters.")` when `len(context_block) + len(upstream_block) > 16000`. Order: prompt, `"\n\nTask context\n"` + context block (if not empty), `"\n\n"` + upstream block (if not empty).
 - Keeps: `with_context(prompt, manifest)` = `compose_prompt(prompt, render_context(manifest))`. `dispatch` and `plan` keep calling it.
 
-- [ ] **Step 1: Write the failing tests.** `test_compose_prompt_shares_the_context_limit` (context 12,000 plus block 4,000 passes; context 12,001 plus block 4,000 raises). `test_with_context_output_is_unchanged` (compare with a fixed expected string for one manifest).
-- [ ] **Step 2: Run them.** Expected: FAIL (`compose_prompt` is not defined).
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS, and `test_context_is_bounded_and_not_reinjected` still passes.
-- [ ] **Step 5: Commit** `Separate static context from prompt composition`.
+- [x] **Step 1: Write the failing tests.** `test_compose_prompt_shares_the_context_limit` (context 12,000 plus block 4,000 passes; context 12,001 plus block 4,000 raises). `test_with_context_output_is_unchanged` (compare with a fixed expected string for one manifest).
+- [x] **Step 2: Run them.** Expected: FAIL (`compose_prompt` is not defined).
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS, and `test_context_is_bounded_and_not_reinjected` still passes.
+- [x] **Step 5: Commit** `Separate static context from prompt composition`.
 
 ### Task 4: Producer schema flags and result extraction
 
