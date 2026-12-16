@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.0.2
 
 - With **Host Provider** set to `gemini`, Relay now sends work to Gemini through `agy` in VS Code. It uses Gemini only while more than **Host Reserve Percent** of each Gemini quota window is left. In the Antigravity editor, Relay still does not use `agy`.
 - This needs runner 1.2.0, which the extension includes.
