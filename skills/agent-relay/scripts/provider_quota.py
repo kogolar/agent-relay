@@ -69,6 +69,9 @@ class HostReserve:
     provider: str | None = None
     percent: int = 20
     allow_unknown: bool = False
+    # A Gemini host inside Antigravity delegates natively, so the runner must not start agy.
+    # Outside Antigravity, agy workers share the host pool and run under the reserve.
+    outside_antigravity: bool = False
 
     def protects(self, provider: str) -> bool:
         # Without a verified account match, treat workers from the same provider as shared.

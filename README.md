@@ -67,7 +67,7 @@ For example, an approved three-attempt coding job can use Sonnet medium, Sonnet 
 
 ### Supervise foreground jobs
 
-Set `AGY_ORCHESTRATOR_HOST_PROVIDER` or pass `--host-provider` on each command. The flag takes precedence. A Claude or Codex host selects CLI routes outside Antigravity. A Gemini host uses native Gemini. Without a host, legacy calls have no supervisor reserve. Set the host explicitly in automation.
+Set `AGY_ORCHESTRATOR_HOST_PROVIDER` or pass `--host-provider` on each command. The flag takes precedence. A Claude or Codex host selects CLI routes outside Antigravity. A Gemini host uses native Gemini inside Antigravity. When you use Gemini in Antigravity and call the runner from another tool, also pass `--outside-antigravity`. Relay then sends Gemini work through `agy` and keeps the host reserve. The job saves this choice, and a later resume, retry or handoff cannot add it. Without a host, legacy calls have no supervisor reserve. Set the host explicitly in automation.
 
 Use `plan` with the same arguments as `dispatch` to preview a job. It makes no live quota checks. A successful foreground worker returns a job ID in JSON. Use `--compact` for direct runs. A valid final answer is required. A dispatch also requires a passing verifier. Inspect the changes and results before acceptance.
 

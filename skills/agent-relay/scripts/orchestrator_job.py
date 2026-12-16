@@ -987,14 +987,19 @@ def restore_policy(saved: dict[str, Any], reserve: HostReserve) -> tuple[HostRes
         floor = saved.get("host_reserve_percent", 20)
         if type(floor) is not int or not 0 <= floor <= 100:
             raise ValueError("Invalid saved supervisor reserve.")
+        saved_outside = saved.get("host_outside_antigravity", False)
+        if type(saved_outside) is not bool:
+            raise ValueError("Invalid saved supervisor environment.")
+        # The stricter environment wins: a job that started inside Antigravity never starts agy later.
+        outside = saved_outside and reserve.outside_antigravity if reserve.provider else saved_outside
         reserve = HostReserve(host, max(floor, reserve.percent) if reserve.provider else floor,
-                              reserve.allow_unknown)
+                              reserve.allow_unknown, outside)
     return reserve, permitted
 
 
 def policy_fields(reserve: HostReserve, allowed: list[str] | None) -> dict[str, Any]:
     return {"host_provider": reserve.provider, "host_reserve_percent": reserve.percent,
-            "allowed_providers": allowed}
+            "host_outside_antigravity": reserve.outside_antigravity, "allowed_providers": allowed}
 
 
 def suggest_fallback_models(provider: str, model: str | None, effort: str = "medium",
@@ -1325,8 +1330,9 @@ def worker_quota_guard(
 
 
 def require_cli_worker(reserve: HostReserve, provider: str) -> None:
-    if provider == "gemini" and reserve.protects(provider):
-        raise HostQuotaBlocked("Use native Gemini delegation inside Antigravity.")
+    if provider == "gemini" and reserve.protects(provider) and not reserve.outside_antigravity:
+        raise HostQuotaBlocked("Use native Gemini delegation inside Antigravity. "
+                               "Outside Antigravity, add --outside-antigravity.")
 
 
 def execute_single_run(
@@ -3706,6 +3712,11 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
                              help="Save local foreground usage counts without prompts or output.")
     for command in (p_run, p_res, p_unb, p_ho, p_par, p_rev):
         command.add_argument("--compact", action="store_true", help="Return JSON without repeated transcripts.")
+    for command in (bench, dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev, p_bg,
+                    sub.choices["recover"], sub.choices["retry"]):
+        command.add_argument("--outside-antigravity", action="store_true",
+                             help="The caller is not inside Antigravity. A Gemini host then permits agy "
+                                  "workers under the host reserve.")
     for command in (p_route, bench, dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev, p_bg):
         command.add_argument("--host-provider", choices=VALID_PROVIDERS, help="Provider that supervises the job.")
         command.add_argument("--host-reserve-percent", type=int, choices=range(101), metavar="0..100",
@@ -3733,12 +3744,10 @@ def main(argv: list[str] | None = None) -> int:
             if not args.host_provider and (args.host_reserve_percent is not None or args.allow_unknown_host_quota):
                 raise ValueError("Supply --host-provider with host quota options.")
             reserve = args.host_reserve_percent if args.host_reserve_percent is not None else HostReserve().percent
-            args.host_reserve = HostReserve(args.host_provider, reserve, args.allow_unknown_host_quota)
-            if args.subcommand == "route":
-                if args.host_provider == "gemini" and args.outside_antigravity:
-                    raise ValueError("Gemini supervision requires native Antigravity.")
-                if args.host_provider in ("claude", "codex"):
-                    args.outside_antigravity = True
+            if args.subcommand == "route" and args.host_provider in ("claude", "codex"):
+                args.outside_antigravity = True
+            args.host_reserve = HostReserve(args.host_provider, reserve, args.allow_unknown_host_quota,
+                                            args.outside_antigravity)
         return int(args.func(args))
     except (OSError, ValueError, RuntimeError, subprocess.TimeoutExpired) as exc:
         print(f"Error: {exc}", file=sys.stderr)

@@ -19,3 +19,4 @@
 | [0015](0015-bundle-runner-in-extension.md) | VS Code extension: bundle the runner, and keep the cache compatible | Accepted | 2026-12-16 |
 | [0016](0016-rename-to-agent-relay.md) | Rename the project to Relay (agent-relay) | Accepted | 2026-12-16 |
 | [0017](0017-vscode-extension-host-provider.md) | VS Code extension: host provider settings | Accepted | 2026-12-16 |
+| [0018](0018-gemini-host-outside-antigravity.md) | Gemini host outside Antigravity | Accepted | 2026-12-16 |

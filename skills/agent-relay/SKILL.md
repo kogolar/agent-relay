@@ -13,7 +13,7 @@ Use the bundled runner from this skill’s scripts directory. The default Antigr
 RUNNER=~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py
 ```
 
-Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outside Antigravity, add --outside-antigravity to route. Gemini execution requires agy. Use preflight to check login status if needed.
+Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outside Antigravity, add --outside-antigravity to route, plan, dispatch, run and parallel. With a Gemini host, the flag lets agy workers run under the host reserve. Gemini execution requires agy. Use preflight to check login status if needed.
 
 ## Protect the supervisor's quota
 

@@ -120,6 +120,25 @@ else:
         env.start()
         self.addCleanup(env.stop)
 
+    def install_agy_fixture(self, remaining_fraction: float) -> None:
+        fake = self.repo.parent / "agy"
+        usage = {"status": "SUCCESS", "command": {"name": "usage", "data": {"groups": [
+            {"buckets": [{"id": "gemini-5h", "remaining_fraction": remaining_fraction}]},
+        ]}}}
+        fake.write_text(
+            "#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
+            + f"usage = {json.dumps(usage)!r}\n" + """
+if sys.argv[1:] == ["usage", "--json"]:
+    print(usage)
+else:
+    Path("agy-started").touch()
+    print(json.dumps({"status": "SUCCESS", "result": "done"}))
+""", encoding="utf-8")
+        fake.chmod(0o700)
+        env = patch.dict(os.environ, {"AGY_BIN": str(fake)})
+        env.start()
+        self.addCleanup(env.stop)
+
 
 
 class ExecutionTests(ExecutionFixture):
@@ -239,6 +258,45 @@ class ExecutionTests(ExecutionFixture):
             self.assertEqual(route["selected"]["execution"], "native_antigravity")
             self.cli("run", "--provider", "gemini", "--host-provider", "gemini", "--prompt", "edit",
                      "--allow-unknown-host-quota", expected=2)
+
+    def gemini_host_dispatch(self, *extra: str, expected: int = 0) -> dict:
+        return self.cli("dispatch", "--task-type", "ui_prototype", "--host-provider", "gemini",
+                        "--allow-provider", "gemini", "--cwd", str(self.repo), "--prompt", "edit",
+                        "--verify-json", '["true"]', *extra, expected=expected)
+
+    def test_gemini_host_outside_antigravity_runs_agy_under_reserve(self) -> None:
+        self.install_agy_fixture(0.9)
+        self.gemini_host_dispatch(expected=2)
+        self.assertFalse((self.repo / "agy-started").exists())
+        result = self.gemini_host_dispatch("--outside-antigravity")
+        self.assertEqual(result["worker"]["provider"], "gemini")
+        self.assertTrue(result["verified"])
+        self.assertTrue((self.repo / "agy-started").exists())
+        self.assertTrue(oj.load_job(result["job_id"])["host_outside_antigravity"])
+        route = self.cli("route", "--task-type", "ui_prototype", "--host-provider", "gemini",
+                         "--allow-provider", "gemini", "--outside-antigravity")
+        self.assertEqual((route["selected"]["execution"], route["selected"]["gemini_backend"]), ("cli", "agy"))
+        self.assertTrue(route["selected"]["shares_host_quota"])
+
+    def test_gemini_host_outside_antigravity_keeps_the_reserve(self) -> None:
+        self.install_agy_fixture(0.1)
+        self.gemini_host_dispatch("--outside-antigravity", expected=2)
+        self.assertFalse((self.repo / "agy-started").exists())
+        route = self.cli("route", "--task-type", "ui_prototype", "--host-provider", "gemini",
+                         "--allow-provider", "gemini", "--outside-antigravity", expected=1)
+        gemini = next(item for item in route["fallback_chain"] if item["provider"] == "gemini")
+        self.assertIn("20% reserve", gemini["unavailable_reason"])
+
+    def test_saved_antigravity_environment_cannot_be_widened(self) -> None:
+        inside = {"host_provider": "gemini", "host_reserve_percent": 20}
+        outside = {**inside, "host_outside_antigravity": True}
+        caller = oj.HostReserve("gemini", 20, False, True)
+        self.assertFalse(oj.restore_policy(inside, caller)[0].outside_antigravity)
+        self.assertTrue(oj.restore_policy(outside, caller)[0].outside_antigravity)
+        self.assertTrue(oj.restore_policy(outside, oj.HostReserve())[0].outside_antigravity)
+        self.assertFalse(oj.restore_policy(outside, oj.HostReserve("gemini"))[0].outside_antigravity)
+        with self.assertRaisesRegex(ValueError, "supervisor environment"):
+            oj.restore_policy({**inside, "host_outside_antigravity": "yes"}, caller)
 
     def test_shared_host_lock_blocks_another_process_and_releases(self) -> None:
         args = ("run", "--provider", "claude", "--host-provider", "claude",
