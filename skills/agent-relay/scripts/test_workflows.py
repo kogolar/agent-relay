@@ -17,7 +17,7 @@ from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
-from workflow import dependencies, producers, result_sources
+from workflow import dependencies, producers, result_sources, compose_prompt, render_context, with_context
 
 
 class WorkflowTests(test_execution.ExecutionFixture):
@@ -354,6 +354,23 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertNotIn("unique condition", prompts[1])
         self.assertNotIn("unique condition", json.dumps(self.cli("jobs")))
         self.cli("plan", *args, "--context-file", self.manifest({"files": "bad"}), expected=2)
+
+    def test_with_context_output_is_unchanged(self) -> None:
+        manifest = {"acceptance": ["done"], "objective": " ship ç ", "files": ["a.py", " a.py", "b.py"]}
+        self.assertEqual(with_context("Do it.", manifest),
+                         'Do it.\n\nTask context\nobjective: ["ship ç"]\n'
+                         'files: ["a.py", "b.py"]\nacceptance: ["done"]')
+        self.assertEqual(with_context("Do it.", None), "Do it.")
+
+    def test_compose_prompt_shares_the_context_limit(self) -> None:
+        self.assertEqual(compose_prompt("p", "c" * 12000, "u" * 4000),
+                         "p\n\nTask context\n" + "c" * 12000 + "\n\n" + "u" * 4000)
+        with self.assertRaisesRegex(ValueError, "Context exceeds 16000 characters."):
+            compose_prompt("p", "c" * 12001, "u" * 4000)
+        self.assertEqual(compose_prompt("p", "", "u"), "p\n\nu")
+        self.assertEqual(render_context(None), "")
+        with self.assertRaisesRegex(ValueError, "Context exceeds 16000 characters."):
+            render_context({"objective": "x" * 16000})
 
     def test_baseline_compares_actual_worktree_without_relaxing_checks(self) -> None:
         code = ("from pathlib import Path; a=Path('app.py').read_text(); "

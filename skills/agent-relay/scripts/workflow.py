@@ -10,6 +10,9 @@ from typing import Any, Callable
 
 from verification import check_failure
 
+# Shared by the static context and the upstream results of one prompt.
+CONTEXT_LIMIT = 16000
+
 
 def read_manifest(filename: str) -> object:
     path = Path(filename).expanduser().resolve()
@@ -18,9 +21,14 @@ def read_manifest(filename: str) -> object:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def with_context(prompt: str, manifest: object) -> str:
+def _check_context_size(size: int) -> None:
+    if size > CONTEXT_LIMIT:
+        raise ValueError(f"Context exceeds {CONTEXT_LIMIT} characters.")
+
+
+def render_context(manifest: object) -> str:
     if manifest is None:
-        return prompt
+        return ""
     fields = ("objective", "files", "symbols", "decisions", "constraints", "previous_attempts", "acceptance")
     if not isinstance(manifest, dict) or not manifest or set(manifest) - set(fields):
         raise ValueError("Invalid context fields. Use " + ", ".join(fields))
@@ -37,9 +45,21 @@ def with_context(prompt: str, manifest: object) -> str:
         values = list(dict.fromkeys(text.strip() for text in value))
         parts.append(field + ": " + json.dumps(values, ensure_ascii=False))
     block = "\n".join(parts)
-    if len(block) > 16000:
-        raise ValueError("Context exceeds 16000 characters.")
-    return prompt + "\n\nTask context\n" + block
+    _check_context_size(len(block))
+    return block
+
+
+def compose_prompt(prompt: str, context_block: str, upstream_block: str = "") -> str:
+    _check_context_size(len(context_block) + len(upstream_block))
+    if context_block:
+        prompt += "\n\nTask context\n" + context_block
+    if upstream_block:
+        prompt += "\n\n" + upstream_block
+    return prompt
+
+
+def with_context(prompt: str, manifest: object) -> str:
+    return compose_prompt(prompt, render_context(manifest))
 
 
 def dependencies(specs: list[dict[str, Any]]) -> dict[str, list[str]]:
