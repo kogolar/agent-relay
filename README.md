@@ -5,6 +5,8 @@
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
+**Not only for Antigravity.** The runner is a standalone Python CLI. Claude Code and Codex CLI users can install the skill with `./install.sh --all-clis` and route work across the CLIs that are signed in. See [Working Outside Antigravity](#working-outside-antigravity-backup-orchestrator-mode).
+
 ## Economy defaults
 
 Finish small tasks in the current session. Delegate once when a specialist adds value. Give the worker known files and acceptance checks before it investigates. Avoid a second repository scan. Use independent review for high-risk changes or by request. The host agent follows these instructions. The Python runner enforces the limits below.

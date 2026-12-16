@@ -1,4 +1,8 @@
-# Local job lifecycle
+# ADR-0007 Local job lifecycle
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

@@ -1,4 +1,8 @@
-# Live job dashboard
+# ADR-0008 Live job dashboard
+
+- **Date** 2026-12-14
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

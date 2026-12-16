@@ -1,4 +1,8 @@
-# Use the Python CLI for the VS Code extension
+# ADR-0012 Use the Python CLI for the VS Code extension
+
+- **Date** 2026-12-15
+- **Status** Accepted
+- **Decider** Codex
 
 ## Context
 

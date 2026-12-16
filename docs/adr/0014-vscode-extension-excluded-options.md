@@ -1,4 +1,8 @@
-# VS Code extension: runner options left out on purpose
+# ADR-0014 VS Code extension: runner options left out on purpose
+
+- **Date** 2026-12-16
+- **Status** Accepted
+- **Decider** Claude
 
 ## Context
 

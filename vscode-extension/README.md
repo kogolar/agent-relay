@@ -53,7 +53,7 @@ Use **Model Orchestrator: Open Dashboard** to view the local dashboard in your b
 
 ## How the view updates
 
-The extension watches the job folder of the cache and refreshes the view when a job record changes. It also polls: every 3 seconds when a job is active and the view is visible, every 10 seconds when a job is active, and every 30 seconds when no job is active. See [the decision record](../docs/decisions/claude/2026-12-16-vscode-extension-job-updates.md).
+The extension watches the job folder of the cache and refreshes the view when a job record changes. It also polls: every 3 seconds when a job is active and the view is visible, every 10 seconds when a job is active, and every 30 seconds when no job is active. See [the decision record](../docs/adr/0013-vscode-extension-job-updates.md).
 
 ## Verify the extension
 

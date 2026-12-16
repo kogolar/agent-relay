@@ -1,4 +1,8 @@
-# VS Code extension: how it learns about job changes
+# ADR-0013 VS Code extension: how it learns about job changes
+
+- **Date** 2026-12-16
+- **Status** Accepted
+- **Decider** Claude
 
 ## Context
 

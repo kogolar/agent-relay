@@ -2962,7 +2962,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         "gemini": {
             "in_antigravity": {
                 "execution": "native_antigravity",
-                "models": ["gemini-4-hydrogen", "gemini-4-neon", "gemini-4-carbon"],
+                "models": [m for m, info in MODEL_CATALOG.items() if info["execution"] == "native_antigravity"],
             },
             "outside_antigravity": gemini_outside,
         },
