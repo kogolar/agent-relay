@@ -90,7 +90,7 @@ def parse_agy_json(stdout: str) -> dict[str, Any] | None:
             "thinking_tokens": _as_int(raw_usage.get("thinking_tokens")),
         }
 
-    return {
+    normalized = {
         "session_id": parsed.get("conversation_id") or parsed.get("session_id"),
         "result": parsed.get("response") if parsed.get("response") is not None else parsed.get("result"),
         "status": status or None,
@@ -99,6 +99,32 @@ def parse_agy_json(stdout: str) -> dict[str, Any] | None:
         "num_turns": parsed.get("num_turns"),
         "usage": usage,
     }
+    if parsed.get("structured_output") is not None:
+        normalized["structured_output"] = parsed["structured_output"]
+    return normalized
+
+
+def extract_result(provider: str, parsed: object, stdout: str) -> object | None:
+    """Return the structured answer of a producer, or None when there is no answer.
+
+    Text that is not JSON comes back unchanged, so the result validator rejects it.
+    """
+    if not isinstance(parsed, dict):
+        # Codex answers only in an agent message. Raw output without events is not an answer.
+        return None if provider == "codex" else stdout.strip() or None
+    if provider == "claude":
+        return parsed.get("structured_output")
+    if provider == "gemini" and parsed.get("structured_output") is not None:
+        return parsed["structured_output"]
+    answer = parsed.get("result")
+    if not isinstance(answer, str):
+        return answer
+    if not answer.strip():
+        return None
+    try:
+        return json.loads(answer)
+    except (ValueError, RecursionError):
+        return answer
 
 
 # ---------------------------------------------------------------------------

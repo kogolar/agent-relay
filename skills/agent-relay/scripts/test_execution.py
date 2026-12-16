@@ -141,6 +141,108 @@ else:
 
 
 
+class ProducerResultTests(ExecutionFixture):
+    RESULT = {"decisions": ["marker-7f3a"], "interfaces": [], "open_questions": [], "warnings": []}
+
+    def produce(self, provider: str, stdout: str, *, stderr: str = "",
+                code: int = 0) -> tuple[dict, dict]:
+        fake = self.repo.parent / f"producer-{provider}"
+        fake.write_text("#!" + sys.executable + "\nimport sys\n"
+                        + f"sys.stdout.write({stdout!r})\nsys.stderr.write({stderr!r})\n"
+                        + f"sys.exit({code})\n", encoding="utf-8")
+        fake.chmod(0o700)
+        variable = {"claude": "CLAUDE_BIN", "codex": "CODEX_BIN", "gemini": "AGY_BIN"}[provider]
+        sink: dict = {}
+        with patch.dict(os.environ, {variable: str(fake), oj.WORKER_ENV_FLAG: ""}):
+            _, entry = oj.execute_single_run(
+                provider=provider, cwd=self.repo, prompt="plan", model=None, effort="medium",
+                skills=[], allow_claude_only_skill=False, lean=True, include_default_guardrails=False,
+                restricted=True, route_quota=oj.ProviderQuota(), result_schema=True, result_sink=sink)
+        return entry, sink
+
+    @staticmethod
+    def claude_output(**fields: object) -> str:
+        return json.dumps({"type": "result", "session_id": "s1", "num_turns": 2, "result": "", **fields})
+
+    @staticmethod
+    def codex_output(*messages: str) -> str:
+        events = [{"type": "item.completed", "item": {"type": "agent_message", "text": text}}
+                  for text in messages]
+        events.append({"type": "turn.completed", "usage": {"input_tokens": 1, "output_tokens": 1}})
+        return "\n".join(json.dumps(event) for event in events)
+
+    @staticmethod
+    def agy_output(**fields: object) -> str:
+        return json.dumps({"status": "SUCCESS", "conversation_id": "c1", **fields})
+
+    def assert_valid(self, entry: dict, sink: dict) -> None:
+        self.assertTrue(entry["ok"], entry)
+        self.assertFalse(entry["invalid_response"])
+        self.assertEqual(entry["result_status"], "valid")
+        self.assertEqual(sink["result"], self.RESULT)
+
+    def test_claude_structured_output_is_valid(self) -> None:
+        self.assert_valid(*self.produce("claude", self.claude_output(structured_output=self.RESULT)))
+
+    def test_codex_final_message_json_is_valid(self) -> None:
+        self.assert_valid(*self.produce("codex", self.codex_output("I start now.", json.dumps(self.RESULT))))
+
+    def test_agy_json_response_is_valid(self) -> None:
+        self.assert_valid(*self.produce("gemini", self.agy_output(response=json.dumps(self.RESULT))))
+
+    def test_agy_structured_output_alone_is_valid(self) -> None:
+        self.assert_valid(*self.produce("gemini", self.agy_output(structured_output=self.RESULT)))
+
+    def test_prose_around_json_is_invalid(self) -> None:
+        text = "Here is the result: " + json.dumps(self.RESULT)
+        for provider, stdout in (("codex", self.codex_output(json.dumps(self.RESULT), text)),
+                                 ("gemini", self.agy_output(response=text))):
+            with self.subTest(provider=provider):
+                entry, sink = self.produce(provider, stdout)
+                self.assertEqual(entry["result_status"], "invalid")
+                self.assertNotIn("result", sink)
+
+    def test_producer_without_answer_is_missing(self) -> None:
+        for provider, stdout in (("claude", self.claude_output()), ("codex", self.codex_output()),
+                                 ("gemini", self.agy_output())):
+            with self.subTest(provider=provider):
+                entry, sink = self.produce(provider, stdout)
+                self.assertEqual(entry["result_status"], "missing")
+                self.assertNotIn("result", sink)
+
+    def test_rate_limited_producer_has_missing_result(self) -> None:
+        stdout = self.claude_output(structured_output=self.RESULT, is_error=True, error="rate_limit_error")
+        for code in (0, 1):
+            with self.subTest(code=code):
+                oj.clear_cooldowns()
+                entry, sink = self.produce("claude", stdout, stderr="Rate limit exceeded", code=code)
+                self.assertTrue(entry["rate_limited"])
+                self.assertEqual(entry["result_status"], "missing")
+                self.assertNotIn("result", sink)
+
+    def test_failed_exit_does_not_read_the_output(self) -> None:
+        with patch.object(oj, "extract_result", side_effect=AssertionError("must not read")):
+            entry, sink = self.produce("claude", self.claude_output(structured_output=self.RESULT), code=1)
+        self.assertEqual(entry["result_status"], "missing")
+        self.assertNotIn("result", sink)
+
+    def test_result_is_only_in_the_sink(self) -> None:
+        answer = json.dumps(self.RESULT)
+        cases = (("claude", self.claude_output(result=answer, structured_output=self.RESULT)),
+                 ("codex", self.codex_output(answer)),
+                 ("gemini", self.agy_output(response=answer)))
+        for provider, stdout in cases:
+            with self.subTest(provider=provider):
+                entry, sink = self.produce(provider, stdout, stderr="note marker-7f3a")
+                self.assert_valid(entry, sink)
+                self.assertNotIn("marker-7f3a", json.dumps(entry))
+                self.assertNotIn("marker-7f3a", json.dumps(oj.compact_result(entry)))
+                self.assertEqual(sink["stdout"], stdout)
+                self.assertEqual(sink["stderr"], "note marker-7f3a")
+        stored = [path.read_text(encoding="utf-8") for path in self.cache.rglob("*") if path.is_file()]
+        self.assertFalse([text for text in stored if "marker-7f3a" in text])
+
+
 class ExecutionTests(ExecutionFixture):
     def test_codex_cost_estimate_reaches_job_and_usage_reports(self) -> None:
         self.install_codex_fixture(10)

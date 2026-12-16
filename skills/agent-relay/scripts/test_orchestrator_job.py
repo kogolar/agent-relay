@@ -19,6 +19,7 @@ if str(SCRIPT_DIR) not in sys.path:
     sys.path.insert(0, str(SCRIPT_DIR))
 
 import orchestrator_job as oj  # noqa: E402
+from workflow_results import PRODUCER_INSTRUCTION, RESULT_SCHEMA  # noqa: E402
 
 
 class EffortAndCommandTests(unittest.TestCase):
@@ -421,6 +422,81 @@ class ParallelPerProviderCircuitBreakerTests(unittest.TestCase):
             self.assertFalse(summary["by_provider"]["codex"]["circuit_broken"])
             self.assertEqual(summary["by_provider"]["codex"]["succeeded"], 1)
             self.assertEqual(len(calls), 2)  # c1 ran, c2 skipped, x1 ran
+
+
+@mock.patch.object(oj, "read_provider_quota", new=lambda *args, **kwargs: oj.ProviderQuota())
+@mock.patch.object(oj, "read_codex_models_cache", new=lambda: {"exists": False})
+@mock.patch.object(oj, "resolve_claude_bin", new=lambda: "claude")
+@mock.patch.object(oj, "resolve_codex_bin", new=lambda: "codex")
+@mock.patch.object(oj, "select_gemini_backend", new=lambda *args, **kwargs: ("agy", "agy"))
+class ProducerCommandTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.work = Path(tmp.name) / "work"
+        self.work.mkdir()
+        self.cache = Path(tmp.name) / "cache"
+        env = mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.cache),
+                                           "AGY_ORCHESTRATOR_HOST_PROVIDER": "",
+                                           oj.WORKER_ENV_FLAG: ""})
+        env.start()
+        self.addCleanup(env.stop)
+
+    def run_producer(self, provider: str, **options: object) -> tuple[int, dict[str, object]]:
+        return oj.execute_single_run(
+            provider=provider, cwd=self.work, prompt="Plan the API.", model=None, effort="medium",
+            skills=[], allow_claude_only_skill=False, lean=True, include_default_guardrails=False,
+            result_schema=True, **options)
+
+    def test_producer_command_has_schema_flag(self) -> None:
+        for provider in ("claude", "codex", "gemini"):
+            with self.subTest(provider=provider):
+                seen: dict[str, object] = {}
+
+                def fake_subprocess(cmd: list[str], cwd: Path, **kwargs: object) -> dict[str, object]:
+                    seen["cmd"] = cmd
+                    if "--output-schema" in cmd:
+                        path = Path(cmd[cmd.index("--output-schema") + 1])
+                        seen["path"] = path
+                        seen["mode"] = path.stat().st_mode & 0o777
+                        seen["schema"] = json.loads(path.read_text(encoding="utf-8"))
+                    return {"ok": False, "returncode": 1, "timed_out": False, "cancelled": False,
+                            "duration_sec": 0.1, "cwd": str(cwd), "stdout": "", "stderr": "boom"}
+
+                with mock.patch.object(oj, "execute_subprocess", side_effect=fake_subprocess):
+                    self.run_producer(provider)
+                cmd = seen["cmd"]
+                assert isinstance(cmd, list)
+                self.assertTrue(any(arg.endswith("\n\n" + PRODUCER_INSTRUCTION) for arg in cmd))
+                if provider == "codex":
+                    path = seen["path"]
+                    assert isinstance(path, Path)
+                    self.assertEqual(path.parent, self.cache.resolve() / "tmp")
+                    self.assertEqual(seen["mode"], 0o600)
+                    self.assertEqual(seen["schema"], RESULT_SCHEMA)
+                    self.assertFalse(path.exists())
+                else:
+                    self.assertEqual(json.loads(cmd[cmd.index("--json-schema") + 1]), RESULT_SCHEMA)
+                if provider != "codex":
+                    self.assertEqual(cmd[cmd.index("--output-format") + 1], "json")
+
+    def test_codex_schema_file_is_deleted_when_the_worker_raises(self) -> None:
+        with mock.patch.object(oj, "execute_subprocess", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                self.run_producer("codex")
+        self.assertEqual(list((self.cache / "tmp").iterdir()), [])
+
+    def test_dry_run_writes_no_schema_file(self) -> None:
+        _, preview = self.run_producer("codex", dry_run=True)
+        cmd = preview["cmd"]
+        assert isinstance(cmd, list)
+        self.assertEqual(cmd[cmd.index("--output-schema") + 1], "<result-schema-file>")
+        self.assertFalse((self.cache / "tmp").exists())
+
+    def test_producer_rejects_its_own_schema_or_output_format(self) -> None:
+        for option in ({"json_schema": "{}"}, {"output_schema": "x.json"}, {"output_format": "text"}):
+            with self.subTest(option=option), self.assertRaises(ValueError):
+                self.run_producer("claude", dry_run=True, **option)
 
 
 class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):

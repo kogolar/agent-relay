@@ -48,8 +48,9 @@ from provider_quota import (
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
-    extract_claude_usage, maybe_parse_json, parse_agy_json, parse_codex_jsonl,
+    extract_claude_usage, extract_result, maybe_parse_json, parse_agy_json, parse_codex_jsonl,
 )
+from workflow_results import PRODUCER_INSTRUCTION, RESULT_SCHEMA, ResultError, validate_result
 from verification import attempt_record, metrics_report, save_metrics, verification_command
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
@@ -1363,6 +1364,42 @@ def worker_quota_guard(
         yield
 
 
+@contextmanager
+def codex_schema_file(dry_run: bool) -> Iterator[str]:
+    """Give Codex the result schema as a private file that lives only for one run."""
+    if dry_run:
+        yield "<result-schema-file>"
+        return
+    path = get_cache_dir() / "tmp" / f"result-schema-{uuid4().hex}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w",
+                       encoding="utf-8") as handle:
+            json.dump(RESULT_SCHEMA, handle)
+        yield str(path)
+    finally:
+        path.unlink(missing_ok=True)
+
+
+def take_result(payload: dict[str, Any], provider: str, sink: dict[str, Any] | None) -> None:
+    """Move a producer's answer out of its entry. Only the sink gets the content and the raw streams."""
+    status = "missing"
+    if payload["ok"]:
+        try:
+            value = validate_result(extract_result(provider, payload.get("parsed"), payload["stdout"]))
+        except ResultError as exc:
+            status = exc.reason
+        else:
+            status = "valid"
+            if sink is not None:
+                sink["result"] = value
+    if sink is not None:
+        sink["stdout"], sink["stderr"] = payload["stdout"], payload["stderr"]
+    payload["result_status"] = status
+    payload["stdout"] = payload["stderr"] = ""
+    payload.pop("parsed", None)
+
+
 def require_cli_worker(reserve: HostReserve, provider: str) -> None:
     if provider == "gemini" and reserve.protects(provider) and not reserve.outside_antigravity:
         raise HostQuotaBlocked("Use native Gemini delegation inside Antigravity. "
@@ -1438,10 +1475,14 @@ def execute_single_run(
     risk: str = "standard",
     policy: str = "balanced",
     required: list[str] | None = None,
+    result_schema: bool = False,
+    result_sink: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
+    if result_schema and (json_schema or output_schema or output_format not in (None, "json")):
+        raise ValueError("This job gives a result. Remove its own JSON schema and output format options.")
     if continue_last and not (model and effort):
         raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
     saved = session_settings(prov, resume)
@@ -1485,7 +1526,9 @@ def execute_single_run(
                   author=author, complexity=complexity, record_metrics=bool(record_as),
                   risk=risk, routing_policy=policy, required=required,
                   **policy_fields(host_reserve, allowed))
-    with guard, (job.track() if job and independent else nullcontext()):
+    with guard, (job.track() if job and independent else nullcontext()), (
+            codex_schema_file(dry_run) if result_schema and prov == "codex"
+            else nullcontext(output_schema)) as codex_schema:
         if worktree:
             if resume or continue_last:
                 raise ValueError("Resume in the existing worktree.")
@@ -1504,6 +1547,9 @@ def execute_single_run(
             skill_block=skill_block,
             include_default_guardrails=include_default_guardrails,
         )
+        if result_schema:
+            final_prompt = f"{final_prompt}\n\n{PRODUCER_INSTRUCTION}"
+            json_schema = json.dumps(RESULT_SCHEMA)
 
         if prov == "claude":
             claude_bin = resolve_claude_bin()
@@ -1565,7 +1611,7 @@ def execute_single_run(
                 json_output=True,
                 ephemeral=ephemeral or no_session_persistence,
                 skip_git_repo_check=skip_git_repo_check,
-                output_schema=output_schema,
+                output_schema=codex_schema,
                 images=images,
                 extra_args=extra_args,
             )
@@ -1665,6 +1711,8 @@ def execute_single_run(
             payload["stderr"] = "Worker returned no complete final response. Inspect the provider output."
         payload["resumed"] = bool(resume or continue_last)
         payload["job_id"] = job.key
+        if result_schema:
+            take_result(payload, prov, result_sink)
         payload["outcome"] = outcome(payload)
         if prov == "claude" and output_format == "text" and effective_ok:
             payload["outcome"]["summary"] = result["stdout"]
