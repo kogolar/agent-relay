@@ -1,0 +1,41 @@
+name: macOS tests
+
+# Hosted macOS runners are often not available. On each push, a macOS job that
+# got no runner was cancelled and marked the push as failed, although no code
+# failed. So macOS runs here, on a schedule and by hand, and the push result
+# comes only from the Ubuntu jobs in test.yml.
+on:
+  schedule:
+    - cron: "17 6 * * 1"
+  workflow_dispatch:
+
+concurrency:
+  group: macos-tests
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: macos-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Run unit tests
+        run: |
+          python3 -m unittest discover -s skills/agent-relay/scripts -p 'test_*.py' -v
+
+      - name: Validate CLI entrypoint and manifest JSON
+        run: |
+          python3 -m json.tool plugin.json > /dev/null
+          python3 skills/agent-relay/scripts/orchestrator_job.py --help > /dev/null
+          python3 skills/agent-relay/scripts/orchestrator_job.py route --task-type coding > /dev/null
+
+      - name: Check install script syntax
+        run: bash -n install.sh
