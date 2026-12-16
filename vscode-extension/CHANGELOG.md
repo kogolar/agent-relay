@@ -2,7 +2,9 @@
 
 ## Unreleased
 
-- Add the **Host Provider**, **Host Reserve Percent** and **Allow Unknown Host Quota** settings. Set the agent that you use at the same time as Relay, and Relay keeps part of its quota for you. The plan shows the host provider.
+- Add the **Host Provider**, **Host Reserve Percent** and **Allow Unknown Host Quota** settings. Set the agent that you use at the same time as Relay, and Relay keeps part of its quota for you.
+- The plan shows the host provider and the reserve that the job uses. This includes a host saved in the dashboard settings or set in `AGY_ORCHESTRATOR_HOST_PROVIDER`.
+- An empty **Host Reserve Percent** keeps the reserve saved in the dashboard settings, or 20%.
 
 ## 1.0.0
 

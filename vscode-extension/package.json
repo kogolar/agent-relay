@@ -145,7 +145,7 @@
           "default": "",
           "enum": ["", "claude", "codex", "gemini"],
           "enumDescriptions": [
-            "No host. Relay does not protect the quota of an agent that you use at the same time.",
+            "No host from the extension. Relay uses a host saved in the Relay dashboard settings or set in AGY_ORCHESTRATOR_HOST_PROVIDER, if there is one.",
             "You also use Claude Code (for example its VS Code extension). Relay keeps part of the Claude quota for it.",
             "You also use Codex. Relay keeps part of the Codex quota for it.",
             "You use Antigravity. Relay does not send work to Gemini through agy."
@@ -154,12 +154,12 @@
           "markdownDescription": "The agent that you use at the same time as Relay, on the same account. Relay then keeps **Host Reserve Percent** of that agent's quota for you. Claude Code does not report its quota, so with `claude` Relay does not send work to Claude unless you also select **Allow Unknown Host Quota**. Only your user settings can set it."
         },
         "agentRelay.hostReservePercent": {
-          "type": "integer",
-          "default": 20,
+          "type": ["integer", "null"],
+          "default": null,
           "minimum": 0,
           "maximum": 100,
           "scope": "application",
-          "markdownDescription": "The part of each **Host Provider** quota window that Relay does not use, in percent. Relay skips the host's models when this part or less is left. It applies only when **Host Provider** is set. Only your user settings can set it."
+          "markdownDescription": "The part of each **Host Provider** quota window that Relay does not use, in percent. Relay skips the host's models when this part or less is left. Leave it empty to use the reserve saved in the Relay dashboard settings, or 20%. It applies only when **Host Provider** is set. Only your user settings can set it."
         },
         "agentRelay.allowUnknownHostQuota": {
           "type": "boolean",

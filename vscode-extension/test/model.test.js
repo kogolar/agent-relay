@@ -119,12 +119,12 @@ test('validates the host provider and its quota reserve', () => {
     const tasks = ['coding'];
     assert.deepEqual(model.normalizeOptions({ hostProvider: '', hostReservePercent: 50, allowUnknownHostQuota: true }, tasks),
         { taskType: 'coding' }, 'reserve options without a host are ignored');
-    assert.deepEqual(model.normalizeOptions({ hostProvider: 'claude' }, tasks),
-        { taskType: 'coding', hostProvider: 'claude', hostReservePercent: 20 });
+    assert.deepEqual(model.normalizeOptions({ hostProvider: 'claude', hostReservePercent: null }, tasks),
+        { taskType: 'coding', hostProvider: 'claude' }, 'an empty reserve leaves the runner default or saved reserve');
     assert.deepEqual(model.normalizeOptions({ hostProvider: 'codex', hostReservePercent: 0, allowUnknownHostQuota: true }, tasks),
         { taskType: 'coding', hostProvider: 'codex', hostReservePercent: 0, allowUnknownHostQuota: true });
     assert.deepEqual(model.normalizeOptions({ hostProvider: 'codex', allowUnknownHostQuota: false }, tasks),
-        { taskType: 'coding', hostProvider: 'codex', hostReservePercent: 20 });
+        { taskType: 'coding', hostProvider: 'codex' });
     assert.throws(() => model.normalizeOptions({ hostProvider: 'openai' }, tasks), /Host Provider/);
     for (const percent of [-1, 101, 2.5, '20']) {
         assert.throws(() => model.normalizeOptions({ hostProvider: 'claude', hostReservePercent: percent }, tasks),
@@ -132,12 +132,21 @@ test('validates the host provider and its quota reserve', () => {
     }
 });
 
-test('describes the host provider in the plan', () => {
-    assert.ok(model.describeOptions({ taskType: 'coding' }).includes('Host provider: none'));
-    assert.ok(model.describeOptions({ taskType: 'coding', hostProvider: 'codex', hostReservePercent: 30 })
-        .includes('Host provider: codex (keep 30% of its quota)'));
-    assert.ok(model.describeOptions({ taskType: 'coding', hostProvider: 'claude', hostReservePercent: 20,
-        allowUnknownHostQuota: true }).includes('Host provider: claude (keep 20% of its quota, share an unknown quota)'));
+test('describes the host that the runner plan reports', () => {
+    const options = { taskType: 'coding' };
+    assert.equal(model.planHost({ host_provider: null, host_reserve_percent: 20 }, options), 'Host provider: none');
+    assert.equal(model.planHost({}, options), 'Host provider: none');
+    // A host saved in the dashboard settings or set in the environment reaches the plan without an extension setting.
+    assert.equal(model.planHost({ host_provider: 'codex', host_reserve_percent: 40 }, options),
+        'Host provider: codex (keep 40% of its quota)');
+    assert.equal(model.planHost({ host_provider: 'claude', host_reserve_percent: 20 },
+        { ...options, hostProvider: 'claude', allowUnknownHostQuota: true }),
+    'Host provider: claude (keep 20% of its quota, share an unknown quota)');
+    assert.equal(model.planHost({ host_provider: 'gemini', host_reserve_percent: 'x' }, options),
+        'Host provider: gemini');
+    assert.equal(model.planHost({ host_provider: 'other' }, options), 'Host provider: none');
+    assert.ok(!model.describeOptions({ taskType: 'coding', hostProvider: 'codex' }).some(line => line.startsWith('Host')),
+        'the plan shows the host from the runner, not from the settings');
 });
 
 test('validates job records', () => {

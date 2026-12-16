@@ -691,6 +691,7 @@ function activate(context) {
                 cwd,
                 `Providers: ${providers.join(', ')}`,
                 ...model.describeOptions(options),
+                model.planHost(data, options),
                 ...data.plan.map(([provider, name, effort]) => `${provider} / ${name} / ${effort}`),
                 `Check: ${JSON.stringify(verify)}`,
                 `Task: ${preview}`,

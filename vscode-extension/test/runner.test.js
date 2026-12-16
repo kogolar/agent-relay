@@ -107,6 +107,9 @@ test('adds the host provider and its reserve as runner flags', () => {
     const plain = dispatchArgs('plan', '/w', ['codex'], ['make'], { taskType: 'coding', hostReservePercent: 30 });
     assert.ok(!plain.some(flag => flag.startsWith('--host') || flag === '--allow-unknown-host-quota'),
         'the runner rejects reserve flags without a host provider');
+    const saved = dispatchArgs('plan', '/w', ['codex'], ['make'], { taskType: 'coding', hostProvider: 'claude' });
+    assert.ok(saved.includes('--host-provider') && !saved.includes('--host-reserve-percent'),
+        'without an extension reserve, the runner keeps the saved reserve or its default');
 });
 
 test('follows a stream of JSON records and rejects malformed lines', async () => {

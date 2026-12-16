@@ -12,8 +12,6 @@ const EFFORTS = ['medium', 'high', 'xhigh', 'max'];
 const CHANGE_ENTRY = /^[ MADRCU?!T]{2} ./;
 const SELECTION_LIMIT = 20_000;
 const EDITOR_PROMPT_LIMIT = 100_000;
-// Matches HostReserve.percent in provider_quota.py.
-const DEFAULT_HOST_RESERVE_PERCENT = 20;
 
 /**
  * @typedef {{ status?: string, phase?: string | null, provider?: string | null, model?: string | null,
@@ -281,22 +279,31 @@ function normalizeOptions(raw, taskTypes) {
             throw new Error(`Set Relay: Host Provider to ${PROVIDERS.join(', ')}, or leave it empty.`);
         }
         options.hostProvider = raw.hostProvider;
-        const percent = raw.hostReservePercent ?? DEFAULT_HOST_RESERVE_PERCENT;
-        if (!Number.isInteger(percent) || /** @type {number} */ (percent) < 0 || /** @type {number} */ (percent) > 100) {
-            throw new Error('Set Relay: Host Reserve Percent to a whole number from 0 to 100.');
+        // An empty reserve sends no flag, so the runner keeps a reserve saved in the dashboard settings.
+        const percent = raw.hostReservePercent;
+        if (percent !== undefined && percent !== null) {
+            if (!Number.isInteger(percent) || /** @type {number} */ (percent) < 0 || /** @type {number} */ (percent) > 100) {
+                throw new Error('Set Relay: Host Reserve Percent to a whole number from 0 to 100, or leave it empty.');
+            }
+            options.hostReservePercent = /** @type {number} */ (percent);
         }
-        options.hostReservePercent = /** @type {number} */ (percent);
         if (raw.allowUnknownHostQuota === true) options.allowUnknownHostQuota = true;
     }
     return options;
 }
 
-/** @param {JobOptions} options */
-function describeHost(options) {
-    if (!options.hostProvider) return 'Host provider: none';
-    const terms = [`keep ${options.hostReservePercent ?? DEFAULT_HOST_RESERVE_PERCENT}% of its quota`];
-    if (options.allowUnknownHostQuota) terms.push('share an unknown quota');
-    return `Host provider: ${options.hostProvider} (${terms.join(', ')})`;
+/**
+ * The host line of the plan. It comes from the runner plan, because the runner also applies a host saved in the
+ * dashboard settings or set in AGY_ORCHESTRATOR_HOST_PROVIDER. The plan does not report the unknown-quota override.
+ * @param {{ host_provider?: unknown, host_reserve_percent?: unknown }} plan @param {JobOptions} options
+ */
+function planHost(plan, options) {
+    const host = plan.host_provider;
+    if (typeof host !== 'string' || !PROVIDERS.includes(host)) return 'Host provider: none';
+    const terms = [];
+    if (Number.isInteger(plan.host_reserve_percent)) terms.push(`keep ${plan.host_reserve_percent}% of its quota`);
+    if (options.allowUnknownHostQuota && options.hostProvider === host) terms.push('share an unknown quota');
+    return terms.length ? `Host provider: ${host} (${terms.join(', ')})` : `Host provider: ${host}`;
 }
 
 /** @param {JobOptions} options */
@@ -308,13 +315,12 @@ function describeOptions(options) {
         `Preferred model: ${options.preferredModel
             ? `${options.preferredModel}${options.preferredEffort ? ` (${options.preferredEffort})` : ''}`
             : 'router choice'}`,
-        describeHost(options),
     ];
 }
 
 module.exports = {
     ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
-    formatAttempt, jobTitle, label, normalizeOptions, passed, pollDelay, statusIcon, suggestVerifiers,
+    formatAttempt, jobTitle, label, normalizeOptions, passed, planHost, pollDelay, statusIcon, suggestVerifiers,
     validJob, validPlan, verification,
 };
