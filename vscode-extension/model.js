@@ -246,19 +246,19 @@ function editorPrompt(text) {
 function normalizeOptions(raw, taskTypes) {
     const taskType = raw.taskType ?? 'coding';
     if (typeof taskType !== 'string' || !taskTypes.includes(taskType)) {
-        throw new Error('Set Model Orchestrator: Task Type to a task type from the list.');
+        throw new Error('Set Relay: Task Type to a task type from the list.');
     }
     /** @type {JobOptions} */
     const options = { taskType };
     if (raw.maxAttempts !== undefined && raw.maxAttempts !== null) {
         if (![1, 2, 3].includes(/** @type {number} */ (raw.maxAttempts))) {
-            throw new Error('Set Model Orchestrator: Max Attempts to 1, 2, or 3.');
+            throw new Error('Set Relay: Max Attempts to 1, 2, or 3.');
         }
         options.maxAttempts = /** @type {number} */ (raw.maxAttempts);
     }
     if (raw.maxCostUsd !== undefined && raw.maxCostUsd !== null) {
         if (typeof raw.maxCostUsd !== 'number' || !Number.isFinite(raw.maxCostUsd) || raw.maxCostUsd <= 0) {
-            throw new Error('Set Model Orchestrator: Max Job Cost Usd to a positive number.');
+            throw new Error('Set Relay: Max Job Cost Usd to a positive number.');
         }
         options.maxCostUsd = raw.maxCostUsd;
     }
@@ -266,7 +266,7 @@ function normalizeOptions(raw, taskTypes) {
         options.preferredModel = raw.preferredModel.trim();
         if (typeof raw.preferredEffort === 'string' && raw.preferredEffort) {
             if (!EFFORTS.includes(raw.preferredEffort)) {
-                throw new Error(`Set Model Orchestrator: Preferred Effort to ${EFFORTS.join(', ')}, or leave it empty.`);
+                throw new Error(`Set Relay: Preferred Effort to ${EFFORTS.join(', ')}, or leave it empty.`);
             }
             options.preferredEffort = raw.preferredEffort;
         }

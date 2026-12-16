@@ -73,7 +73,7 @@ HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed", "R
 
 
 def terminal(view: dict[str, Any]) -> str:
-    lines = ["MODEL ORCHESTRATOR    " + view["stamp"],
+    lines = ["RELAY    " + view["stamp"],
              "   ".join(f"{label} {count}" for label, count in view["counts"].items()),
              "Providers on cooldown    " + (", ".join(view["cooldowns"]) or "none"),
              f"Recent jobs    {len(view['rows'])} of {view['total']}"]

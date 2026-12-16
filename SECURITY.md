@@ -2,7 +2,7 @@
 
 ## Security Boundaries
 
-`model-orchestrator` executes local developer CLIs (`claude` and `codex`) on your machine. It enforces the following guardrails by default:
+`agent-relay` executes local developer CLIs (`claude` and `codex`) on your machine. It enforces the following guardrails by default:
 
 - **Secrets protection**: Default guardrails instruct workers never to read, print, log, or commit secret files (`.env*` except `.env.example`, `.env.ai`, `.env.local`; private keys; service-account JSON; API tokens).
 - **Least-privilege defaults**:

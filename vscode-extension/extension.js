@@ -11,7 +11,7 @@ const {
 const model = require('./model');
 
 const { ACTIVE, JOB_ID, jobTitle, label, verification } = model;
-const SETTINGS = 'modelOrchestrator';
+const SETTINGS = 'agentRelay';
 const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 const VERIFIER_FILES = ['package.json', 'Makefile', 'pubspec.yaml'];
 const READ_LIMIT = 1024 * 1024;
@@ -286,7 +286,7 @@ function startDashboard(runner) {
         }, 10_000);
         child.once('error', () => {
             clearTimeout(timer);
-            reject(new Error('Could not start the dashboard. Check Model Orchestrator: Python Path.'));
+            reject(new Error('Could not start the dashboard. Check Relay: Python Path.'));
         });
         child.once('exit', () => {
             clearTimeout(timer);
@@ -386,7 +386,7 @@ function treeItem(element) {
 }
 
 function activate(context) {
-    const output = vscode.window.createOutputChannel('Model Orchestrator', { log: true });
+    const output = vscode.window.createOutputChannel('Relay', { log: true });
     const catalog = taskCatalog(context);
     const changes = new vscode.EventEmitter();
     const followers = new Map();
@@ -443,7 +443,7 @@ function activate(context) {
             const key = `${install.script}\0${install.version}`;
             if (warnedInstalls.has(key)) continue;
             warnedInstalls.add(key);
-            const message = `The orchestrator skill at ${path.dirname(install.script)} is ${install.version ?? 'an older version'}. ` +
+            const message = `The Relay skill at ${path.dirname(install.script)} is ${install.version ?? 'an older version'}. ` +
                 `The extension uses ${version}. Run install.sh again to update the skill for the terminal.`;
             output.warn(message);
             void vscode.window.showWarningMessage(message);
@@ -457,8 +457,8 @@ function activate(context) {
             status.hide();
             return;
         }
-        status.text = `$(loading~spin) ${active} orchestrator job${active === 1 ? '' : 's'}`;
-        status.tooltip = 'Show orchestrator jobs';
+        status.text = `$(loading~spin) ${active} Relay job${active === 1 ? '' : 's'}`;
+        status.tooltip = 'Show Relay jobs';
         status.show();
     }
 
@@ -641,7 +641,7 @@ function activate(context) {
             if (typeof data?.status !== 'string') throw new Error('The job ended without a result. Check the job in the dashboard.');
         }).catch(report).finally(() => void refresh());
         void vscode.window.withProgress({
-            location: vscode.ProgressLocation.Notification, title: 'Running orchestrator job', cancellable: true,
+            location: vscode.ProgressLocation.Notification, title: 'Running Relay job', cancellable: true,
         }, (progress, token) => new Promise(resolve => {
             pending.then(resolve, resolve);
             token.onCancellationRequested(() => {
@@ -665,7 +665,7 @@ function activate(context) {
         const providers = selected.map(item => item.provider);
         const task = prompt ?? await vscode.window.showInputBox({
             title: 'Task',
-            prompt: 'For a long task, write it in an editor and run "Model Orchestrator: Run Job from Editor Text".',
+            prompt: 'For a long task, write it in an editor and run "Relay: Run Job from Editor Text".',
             validateInput: value => value.trim() ? undefined : 'Enter a task.',
         });
         if (!task) return;
@@ -673,11 +673,11 @@ function activate(context) {
         if (!verify) return;
         let options = settingsOptions(catalog);
         if (options.preferredModel && !(await modelCatalog(runner)).some(item => item.id === options.preferredModel)) {
-            throw new Error(`The runner does not know the model ${options.preferredModel}. Change Model Orchestrator: Preferred Model.`);
+            throw new Error(`The runner does not know the model ${options.preferredModel}. Change Relay: Preferred Model.`);
         }
         for (;;) {
             const { code, data } = await vscode.window.withProgress({
-                location: vscode.ProgressLocation.Notification, title: 'Planning orchestrator job',
+                location: vscode.ProgressLocation.Notification, title: 'Planning Relay job',
             }, () => run(runner, dispatchArgs('plan', cwd, providers, verify, options), { input: task }));
             if (code !== 0 || !model.validPlan(data, providers)) {
                 const reason = typeof data?.error === 'string' ? ` ${data.error}` : '';
@@ -693,7 +693,7 @@ function activate(context) {
                 `Task: ${preview}`,
                 'Live quota may change the model. The selected providers can receive the task and work on this folder.',
             ].join('\n');
-            const choice = await vscode.window.showInformationMessage('Run this orchestrator job?', {
+            const choice = await vscode.window.showInformationMessage('Run this Relay job?', {
                 modal: true, detail,
             }, 'Run Job', 'Change Options');
             if (choice === 'Change Options') {

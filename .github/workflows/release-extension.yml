@@ -33,7 +33,7 @@ jobs:
           fi
 
       - name: Run runner tests
-        run: python3 -m unittest discover -s skills/model-orchestrator/scripts -p 'test_*.py'
+        run: python3 -m unittest discover -s skills/agent-relay/scripts -p 'test_*.py'
 
       - name: Run extension checks and tests
         run: |

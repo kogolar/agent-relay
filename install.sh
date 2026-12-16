@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-PLUGIN_NAME="model-orchestrator"
+PLUGIN_NAME="agent-relay"
 AGY_PLUGINS_ROOT="${HOME}/.gemini/config/plugins"
 AGY_TARGET_DIR="${AGY_PLUGINS_ROOT}/${PLUGIN_NAME}"
 CLAUDE_SKILLS_DIR="${HOME}/.claude/skills/${PLUGIN_NAME}"
 AGENTS_SKILLS_DIR="${HOME}/.agents/skills/${PLUGIN_NAME}"
+# Install paths from before the rename to agent-relay. An old copy and a new copy load as two plugins.
+LEGACY_NAME="model-orchestrator"
+LEGACY_TARGETS=(
+  "${AGY_PLUGINS_ROOT}/${LEGACY_NAME}"
+  "${HOME}/.claude/skills/${LEGACY_NAME}"
+  "${HOME}/.agents/skills/${LEGACY_NAME}"
+)
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SKILL_SOURCE_DIR="${SCRIPT_DIR}/skills/${PLUGIN_NAME}"
 
@@ -22,7 +29,7 @@ Usage:
   ./install.sh --all-clis         Also install the skill into ~/.claude/skills and ~/.agents/skills
                                   so Claude Code and Codex CLI can orchestrate outside Antigravity
   ./install.sh --symlink --all-clis
-  ./install.sh --uninstall        Remove Antigravity plugin (and CLI skill links if present)
+  ./install.sh --uninstall        Remove the plugin, the CLI skill links, and any model-orchestrator install
   ./install.sh --help             Show this help message
 EOF
 }
@@ -69,6 +76,9 @@ if [[ "${MODE}" == "uninstall" ]]; then
   remove_if_exists "${AGY_TARGET_DIR}"
   remove_if_exists "${CLAUDE_SKILLS_DIR}"
   remove_if_exists "${AGENTS_SKILLS_DIR}"
+  for legacy in "${LEGACY_TARGETS[@]}"; do
+    remove_if_exists "${legacy}"
+  done
   exit 0
 fi
 
@@ -89,8 +99,8 @@ else
   cp -R "${SCRIPT_DIR}/rules" "${AGY_TARGET_DIR}/rules"
   cp -R "${SCRIPT_DIR}/agents" "${AGY_TARGET_DIR}/agents"
   cp -R "${SCRIPT_DIR}/skills" "${AGY_TARGET_DIR}/skills"
-  chmod +x "${AGY_TARGET_DIR}/skills/model-orchestrator/scripts/orchestrator_job.py"
-  chmod +x "${AGY_TARGET_DIR}/skills/model-orchestrator/scripts/test_orchestrator_job.py"
+  chmod +x "${AGY_TARGET_DIR}/skills/agent-relay/scripts/orchestrator_job.py"
+  chmod +x "${AGY_TARGET_DIR}/skills/agent-relay/scripts/test_orchestrator_job.py"
   echo "Copied plugin files into ${AGY_TARGET_DIR}"
 fi
 
@@ -112,4 +122,10 @@ if [[ "${ALL_CLIS}" == "true" ]]; then
   done
 fi
 
-echo "Done. Open Customizations / Plugins in Antigravity to verify Model Orchestrator is enabled."
+for legacy in "${LEGACY_TARGETS[@]}"; do
+  if [[ -L "${legacy}" || -e "${legacy}" ]]; then
+    echo "Warning: an install from before the rename is still at ${legacy}. Remove it, or run ./install.sh --uninstall and install again." >&2
+  fi
+done
+
+echo "Done. Open Customizations / Plugins in Antigravity to verify Relay is enabled."

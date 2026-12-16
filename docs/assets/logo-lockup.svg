@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 300" role="img" aria-label="Model Orchestrator">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 300" role="img" aria-label="Relay">
   <g transform="translate(22 22) scale(0.5)">
     <rect width="512" height="512" rx="112" fill="#0E1A33"/>
     <g fill="none" stroke="#A9C7EE" stroke-width="20" stroke-linecap="round">
@@ -12,6 +12,6 @@
     <circle cx="120" cy="256" r="34" fill="#FFFFFF"/>
     <circle cx="392" cy="256" r="34" fill="#3EE6B5"/>
   </g>
-  <text x="320" y="138" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="96" font-weight="700" fill="#0E1A33" letter-spacing="-2">Model</text>
-  <text x="320" y="238" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="96" font-weight="400" fill="#0E1A33" letter-spacing="-2">Orchestrator</text>
+  <text x="320" y="168" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="128" font-weight="700" fill="#0E1A33" letter-spacing="-3">Relay</text>
+  <text x="324" y="238" font-family="-apple-system, 'Segoe UI', Inter, Helvetica, Arial, sans-serif" font-size="48" font-weight="400" fill="#0E1A33" opacity="0.75">Claude · Codex · Gemini</text>
 </svg>

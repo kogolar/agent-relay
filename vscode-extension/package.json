@@ -1,100 +1,100 @@
 {
-  "name": "model-orchestrator",
-  "displayName": "Model Orchestrator: Multi-Agent AI Jobs",
+  "name": "agent-relay",
+  "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
   "description": "Run one coding task across Claude Code, Codex and Gemini CLI. Preview the route, watch quota, and review each change in VS Code.",
   "version": "0.2.1",
   "private": true,
   "publisher": "kogolar",
   "icon": "icon.png",
   "license": "MIT",
-  "repository": { "type": "git", "url": "https://github.com/kogolar/model-orchestrator.git", "directory": "vscode-extension" },
+  "repository": { "type": "git", "url": "https://github.com/kogolar/agent-relay.git", "directory": "vscode-extension" },
   "engines": { "vscode": "^1.90.0" },
   "main": "./extension.js",
   "extensionKind": ["ui"],
   "categories": ["AI", "Other"],
-  "keywords": ["ai", "agent", "multi-agent", "orchestrator", "claude", "claude code", "codex", "gemini", "llm", "cli", "automation", "code review"],
+  "keywords": ["ai", "agent", "multi-agent", "relay", "orchestrator", "claude", "claude code", "codex", "gemini", "llm", "cli", "automation", "code review"],
   "activationEvents": ["onStartupFinished"],
   "capabilities": {
     "untrustedWorkspaces": {
       "supported": false,
-      "description": "The orchestrator runs local programs and can change files in the workspace."
+      "description": "Relay runs local programs and can change files in the workspace."
     },
     "virtualWorkspaces": false
   },
   "contributes": {
     "commands": [
-      { "command": "modelOrchestrator.preview", "title": "Preview and Run Job", "category": "Model Orchestrator", "icon": "$(play)" },
-      { "command": "modelOrchestrator.runWithSelection", "title": "Run Job with Selection", "category": "Model Orchestrator" },
-      { "command": "modelOrchestrator.runForFile", "title": "Run Job for This File", "category": "Model Orchestrator" },
-      { "command": "modelOrchestrator.runFromEditor", "title": "Run Job from Editor Text", "category": "Model Orchestrator" },
-      { "command": "modelOrchestrator.refresh", "title": "Refresh Jobs", "category": "Model Orchestrator", "icon": "$(refresh)" },
-      { "command": "modelOrchestrator.details", "title": "Show Job Details", "category": "Model Orchestrator", "icon": "$(info)" },
-      { "command": "modelOrchestrator.logs", "title": "Show Job Logs", "category": "Model Orchestrator", "icon": "$(output)" },
-      { "command": "modelOrchestrator.openChange", "title": "Open Change", "category": "Model Orchestrator", "icon": "$(diff)" },
-      { "command": "modelOrchestrator.showChanges", "title": "Open Source Control", "category": "Model Orchestrator", "icon": "$(source-control)" },
-      { "command": "modelOrchestrator.cancel", "title": "Cancel Active Job", "category": "Model Orchestrator", "icon": "$(debug-stop)" },
-      { "command": "modelOrchestrator.dashboard", "title": "Open Dashboard", "category": "Model Orchestrator", "icon": "$(dashboard)" }
+      { "command": "agentRelay.preview", "title": "Preview and Run Job", "category": "Relay", "icon": "$(play)" },
+      { "command": "agentRelay.runWithSelection", "title": "Run Job with Selection", "category": "Relay" },
+      { "command": "agentRelay.runForFile", "title": "Run Job for This File", "category": "Relay" },
+      { "command": "agentRelay.runFromEditor", "title": "Run Job from Editor Text", "category": "Relay" },
+      { "command": "agentRelay.refresh", "title": "Refresh Jobs", "category": "Relay", "icon": "$(refresh)" },
+      { "command": "agentRelay.details", "title": "Show Job Details", "category": "Relay", "icon": "$(info)" },
+      { "command": "agentRelay.logs", "title": "Show Job Logs", "category": "Relay", "icon": "$(output)" },
+      { "command": "agentRelay.openChange", "title": "Open Change", "category": "Relay", "icon": "$(diff)" },
+      { "command": "agentRelay.showChanges", "title": "Open Source Control", "category": "Relay", "icon": "$(source-control)" },
+      { "command": "agentRelay.cancel", "title": "Cancel Active Job", "category": "Relay", "icon": "$(debug-stop)" },
+      { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" }
     ],
     "viewsContainers": {
       "activitybar": [
-        { "id": "modelOrchestrator", "title": "Model Orchestrator", "icon": "activity-bar.svg" }
+        { "id": "agentRelay", "title": "Relay", "icon": "activity-bar.svg" }
       ]
     },
     "views": {
-      "modelOrchestrator": [{ "id": "modelOrchestrator.jobs", "name": "Orchestrator Jobs" }]
+      "agentRelay": [{ "id": "agentRelay.jobs", "name": "Relay Jobs" }]
     },
     "menus": {
       "commandPalette": [
-        { "command": "modelOrchestrator.openChange", "when": "false" },
-        { "command": "modelOrchestrator.runWithSelection", "when": "editorHasSelection && resourceScheme == file" },
-        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file" }
+        { "command": "agentRelay.openChange", "when": "false" },
+        { "command": "agentRelay.runWithSelection", "when": "editorHasSelection && resourceScheme == file" },
+        { "command": "agentRelay.runForFile", "when": "resourceScheme == file" }
       ],
       "view/title": [
-        { "command": "modelOrchestrator.preview", "when": "view == modelOrchestrator.jobs", "group": "navigation@1" },
-        { "command": "modelOrchestrator.refresh", "when": "view == modelOrchestrator.jobs", "group": "navigation@2" },
-        { "command": "modelOrchestrator.dashboard", "when": "view == modelOrchestrator.jobs", "group": "navigation@3" }
+        { "command": "agentRelay.preview", "when": "view == agentRelay.jobs", "group": "navigation@1" },
+        { "command": "agentRelay.refresh", "when": "view == agentRelay.jobs", "group": "navigation@2" },
+        { "command": "agentRelay.dashboard", "when": "view == agentRelay.jobs", "group": "navigation@3" }
       ],
       "view/item/context": [
-        { "command": "modelOrchestrator.logs", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "inline@1" },
-        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == job.active", "group": "inline@2" },
-        { "command": "modelOrchestrator.logs", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "job@1" },
-        { "command": "modelOrchestrator.details", "when": "view == modelOrchestrator.jobs && viewItem =~ /^job\\./", "group": "job@2" },
-        { "command": "modelOrchestrator.cancel", "when": "view == modelOrchestrator.jobs && viewItem == job.active", "group": "job@3" },
-        { "command": "modelOrchestrator.showChanges", "when": "view == modelOrchestrator.jobs && viewItem == changes", "group": "inline" }
+        { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "inline@1" },
+        { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem == job.active", "group": "inline@2" },
+        { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@1" },
+        { "command": "agentRelay.details", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@2" },
+        { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem == job.active", "group": "job@3" },
+        { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" }
       ],
       "editor/context": [
-        { "command": "modelOrchestrator.runWithSelection", "when": "editorHasSelection && resourceScheme == file", "group": "modelOrchestrator@1" }
+        { "command": "agentRelay.runWithSelection", "when": "editorHasSelection && resourceScheme == file", "group": "agentRelay@1" }
       ],
       "editor/title/context": [
-        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file", "group": "modelOrchestrator@1" }
+        { "command": "agentRelay.runForFile", "when": "resourceScheme == file", "group": "agentRelay@1" }
       ],
       "explorer/context": [
-        { "command": "modelOrchestrator.runForFile", "when": "resourceScheme == file && !explorerResourceIsFolder", "group": "modelOrchestrator@1" }
+        { "command": "agentRelay.runForFile", "when": "resourceScheme == file && !explorerResourceIsFolder", "group": "agentRelay@1" }
       ]
     },
     "configuration": {
-      "title": "Model Orchestrator",
+      "title": "Relay",
       "properties": {
-        "modelOrchestrator.runnerPath": {
+        "agentRelay.runnerPath": {
           "type": "string",
           "default": "",
           "scope": "application",
           "description": "Absolute path to orchestrator_job.py. Leave empty to search the standard install paths."
         },
-        "modelOrchestrator.pythonPath": {
+        "agentRelay.pythonPath": {
           "type": "string",
           "default": "python3",
           "scope": "application",
           "description": "Python 3 executable on PATH or its absolute path."
         },
-        "modelOrchestrator.providers": {
+        "agentRelay.providers": {
           "type": "array",
           "items": { "type": "string", "enum": ["claude", "codex", "gemini"] },
           "uniqueItems": true,
           "default": ["claude", "codex"],
           "description": "Providers that are selected first when you start a job. You can change the selection for each job."
         },
-        "modelOrchestrator.taskType": {
+        "agentRelay.taskType": {
           "type": "string",
           "default": "coding",
           "enum": ["orchestration", "ui_prototype", "coding", "tests_fast", "scan_triage", "visual_budget", "migration_terminal", "architecture_refactor", "long_context", "security_review", "security_long_context", "review", "extreme_debug"],
@@ -115,31 +115,31 @@
           ],
           "description": "Default task type for new jobs. The router uses it to select the model. You can change it for each job."
         },
-        "modelOrchestrator.maxAttempts": {
+        "agentRelay.maxAttempts": {
           "type": ["integer", "null"],
           "default": null,
           "enum": [null, 1, 2, 3],
           "description": "Maximum worker attempts for each job. Leave empty to use the runner default."
         },
-        "modelOrchestrator.maxJobCostUsd": {
+        "agentRelay.maxJobCostUsd": {
           "type": ["number", "null"],
           "default": null,
           "exclusiveMinimum": 0,
           "scope": "application",
           "description": "Cost limit in USD for each job. Leave empty for no limit. Only user settings can set it, so a workspace cannot remove your limit."
         },
-        "modelOrchestrator.preferredModel": {
+        "agentRelay.preferredModel": {
           "type": "string",
           "default": "",
           "description": "Model that the router tries first when it passes the routing checks, for example claude-sonnet-5-5. Leave empty to let the router choose."
         },
-        "modelOrchestrator.preferredEffort": {
+        "agentRelay.preferredEffort": {
           "type": "string",
           "default": "",
           "enum": ["", "medium", "high", "xhigh", "max"],
           "description": "Reasoning effort for the preferred model. It applies only when Preferred Model is set."
         },
-        "modelOrchestrator.notifyOnFinish": {
+        "agentRelay.notifyOnFinish": {
           "type": "boolean",
           "default": true,
           "description": "Show a notification when a job in this workspace finishes, also for jobs started outside VS Code."

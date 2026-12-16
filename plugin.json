@@ -1,7 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
-  "name": "model-orchestrator",
-  "displayName": "Model Orchestrator",
+  "name": "agent-relay",
+  "displayName": "Relay",
   "version": "1.1.0",
   "description": "Smart multi-model orchestrator for Antigravity routing tasks across native Gemini 4 (Neon, Carbon, Hydrogen), Claude 5.5 / Fable 5.2, and OpenAI GPT-6 (Astra, Sol, Terra, Luna) with lean token defaults, no low reasoning, on-demand shared skills, and mid-task limit handoffs.",
   "category": [
@@ -11,8 +11,8 @@
   "author": {
     "name": "Kogolar"
   },
-  "homepage": "https://github.com/Kogolar/model-orchestrator",
-  "repository": "https://github.com/Kogolar/model-orchestrator",
+  "homepage": "https://github.com/kogolar/agent-relay",
+  "repository": "https://github.com/kogolar/agent-relay",
   "license": "MIT",
   "keywords": [
     "antigravity",
@@ -26,7 +26,7 @@
     "skills"
   ],
   "suggestedPrompts": [
-    "Run preflight on the model orchestrator to check Claude, Codex, and active cooldowns",
+    "Run Relay preflight to check Claude, Codex, and active cooldowns",
     "Route and execute a parallel refactor using Claude Sonnet 5.5 and GPT-6.2 Sol in isolated git worktrees",
     "Search my shared skills for debugging or code review workflows"
   ]

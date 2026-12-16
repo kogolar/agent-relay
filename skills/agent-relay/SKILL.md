@@ -1,16 +1,16 @@
 ---
-name: model-orchestrator
+name: agent-relay
 description: Route delegated jobs across native Gemini, Claude and Codex. Manage isolated worktrees, verified dispatch, session reuse, usage and handoffs.
 ---
 
-# Model orchestrator
+# Agent Relay
 
 Complete small tasks directly. For a larger task, select one owner before detailed exploration. Pass known paths, constraints and acceptance checks. Avoid a second repository scan. If AGY_ORCHESTRATOR_WORKER=1, do the work directly without further delegation.
 
 Use the bundled runner from this skill’s scripts directory. The default Antigravity installation uses the following path.
 
 ```bash
-RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts/orchestrator_job.py
+RUNNER=~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py
 ```
 
 Inside Antigravity, use Gemini natively. Never spawn agy or gemini there. Outside Antigravity, add --outside-antigravity to route. Gemini execution requires agy. Use preflight to check login status if needed.

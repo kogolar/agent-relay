@@ -88,7 +88,7 @@ class CacheFormatTest(CacheTest):
     def test_newer_format_stops_the_runner(self) -> None:
         self.cache.mkdir()
         self.format_file().write_text(json.dumps({"cache_format": 2}))
-        with self.assertRaisesRegex(RuntimeError, "Update the orchestrator"):
+        with self.assertRaisesRegex(RuntimeError, "Update Relay"):
             runtime_state.check_cache_format()
         self.assertEqual(json.loads(self.format_file().read_text()), {"cache_format": 2})
 

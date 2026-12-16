@@ -1,4 +1,4 @@
-# Contributing to Model Orchestrator
+# Contributing to Relay
 
 Contributions are welcome! This project stays intentionally small, readable, and dependency-free.
 
@@ -13,8 +13,8 @@ Contributions are welcome! This project stays intentionally small, readable, and
 ## Local Setup
 
 ```bash
-git clone https://github.com/Kogolar/model-orchestrator.git
-cd model-orchestrator
+git clone https://github.com/kogolar/agent-relay.git
+cd agent-relay
 
 # Optional: symlink into Antigravity so edits take effect immediately
 ./install.sh --symlink
@@ -23,19 +23,19 @@ cd model-orchestrator
 ## Running Tests
 
 ```bash
-python3 -m unittest discover -s skills/model-orchestrator/scripts -p 'test_*.py' -v
+python3 -m unittest discover -s skills/agent-relay/scripts -p 'test_*.py' -v
 ```
 
 Also verify CLI smoke checks before opening a PR:
 
 ```bash
-python3 skills/model-orchestrator/scripts/orchestrator_job.py --help
-python3 skills/model-orchestrator/scripts/orchestrator_job.py route --task-type coding
+python3 skills/agent-relay/scripts/orchestrator_job.py --help
+python3 skills/agent-relay/scripts/orchestrator_job.py route --task-type coding
 ```
 
 ## Adding or Updating Models
 
-1. Update `skills/model-orchestrator/scripts/models.json`: the model catalog, default models, task routes, effort limits and the premium, small and extreme tiers. `routing.py` reads it; it holds no model names. `test_routing_data.py` checks that every named model is in the catalog under the right provider.
-2. Keep `rules/AGENTS.md`, `agents/model-worker.md`, `skills/model-orchestrator/SKILL.md`, and `README.md` in sync.
-3. Add or update unit tests in `skills/model-orchestrator/scripts/test_orchestrator_job.py`.
+1. Update `skills/agent-relay/scripts/models.json`: the model catalog, default models, task routes, effort limits and the premium, small and extreme tiers. `routing.py` reads it; it holds no model names. `test_routing_data.py` checks that every named model is in the catalog under the right provider.
+2. Keep `rules/AGENTS.md`, `agents/model-worker.md`, `skills/agent-relay/SKILL.md`, and `README.md` in sync.
+3. Add or update unit tests in `skills/agent-relay/scripts/test_orchestrator_job.py`.
 4. Never commit personal paths, local cache files, API keys, or secrets.

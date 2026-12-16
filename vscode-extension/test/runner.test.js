@@ -192,7 +192,7 @@ test('the Runner Path setting wins over a newer runner', () => withHome(async ({
 
 test('reports a missing runner and a missing Python', () => withHome(async ({ home, bundled }) => {
     const { locateRunner } = require('../runner');
-    await assert.rejects(locateRunner('python3', undefined, bundled, { home }), /Install the orchestrator/);
+    await assert.rejects(locateRunner('python3', undefined, bundled, { home }), /Install the Relay skill/);
     await fakeRunner(bundled, '1.1.0');
     await assert.rejects(locateRunner(path.join(home, 'no-python'), undefined, bundled, { home }), /Could not start Python/);
 }));

@@ -7,7 +7,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 
-const SOURCE = path.resolve(__dirname, '../../skills/model-orchestrator/scripts');
+const SOURCE = path.resolve(__dirname, '../../skills/agent-relay/scripts');
 const TARGET = path.resolve(__dirname, '../bundled-runner');
 
 /** @param {string} name */

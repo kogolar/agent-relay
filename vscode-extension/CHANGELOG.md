@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- Rename the extension to **Relay** with the new ID `kogolar.agent-relay`. Commands, the view and settings now use the `agentRelay` prefix. Settings under `modelOrchestrator` do not carry over: set them again.
 - Include the orchestrator runner in the extension. You do not have to install it separately, and an extension update also updates the runner.
 - Use the newest runner from the skill installs and the included runner. The **Runner Path** setting still wins. The output channel shows the runner that the extension uses.
 - Show a warning when a skill install for the terminal is older than the runner that the extension uses.
@@ -12,7 +13,7 @@
 
 ## 0.2.0
 
-- Show job logs: state changes and attempt results in the **Model Orchestrator** output channel, live for active jobs.
+- Show job logs: state changes and attempt results in the **Relay** output channel, live for active jobs.
 - Expand a job in the Jobs view to see its attempts and changed files. Each status has its own icon.
 - Open a changed file as a diff against `HEAD`. Deleted and renamed files are supported.
 - Remember the last check command for each folder, and suggest check commands from the project files.

@@ -1,15 +1,17 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-lockup-dark.svg">
-    <img src="docs/assets/logo-lockup.svg" alt="Model Orchestrator" width="420">
+    <img src="docs/assets/logo-lockup.svg" alt="Relay" width="420">
   </picture>
 </p>
 
-# Model Orchestrator for Antigravity
+# Relay for Antigravity
 
-[![Tests](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml/badge.svg)](https://github.com/Kogolar/model-orchestrator/actions/workflows/test.yml)
+Relay was called Model Orchestrator before. See [ADR-0016](docs/adr/0016-rename-to-agent-relay.md).
+
+[![Tests](https://github.com/kogolar/agent-relay/actions/workflows/test.yml/badge.svg)](https://github.com/kogolar/agent-relay/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/kogolar.model-orchestrator?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=kogolar.model-orchestrator)
+[![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/kogolar.agent-relay?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=kogolar.agent-relay)
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
@@ -48,10 +50,10 @@ The router checks local CLI availability, the Codex model cache, model effort li
 Preview the plan first. Use only providers that you have permission to use.
 
 ```bash
-RUNNER=skills/model-orchestrator/scripts/orchestrator_job.py
+RUNNER=skills/agent-relay/scripts/orchestrator_job.py
 python3 "$RUNNER" dispatch --task-type coding \
   --allow-provider claude --allow-provider codex \
-  --verify-json '["python3","-m","unittest","discover","-s","skills/model-orchestrator/scripts"]' \
+  --verify-json '["python3","-m","unittest","discover","-s","skills/agent-relay/scripts"]' \
   --prompt "Fix the failing tests and preserve existing behavior." \
   --dry-run
 python3 "$RUNNER" metrics --by-task
@@ -86,7 +88,7 @@ python3 "$RUNNER" jobs
 python3 "$RUNNER" status "$JOB_ID"
 python3 "$RUNNER" explain "$JOB_ID"
 python3 "$RUNNER" recover "$JOB_ID" --prompt "Finish the remaining test fix." \
-  --verify-json '["python3","-m","unittest","discover","-s","skills/model-orchestrator/scripts"]' --dry-run
+  --verify-json '["python3","-m","unittest","discover","-s","skills/agent-relay/scripts"]' --dry-run
 ```
 
 The runner stores local job records under `AGY_ORCHESTRATOR_CACHE_DIR/jobs`. The default directory is `~/.cache/agy-orchestrator/jobs`. These records contain paths, session IDs, routing decisions, usage and check status. They omit prompts, verifier commands and transcripts. The separate handoff packets can contain prompts and diffs. Review them before sharing. The `--no-record-metrics` flag affects the metrics report only.
@@ -158,7 +160,7 @@ The runner rejects cycles, missing prerequisites and duplicate IDs before launch
 
 ### VS Code extension
 
-Use **Model Orchestrator** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. Install it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.model-orchestrator), or run `code --install-extension kogolar.model-orchestrator`. See the [VS Code extension setup](vscode-extension/README.md).
+Use **Relay** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. Install it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.agent-relay), or run `code --install-extension kogolar.agent-relay`. See the [VS Code extension setup](vscode-extension/README.md).
 
 ### Local dashboards
 
@@ -230,10 +232,10 @@ flowchart TD
 ### Option 1: Install script (recommended)
 
 ```bash
-git clone https://github.com/Kogolar/model-orchestrator.git
-cd model-orchestrator
+git clone https://github.com/kogolar/agent-relay.git
+cd agent-relay
 
-# Copy plugin into ~/.gemini/config/plugins/model-orchestrator
+# Copy plugin into ~/.gemini/config/plugins/agent-relay
 ./install.sh
 
 # Or symlink it so `git pull` updates Antigravity live
@@ -247,11 +249,11 @@ cd model-orchestrator
 ### Option 2: Clone directly into Antigravity's plugins folder
 
 ```bash
-git clone https://github.com/Kogolar/model-orchestrator.git \
-  ~/.gemini/config/plugins/model-orchestrator
+git clone https://github.com/kogolar/agent-relay.git \
+  ~/.gemini/config/plugins/agent-relay
 ```
 
-After installing, open **Customizations / Plugins** in Antigravity and verify **Model Orchestrator** is enabled. If you also have another single-provider orchestrator plugin (such as `claude-orchestrator`), toggle it off so routing rules do not conflict.
+After installing, open **Customizations / Plugins** in Antigravity and verify **Relay** is enabled. If you also have another single-provider orchestrator plugin (such as `claude-orchestrator`), toggle it off so routing rules do not conflict.
 
 To uninstall:
 
@@ -284,7 +286,7 @@ To uninstall:
 ## CLI Quickstart
 
 ```bash
-RUNNER=~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts/orchestrator_job.py
+RUNNER=~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py
 
 # 1. Zero-token health, auth, Codex model cache, and cooldown check
 python3 "$RUNNER" preflight
@@ -321,7 +323,7 @@ python3 "$RUNNER" skills search review
 
 `orchestrator_job.py` is a standalone Python CLI and works from **Claude Code**, **Codex CLI**, or any terminal even when you are outside Antigravity or when Antigravity quota reaches 0:
 
-1. Install with `./install.sh --all-clis` (or `./install.sh --symlink --all-clis`) so Claude Code and Codex CLI also see the `model-orchestrator` skill.
+1. Install with `./install.sh --all-clis` (or `./install.sh --symlink --all-clis`) so Claude Code and Codex CLI also see the `agent-relay` skill.
 2. Run `python3 "$RUNNER" route --outside-antigravity --task-type <type>` to route across available CLI backends.
 3. Use `--provider gemini --gemini-backend agy` outside Antigravity. The runner skips the standalone Gemini CLI because it cannot enforce the requested effort. Use another eligible provider during an Antigravity cooldown.
 4. **Recursion protection**: Every spawned worker receives `AGY_ORCHESTRATOR_WORKER=1`, blocking accidental nested orchestrator loops.
@@ -333,7 +335,7 @@ python3 "$RUNNER" skills search review
 Run the unit test suite (requires only Python 3.10+):
 
 ```bash
-python3 -m unittest discover -s skills/model-orchestrator/scripts -p 'test_*.py' -v
+python3 -m unittest discover -s skills/agent-relay/scripts -p 'test_*.py' -v
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for guidelines.

@@ -22,11 +22,11 @@ async function waitForJob(runner, predicate) {
 async function run() {
     const phase = process.env.ORCHESTRATOR_EXTENSION_TEST_PHASE;
     assert.ok(['restricted', 'start', 'cancel'].includes(phase), 'Select a smoke test phase.');
-    const extension = vscode.extensions.getExtension('kogolar.model-orchestrator');
+    const extension = vscode.extensions.getExtension('kogolar.agent-relay');
     if (phase === 'restricted') {
         assert.equal(vscode.workspace.isTrusted, false);
         assert.ok(!extension?.isActive, 'The orchestrator must stay inactive in Restricted Mode.');
-        assert.ok(!(await vscode.commands.getCommands()).includes('modelOrchestrator.preview'));
+        assert.ok(!(await vscode.commands.getCommands()).includes('agentRelay.preview'));
         const cache = process.env.AGY_ORCHESTRATOR_CACHE_DIR;
         await fs.mkdir(cache, { recursive: true });
         await fs.writeFile(path.join(cache, 'restricted-ok'), '');
@@ -35,16 +35,16 @@ async function run() {
     }
     assert.equal(vscode.workspace.isTrusted, true, 'Open the isolated smoke test workspace as trusted.');
     const cwd = await fs.realpath(vscode.workspace.workspaceFolders[0].uri.fsPath);
-    const config = vscode.workspace.getConfiguration('modelOrchestrator');
+    const config = vscode.workspace.getConfiguration('agentRelay');
     const runner = { python: config.get('pythonPath'), script: config.get('runnerPath') };
-    const sidebar = 'workbench.view.extension.modelOrchestrator';
-    assert.ok((await vscode.commands.getCommands()).includes(sidebar), 'The Activity Bar must have a Model Orchestrator view.');
+    const sidebar = 'workbench.view.extension.agentRelay';
+    assert.ok((await vscode.commands.getCommands()).includes(sidebar), 'The Activity Bar must have a Relay view.');
     await vscode.commands.executeCommand(sidebar);
     await extension.activate();
-    await vscode.commands.executeCommand('modelOrchestrator.refresh');
+    await vscode.commands.executeCommand('agentRelay.refresh');
     const registered = await vscode.commands.getCommands(true);
     for (const command of COMMANDS) {
-        assert.ok(registered.includes(`modelOrchestrator.${command}`), `Register modelOrchestrator.${command}.`);
+        assert.ok(registered.includes(`agentRelay.${command}`), `Register agentRelay.${command}.`);
     }
 
     if (phase === 'start') {
@@ -86,7 +86,7 @@ async function run() {
     // The logs command depends on `watch`: one JSON record for each change, and exit when the job ends.
     let latest;
     const watcher = follow(runner, ['watch', active.job_id], record => { latest = record; });
-    await vscode.commands.executeCommand('modelOrchestrator.cancel', active);
+    await vscode.commands.executeCommand('agentRelay.cancel', active);
     await waitForJob(runner, job => job.job_id === active.job_id && job.status === 'cancelled');
     assert.deepEqual(await watcher.done, { code: 0, signal: null });
     assert.equal(latest.job_id, active.job_id);

@@ -16,7 +16,7 @@ commandExecutionPolicy: auto
 
 # Model worker
 
-Use the bundled runner at `~/.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts/orchestrator_job.py`. Use the model-orchestrator skill for flags if needed.
+Use the bundled runner at `~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py`. Use the agent-relay skill for flags if needed.
 
 1. Execute the assigned job once. Pass the parent’s model, effort, files, constraints and checks. Pass the supervising platform as --host-provider. Keep the assigned routing policy, risk, capabilities and context. Only start a benchmark when the supervisor requests it. Let the CLI worker investigate. Never repeat its repository scan. Keep the lean defaults and safety rules. Never use low effort.
 2. Prefer compact output. Resume the known session for a follow-up. Send only the new information. Attach only requested skills. Do not request a second review or extra attempts without authorization.

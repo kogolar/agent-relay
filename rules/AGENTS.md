@@ -11,7 +11,7 @@
 
 ## Route and verify
 
-Use the model-orchestrator skill for command details. The local runner selects the model and checks cooldowns. Prefer compact output. Use medium for routine work and high for complex work. Never use low. Reserve xhigh and max for extreme problems after high fails or an explicit request.
+Use the agent-relay skill for command details. The local runner selects the model and checks cooldowns. Prefer compact output. Use medium for routine work and high for complex work. Never use low. Reserve xhigh and max for extreme problems after high fails or an explicit request.
 
 Use balanced routing by default. Specify risk and complexity separately. Keep approved model pins. Only run a benchmark with approval for all trials. Use explicit dependencies for ordered jobs. Check that each dependent worker has the files it needs.
 

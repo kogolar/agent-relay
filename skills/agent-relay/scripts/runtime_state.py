@@ -46,7 +46,7 @@ def check_cache_format() -> None:
     if found > CACHE_FORMAT:
         raise RuntimeError(
             f"The cache at {cache} uses format {found}, but this runner ({RUNNER_VERSION}) supports "
-            f"format {CACHE_FORMAT}. Update the orchestrator: run install.sh again, or update the extension.")
+            f"format {CACHE_FORMAT}. Update Relay: run install.sh again, or update the extension.")
     if found < CACHE_FORMAT:
         atomic_json(path, {"cache_format": CACHE_FORMAT})
 

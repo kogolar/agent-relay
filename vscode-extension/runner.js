@@ -26,9 +26,9 @@ const VERSION_FILE = 'runtime_state.py';
 /** @param {string} home @returns {string[]} The skill installs, in the order install.sh documents them. */
 function installedRunnerPaths(home = os.homedir()) {
     return [
-        path.join(home, '.agents/skills/model-orchestrator/scripts', RUNNER_FILE),
-        path.join(home, '.claude/skills/model-orchestrator/scripts', RUNNER_FILE),
-        path.join(home, '.gemini/config/plugins/model-orchestrator/skills/model-orchestrator/scripts', RUNNER_FILE),
+        path.join(home, '.agents/skills/agent-relay/scripts', RUNNER_FILE),
+        path.join(home, '.claude/skills/agent-relay/scripts', RUNNER_FILE),
+        path.join(home, '.gemini/config/plugins/agent-relay/skills/agent-relay/scripts', RUNNER_FILE),
     ];
 }
 
@@ -90,7 +90,7 @@ async function runnerVersion(python, script, stamp) {
     } catch (error) {
         const failure = /** @type {NodeJS.ErrnoException & { killed?: boolean }} */ (error);
         if (failure.code === 'ENOENT') {
-            throw new Error('Could not start Python. Check Model Orchestrator: Python Path.', { cause: error });
+            throw new Error('Could not start Python. Check Relay: Python Path.', { cause: error });
         }
         // A slow start is not a version. Ask again on the next refresh.
         if (failure.killed) return null;
@@ -120,10 +120,10 @@ async function runnerVersion(python, script, stamp) {
 async function locateRunner(python, configuredPath, bundledScript, { home = os.homedir() } = {}) {
     if (configuredPath) {
         if (!path.isAbsolute(configuredPath)) {
-            throw new Error('Set Model Orchestrator: Runner Path to an absolute path.');
+            throw new Error('Set Relay: Runner Path to an absolute path.');
         }
         const stamp = await runnerStamp(configuredPath);
-        if (stamp === null) throw new Error('Model Orchestrator: Runner Path does not name a runner file.');
+        if (stamp === null) throw new Error('Relay: Runner Path does not name a runner file.');
         const version = await runnerVersion(python, configuredPath, stamp);
         return { python, script: configuredPath, version, source: 'setting', olderInstalls: [] };
     }
@@ -137,7 +137,7 @@ async function locateRunner(python, configuredPath, bundledScript, { home = os.h
         const stamp = await runnerStamp(script);
         if (stamp !== null) found.push({ script, source, version: await runnerVersion(python, script, stamp) });
     }
-    if (!found.length) throw new Error('Install the orchestrator or set Model Orchestrator: Runner Path.');
+    if (!found.length) throw new Error('Install the Relay skill or set Relay: Runner Path.');
     const chosen = found.reduce((best, next) => compareVersions(next.version, best.version) > 0 ? next : best);
     const olderInstalls = found
         .filter(item => item.source === 'installed' && compareVersions(item.version, chosen.version) < 0)
@@ -265,7 +265,7 @@ function run(runner, args, { input, detached = false } = {}) {
         }, 15_000);
         child.once('error', () => {
             clearTimeout(timer);
-            reject(new Error('Could not start Python. Check Model Orchestrator: Python Path.'));
+            reject(new Error('Could not start Python. Check Relay: Python Path.'));
         });
         child.stdout?.on('data', chunk => {
             size += chunk.length;
@@ -315,7 +315,7 @@ function follow(runner, args, onRecord) {
             child.kill();
             reject(error);
         }
-        child.once('error', () => reject(new Error('Could not start Python. Check Model Orchestrator: Python Path.')));
+        child.once('error', () => reject(new Error('Could not start Python. Check Relay: Python Path.')));
         child.stdout?.setEncoding('utf8');
         child.stdout?.on('data', chunk => {
             buffer += chunk;

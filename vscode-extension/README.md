@@ -1,13 +1,13 @@
-# Model Orchestrator for VS Code
+# Relay for VS Code
 
-Select **Model Orchestrator** in the Activity Bar to see jobs in the open workspace. Expand a job to see its attempts and changed files. Select a changed file to see its diff against `HEAD`. A status bar item shows the number of active jobs. When a job finishes, a notification shows the result, also for jobs that you started outside VS Code.
+Select **Relay** in the Activity Bar to see jobs in the open workspace. Expand a job to see its attempts and changed files. Select a changed file to see its diff against `HEAD`. A status bar item shows the number of active jobs. When a job finishes, a notification shows the result, also for jobs that you started outside VS Code.
 
 ## Install
 
-Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.model-orchestrator), or run this command:
+Install the extension from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.agent-relay), or run this command:
 
 ```sh
-code --install-extension kogolar.model-orchestrator
+code --install-extension kogolar.agent-relay
 ```
 
 ## Run locally
@@ -20,9 +20,9 @@ From the repository root, open a development window for a trusted project:
 code --extensionDevelopmentPath="$PWD/vscode-extension" /path/to/project
 ```
 
-The extension compares the runner that it includes with the runners in the standard Codex, Claude Code, and Antigravity install paths. It uses the newest one. If an installed runner has the same version, the extension uses the installed runner, so that the terminal and the extension run the same files. The **Model Orchestrator** output channel shows the runner that the extension uses. If a skill install for the terminal is older, the extension shows a warning. To update that install, run `install.sh` again. See [the decision record](../docs/adr/0015-bundle-runner-in-extension.md).
+The extension compares the runner that it includes with the runners in the standard Codex, Claude Code, and Antigravity install paths. It uses the newest one. If an installed runner has the same version, the extension uses the installed runner, so that the terminal and the extension run the same files. The **Relay** output channel shows the runner that the extension uses. If a skill install for the terminal is older, the extension shows a warning. To update that install, run `install.sh` again. See [the decision record](../docs/adr/0015-bundle-runner-in-extension.md).
 
-To use the runner from a checkout or another location, set **Model Orchestrator: Runner Path** in your VS Code user settings to the absolute path of `skills/model-orchestrator/scripts/orchestrator_job.py`. If VS Code cannot find Python, set **Model Orchestrator: Python Path**. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable so the terminal and the extension use the same job records.
+To use the runner from a checkout or another location, set **Relay: Runner Path** in your VS Code user settings to the absolute path of `skills/agent-relay/scripts/orchestrator_job.py`. If VS Code cannot find Python, set **Relay: Python Path**. For a custom `AGY_ORCHESTRATOR_CACHE_DIR`, start VS Code with that environment variable so the terminal and the extension use the same job records.
 
 ## Run a job
 
@@ -30,7 +30,7 @@ You can start a job in four ways:
 
 | Start from | Command | The task contains |
 |---|---|---|
-| The play button in the **Orchestrator Jobs** view | **Preview and Run Job** | The text that you type |
+| The play button in the **Relay Jobs** view | **Preview and Run Job** | The text that you type |
 | A selection in an editor (right-click) | **Run Job with Selection** | Your instruction, the file path, the line numbers, and the selected text |
 | A file in the Explorer or an editor tab (right-click) | **Run Job for This File** | Your instruction and the file path |
 | An editor with the task text, for example a new untitled file | **Run Job from Editor Text** | All text in the editor |
@@ -57,9 +57,9 @@ A job can continue after you close the editor. Reopen the same workspace to see 
 
 ## Logs and the dashboard
 
-Select the output icon on a job, or **Model Orchestrator: Show Job Logs**, to open the **Model Orchestrator** output channel. It shows the job's state changes and the result of each attempt. For an active job, new lines appear while the job runs. The runner does not stream model output, so the log does not show it. Errors from the extension also go to this channel.
+Select the output icon on a job, or **Relay: Show Job Logs**, to open the **Relay** output channel. It shows the job's state changes and the result of each attempt. For an active job, new lines appear while the job runs. The runner does not stream model output, so the log does not show it. Errors from the extension also go to this channel.
 
-Use **Model Orchestrator: Open Dashboard** to view the local dashboard in your browser. The dashboard can show jobs from other workspaces that use the same cache. It does not open inside VS Code, because the dashboard does not permit other pages to frame it.
+Use **Relay: Open Dashboard** to view the local dashboard in your browser. The dashboard can show jobs from other workspaces that use the same cache. It does not open inside VS Code, because the dashboard does not permit other pages to frame it.
 
 ## How the view updates
 
@@ -77,7 +77,7 @@ Run these commands from the repository root. Pass the path to the VS Code execut
 
 `npm test` also checks that the task types, efforts, and providers in the settings match the runner.
 
-To build a `.vsix` package, run `npm --prefix vscode-extension run package`. This command downloads `@vscode/vsce` with `npx`. Before it packages the extension, it copies the runner from `skills/model-orchestrator/scripts/` to `vscode-extension/bundled-runner/`, without the tests. Git ignores that folder. To check that the package holds only the permitted files, run `npm --prefix vscode-extension run check-package`.
+To build a `.vsix` package, run `npm --prefix vscode-extension run package`. This command downloads `@vscode/vsce` with `npx`. Before it packages the extension, it copies the runner from `skills/agent-relay/scripts/` to `vscode-extension/bundled-runner/`, without the tests. Git ignores that folder. To check that the package holds only the permitted files, run `npm --prefix vscode-extension run check-package`.
 
 ## Release the extension
 

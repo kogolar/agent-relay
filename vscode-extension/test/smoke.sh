@@ -16,8 +16,8 @@ import sys
 
 test_dir, repo = map(Path, sys.argv[1:])
 settings = {
-    "modelOrchestrator.runnerPath": str(repo / "skills/model-orchestrator/scripts/orchestrator_job.py"),
-    "modelOrchestrator.pythonPath": sys.executable,
+    "agentRelay.runnerPath": str(repo / "skills/agent-relay/scripts/orchestrator_job.py"),
+    "agentRelay.pythonPath": sys.executable,
     "telemetry.telemetryLevel": "off",
     "update.mode": "none",
     "extensions.autoCheckUpdates": False,

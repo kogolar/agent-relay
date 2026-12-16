@@ -189,7 +189,7 @@ async def _read_codex_account(binary: str, cwd: Path, lean: bool) -> object:
         assert process.stdin is not None and process.stdout is not None
         initialize = {
             "id": 0, "method": "initialize",
-            "params": {"clientInfo": {"name": "model_orchestrator", "version": "1"}},
+            "params": {"clientInfo": {"name": "agent_relay", "version": "1"}},
         }
         process.stdin.write((json.dumps(initialize) + "\n").encode())
         await process.stdin.drain()

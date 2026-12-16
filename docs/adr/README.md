@@ -17,3 +17,4 @@
 | [0013](0013-vscode-extension-job-updates.md) | VS Code extension: how it learns about job changes | Accepted | 2026-12-16 |
 | [0014](0014-vscode-extension-excluded-options.md) | VS Code extension: runner options left out on purpose | Accepted | 2026-12-16 |
 | [0015](0015-bundle-runner-in-extension.md) | VS Code extension: bundle the runner, and keep the cache compatible | Accepted | 2026-12-16 |
+| [0016](0016-rename-to-agent-relay.md) | Rename the project to Relay (agent-relay) | Accepted | 2026-12-16 |
