@@ -58,8 +58,9 @@ from routing import (
     check_model, routing_chain, validate_effort, infer_task,
 )
 from runtime_state import (
-    Snapshot, atomic_json, changed_files, cooldown_lock, get_cache_dir, host_worker_lock,
-    prepare_tree, session_file, session_settings, snapshot,
+    CACHE_FORMAT, RUNNER_VERSION, Snapshot, atomic_json, changed_files, check_cache_format,
+    cooldown_lock, get_cache_dir, host_worker_lock, prepare_tree, session_file, session_settings,
+    snapshot,
 )
 
 VALID_PROVIDERS = orchestrator_settings.PROVIDERS
@@ -3440,11 +3441,24 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     )
 
 
+class VersionAction(argparse.Action):
+    """Print the runner and cache format versions as JSON, so callers can compare installs."""
+
+    def __init__(self, option_strings: list[str], dest: str, **kwargs: Any) -> None:
+        super().__init__(option_strings, dest, nargs=0, default=argparse.SUPPRESS, **kwargs)
+
+    def __call__(self, parser: argparse.ArgumentParser, *_: Any) -> None:
+        print(json.dumps({"runner": RUNNER_VERSION, "cache_format": CACHE_FORMAT}))
+        parser.exit()
+
+
 def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.ArgumentParser) -> argparse.ArgumentParser:
     parser = parser_class(
         prog="orchestrator_job.py",
         description="Unified multi-model orchestrator for Claude CLI, Codex CLI, and Gemini.",
     )
+    parser.add_argument("--version", action=VersionAction,
+                        help="Print the runner version and cache format as JSON, then exit.")
     sub = parser.add_subparsers(dest="subcommand", required=True)
 
     # preflight
@@ -3708,6 +3722,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         args = orchestrator_settings.parse_args(parser, sys.argv[1:] if argv is None else argv)
+        check_cache_format()
         if args.subcommand == "plan":
             args.dry_run = True
         if hasattr(args, "host_provider"):

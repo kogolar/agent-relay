@@ -15,9 +15,40 @@ from typing import Any
 from uuid import uuid4
 
 
+# Keep in step with plugin.json; test_runtime_state checks that they match.
+RUNNER_VERSION = "1.1.0"
+# Several runner versions can share one cache: the skill installs and the VS Code extension.
+# Increase CACHE_FORMAT for any change to a cache path, a lock path, or a state file format
+# that an older runner cannot use safely. Then older runners stop instead of using other locks.
+CACHE_FORMAT = 1
+
+
 def get_cache_dir() -> Path:
     override = os.environ.get("AGY_ORCHESTRATOR_CACHE_DIR")
     return Path(override or "~/.cache/agy-orchestrator").expanduser().resolve()
+
+
+def check_cache_format() -> None:
+    """Stop when a newer runner changed the cache format; record the format in a new cache."""
+    cache = get_cache_dir()
+    path = cache / "format.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        if cache.is_dir():
+            atomic_json(path, {"cache_format": CACHE_FORMAT})
+        return
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid cache format file: {path}") from exc
+    found = data.get("cache_format") if isinstance(data, dict) else None
+    if not isinstance(found, int) or isinstance(found, bool) or found < 1:
+        raise ValueError(f"Invalid cache format file: {path}")
+    if found > CACHE_FORMAT:
+        raise RuntimeError(
+            f"The cache at {cache} uses format {found}, but this runner ({RUNNER_VERSION}) supports "
+            f"format {CACHE_FORMAT}. Update the orchestrator: run install.sh again, or update the extension.")
+    if found < CACHE_FORMAT:
+        atomic_json(path, {"cache_format": CACHE_FORMAT})
 
 
 def atomic_json(path: Path, data: object) -> None:

@@ -16,7 +16,7 @@ import time
 from typing import Any, Iterator
 from uuid import uuid4
 
-from runtime_state import atomic_json, get_cache_dir
+from runtime_state import RUNNER_VERSION, atomic_json, get_cache_dir
 
 ACTIVE = {"planned", "running", "verifying", "retry_pending"}
 
@@ -97,6 +97,9 @@ class Job:
         self.data: dict[str, Any] = {
             **metadata, "job_id": self.key, "version": 1, "attempts": [],
             "started_at": datetime.now(timezone.utc).isoformat(),
+            # Shows which install ran the job when several runner versions share the cache.
+            "runner_version": RUNNER_VERSION,
+            "runner_path": str(Path(__file__).resolve().parent),
         }
 
     def update(self, status: str, **fields: Any) -> None:
