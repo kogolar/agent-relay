@@ -80,11 +80,11 @@
   - `output_format` other than `json` on a Claude producer;
   - a producer or consumer whose `extra_args` give a non-empty `continuation_or_output_flags`.
 
-- [ ] **Step 1: Write the failing tests.** `test_results_from_must_be_direct_prerequisites` (not in `depends_on`; unknown ID; self; non-list): each one gives exit 2 and `self.assertFalse(self.cache.exists())`. `test_phase_two_fields_are_rejected`. `test_producer_and_consumer_reject_continuation_and_output_flags` (one sub-test per form: `--resume=x`, `-rabc`, `-c`, `--output-schema=x`, Codex `["resume", "id"]`). `test_results_from_order_is_kept` (`["b", "a", "b"]` → `["b", "a"]`).
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.** Call `result_sources` right after `dependencies` in `cmd_parallel`.
-- [ ] **Step 4: Run the whole suite.** Expected: PASS, and `test_graph_validation_precedes_launch` still passes.
-- [ ] **Step 5: Commit** `Validate results_from and provider arguments in workflow specs`.
+- [x] **Step 1: Write the failing tests.** `test_results_from_must_be_direct_prerequisites` (not in `depends_on`; unknown ID; self; non-list): each one gives exit 2 and `self.assertFalse(self.cache.exists())`. `test_phase_two_fields_are_rejected`. `test_producer_and_consumer_reject_continuation_and_output_flags` (one sub-test per form: `--resume=x`, `-rabc`, `-c`, `--output-schema=x`, Codex `["resume", "id"]`). `test_results_from_order_is_kept` (`["b", "a", "b"]` → `["b", "a"]`).
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.** Call `result_sources` right after `dependencies` in `cmd_parallel`.
+- [x] **Step 4: Run the whole suite.** Expected: PASS, and `test_graph_validation_precedes_launch` still passes.
+- [x] **Step 5: Commit** `Validate results_from and provider arguments in workflow specs`.
 
 ### Task 3: Split static context from the final prompt
 
