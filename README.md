@@ -158,13 +158,30 @@ Check that `--version` is 1.3.0 or newer before you use `results_from`. The `par
 ]
 ```
 
-The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. If a source result is missing, invalid or too large to pass on, the runner skips the consumer. Independent branches continue. A dependency waits for worker success. It does not imply supervisor acceptance or transfer worktree changes. Use a shared checkout for sequential jobs that inspect the same files.
+The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. If a source result is missing, invalid or too large to pass on, the runner skips the consumer. Independent branches continue. A dependency in `depends_on` waits for worker success. It does not imply supervisor acceptance or merge worktrees. Use a shared checkout for sequential jobs that inspect the same files, or use `base_from` and `verify` to start a worktree step from a prerequisite's verified code.
 
 The runner adds the result to the consumer's prompt as data. The block can have at most 4,000 characters. The static context and the block together can have at most 16,000 characters. The block cost is an estimate of about one token per four characters, rounded up.
 
 The runner never stores or prints a producer's result directly. Only the `--out-dir` stream files keep raw producer output. A consumer's own answer can repeat parts of the result.
 
-Producers and consumers start fresh sessions. For the result fields, accepted arguments and skip reasons, see [Pass results to a later step](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
+A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Check that `--version` is 1.4.0 or newer before you use `base_from` or `verify`. Runner 1.3.0 rejects both fields with an error. Runners older than 1.3.0 ignore both fields.
+
+```json
+[
+  {"id":"impl","provider":"claude","task_type":"coding","worktree":"impl",
+   "verify":["python3","-m","unittest"],"prompt":"Add the parser function and unit tests."},
+  {"id":"extend","depends_on":["impl"],"base_from":"impl","provider":"codex","task_type":"coding",
+   "worktree":"extend","prompt":"Use the parser function in the CLI."}
+]
+```
+
+At the start of the run, the runner reads `HEAD` once for each repository as `base_commit`. Worktrees without `base_from` start at `base_commit`. Give each step with `base_from` or `verify` its own `worktree` label in the same Git repository. Put the `base_from` ID in `depends_on` too. Set `verify` on the `base_from` source. A step can name only one `base_from`. The runner never merges two snapshots.
+
+When a `base_from` producer ends, the runner builds a snapshot commit from a temporary Git index. The producer worktree's real index and `HEAD` do not change. The runner rejects the snapshot if the index has conflicts, `HEAD` moved, a submodule changed, a tracked or untracked path matches a secret file pattern, or a symbolic link resolves outside the worktree. Then it runs `verify` in a separate clean worktree at the snapshot commit. The check runs with your local permissions. A producer can change files that the check runs, such as tests. For every step, use a verifier you trust. The consumer starts at the verified `snapshot_commit` only when the check passes. Otherwise the runner skips the consumer with `base_unverified` or `snapshot_rejected`. The runner keeps the failed worktrees for inspection.
+
+During the run, the runner keeps snapshot refs under `refs/relay/workflows/<workflow_id>/<job_id>`. At the end of the run, also after an error, the runner deletes the refs under its `workflow_id`. A worktree's `HEAD` keeps its commit while the worktree exists. Snapshot objects stay in the repository's object store until Git removes unreachable objects. The last consumer's worktree contains the whole chain of edits. In a chain, integrate only the last consumer's worktree. The runner does not merge anything into a branch.
+
+Producers, result consumers and `base_from` steps start fresh sessions. For the result fields, accepted arguments, snapshot rules and skip reasons, see [Pass results to a later step](skills/agent-relay/SKILL.md#pass-results-to-a-later-step) and [Start a step from verified code](skills/agent-relay/SKILL.md#start-a-step-from-verified-code).
 
 ### VS Code extension
 
@@ -181,7 +198,7 @@ python3 "$RUNNER" dashboard --html jobs.html
 
 The terminal view can refresh every five seconds. The HTML file is a searchable offline snapshot. Choose a new filename for each export. Counts cover all local foreground jobs. The table shows the most recent jobs. The dashboard reads cooldowns from local state and makes no live quota requests.
 
-The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status and the skip reason. The live dashboard also shows the upstream size. You cannot recover or retry a `skipped` step. Run the workflow again.
+The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status, the base, input and snapshot commits, and the skip reason. The live dashboard also shows the upstream size, `base_from` and the origin folder. You cannot recover or retry a `skipped` step. Run the workflow again.
 
 Run `dashboard --live` in a second terminal and open the URL it prints. The **Jobs** view updates every two seconds. Use **Active**, **Needs review**, or **Decided** to filter jobs. Search the full cache by job ID, model, task, or status. Use `--limit` to set the number of jobs on each page. Select a job to inspect its activity, attempts, verification, routing decisions, and related records. Select **Record approval** or **Record rejection** after review. These buttons save your decision for the finished job. The worker stays stopped, and files stay as they are. Use **Request cancellation** to ask an active worker to stop. Older jobs can have only one activity entry.
 

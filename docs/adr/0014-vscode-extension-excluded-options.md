@@ -28,3 +28,4 @@ Each of these options would give wrong results, fail in the runner, or weaken a 
 
 - Worktree jobs need their own design: how the extension shows a worktree outside the workspace, and how you bring its changes back.
 - An embedded dashboard needs a decision about the dashboard's frame policy first.
+- ADR-0020 opens worktree jobs through **Open Worktree**.

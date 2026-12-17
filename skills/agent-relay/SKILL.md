@@ -52,7 +52,7 @@ python3 "$RUNNER" run --host-provider "$HOST_PROVIDER" --provider codex --model 
 python3 "$RUNNER" resume --host-provider "$HOST_PROVIDER" --provider codex "$SESSION" --compact --prompt "Add the missing boundary test"
 ```
 
-Use --context-file for a small explicit task manifest. Use --baseline only with a trusted repeatable verifier. Use parallel --jobs-file FILE --compact for independent jobs or supply id and depends_on for ordered steps. A dependency does not merge separate worktrees. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at HEAD. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
+Use --context-file for a small explicit task manifest. Use --baseline only with a trusted repeatable verifier. Use parallel --jobs-file FILE --compact for independent jobs or supply id and depends_on for ordered steps. A dependency does not merge separate worktrees. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at the pinned HEAD commit unless `base_from` selects a verified snapshot. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
 
 Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
@@ -64,9 +64,21 @@ Set `results_from` to a list of step IDs. Put each ID in the step's `depends_on`
 
 Each producer returns one JSON object with exactly four fields. They are `decisions`, `interfaces`, `open_questions` and `warnings`. Each field is a list of at most 20 strings. Each string has 1 to 500 characters after the runner removes whitespace from its ends. The runner rejects NUL characters and lone surrogates. Use an empty list when there are no entries. The upstream block can have at most 4,000 characters. The static context and the block together can have at most 16,000 characters. The block cost is an estimate of about one token per four characters, rounded up.
 
-Producers and consumers always start a fresh session. The runner rejects `resume` and continuation flags. For a Codex config override, use `--config key=value` because the runner rejects `-c` in result jobs. Use `--profile prod` because the runner also rejects an attached profile such as `-prod`. The runner sets the output format and schema. Leave those flags out of `extra_args`. If you supply `base_from` or `verify`, the runner returns `base_from and verify need runner 1.4.0.`
+Producers and consumers always start a fresh session. The runner rejects `resume` and continuation flags. For a Codex config override, use `--config key=value` because the runner rejects `-c` in result jobs. Use `--profile prod` because the runner also rejects an attached profile such as `-prod`. The runner sets the output format and schema. Leave those flags out of `extra_args`.
 
 The runner cannot read Claude quota, so a Claude producer on a Claude host stops with `provider_stopped` without `--allow-unknown-host-quota`.
+
+### Start a step from verified code
+
+A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Check that `--version` is 1.4.0 or newer before you use `base_from` or `verify`. Runner 1.3.0 rejects both fields with an error. Runners older than 1.3.0 ignore both fields.
+
+Set `verify` to a command argument array with the same rules as `--verify-json`. Set `base_from` to one prerequisite step ID. Put that ID in the step's `depends_on` list too. Every step with `base_from` or `verify`, and every `base_from` source, needs its own `worktree` label. Both steps must use the same Git repository. The `base_from` source must have `verify`. A step can name only one `base_from`. The runner never merges two snapshots. Steps that give or receive `base_from` start a fresh session and reject `resume`. Steps with `base_from` or `verify` also reject continuation and output flags in `extra_args`.
+
+At the start of the run, the runner reads `HEAD` once for each repository as `base_commit`. Worktrees without `base_from` start at `base_commit`. Leave edits uncommitted in the producer worktree so `HEAD` stays at `input_commit`. When the producer ends, the runner builds a snapshot commit from a temporary Git index. The producer's real index and `HEAD` do not change. The snapshot keeps new files, deletions and executable modes. Git ignore rules apply. The runner rejects the snapshot if the index has conflicts, `HEAD` moved, a submodule changed, a tracked or untracked path matches a secret file pattern, or a symbolic link resolves outside the worktree.
+
+For a `base_from` producer, the runner checks the snapshot in a separate clean worktree. The check runs with your local permissions. A producer can change files that the check runs, such as tests. For every step, use a verifier you trust. The consumer starts at the verified `snapshot_commit` only when the check passes. The runner keeps failed worktrees for inspection.
+
+During the run, the runner keeps snapshot refs under `refs/relay/workflows/<workflow_id>/<job_id>`. At the end of the run, also after an error, the runner deletes the refs under its `workflow_id`. A worktree's `HEAD` keeps its commit while the worktree exists. Snapshot objects stay in the repository's object store until Git removes unreachable objects. The last consumer's worktree contains the whole chain of edits. In a chain, integrate only the last consumer's worktree. The runner does not merge anything into a branch.
 
 A step that the runner skips has status `skipped`. Check its reason.
 
@@ -78,6 +90,8 @@ A step that the runner skips has status `skipped`. Check its reason.
 | `result_missing` | A source did not give a result. |
 | `result_invalid` | A source gave a result that failed validation. |
 | `upstream_too_large` | The upstream block or the total context exceeds its limit. |
+| `base_unverified` | The `base_from` source failed or did not pass its check. |
+| `snapshot_rejected` | The runner rejected the worktree snapshot of the `base_from` source. |
 
 You cannot recover or retry a skipped step. Run the workflow again.
 
@@ -85,7 +99,7 @@ You cannot recover or retry a skipped step. Run the workflow again.
 
 Use dashboard for a terminal summary, dashboard --live to browse jobs and stored records or record decisions in a local browser, or dashboard --html FILE for an offline snapshot. The live dashboard has forms for CLI commands. Use the terminal if you need full command output. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
 
-The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status and the skip reason. The live dashboard also shows the upstream size. Run `parallel` in the terminal. The live dashboard does not start it.
+The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status, the base, input and snapshot commits, and the skip reason. The live dashboard also shows the upstream size, `base_from` and the origin folder. Run `parallel` in the terminal. The live dashboard does not start it.
 
 Set --max-job-seconds for a dispatch deadline. The input token, output token and cost limits check reported usage before each retry. A single worker can exceed those limits. Inspect previous usage before starting a new job.
 
