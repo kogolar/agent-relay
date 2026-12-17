@@ -6,8 +6,8 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
-    containsPath, dispatchArgs, follow, jobsDirectory, locateRunner, parseVerifier, resolveChangedFile, run, start,
-    supportsOutsideAntigravity,
+    containsPath, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
+    resolveChangedFile, run, start, supportsOutsideAntigravity,
 } = require('./runner');
 const model = require('./model');
 
@@ -99,11 +99,25 @@ async function gitApi() {
     return exports?.enabled ? exports.getAPI(1) : undefined;
 }
 
+function isWorktreeJob(job) {
+    return typeof job.origin_cwd === 'string' && job.origin_cwd !== '' && job.origin_cwd !== job.cwd;
+}
+
 async function openChange(job, change) {
     if (!model.validJob(job) || typeof change?.entry !== 'string') {
         throw new Error('Select a changed file in the Jobs view.');
     }
-    const target = await resolveChangedFile(job.cwd, change.entry, await workspacePaths());
+    let target;
+    try {
+        target = await resolveChangedFile(job.cwd, change.entry, await workspacePaths());
+    } catch (error) {
+        if (error?.code !== OUTSIDE_WORKSPACE || !isWorktreeJob(job)) throw error;
+        const choice = await vscode.window.showInformationMessage(
+            'This file is in a Relay worktree. Open the worktree to see the diff.', 'Open Worktree');
+        // Only this button starts the command. The command reads the job again and checks the path.
+        if (choice === 'Open Worktree') await vscode.commands.executeCommand(`${SETTINGS}.openWorktree`, { job });
+        return;
+    }
     const uri = vscode.Uri.file(target.path);
     const git = await gitApi();
     // Added and untracked files have no HEAD version, so the file itself is the whole change.
@@ -778,6 +792,15 @@ function activate(context) {
         logs: showLogs,
         async openChange(element) {
             await openChange(element?.job, element?.change);
+        },
+        async openWorktree(item) {
+            const id = await selectJob(jobs, item);
+            if (!id) return;
+            const roots = await workspacePaths();
+            const job = await readJob(await runnerConfig(), id, roots);
+            const worktree = await relayWorktree(job, path.dirname(jobsDirectory()), roots);
+            if (!worktree) throw new Error('Relay cannot open this worktree.');
+            await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(worktree), { forceNewWindow: true });
         },
         async showChanges() {
             await vscode.commands.executeCommand('workbench.view.scm');

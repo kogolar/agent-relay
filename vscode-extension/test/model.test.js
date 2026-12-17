@@ -97,6 +97,24 @@ test('shows the workflow facts with exact step ids and the token estimate', () =
     ]);
 });
 
+test('workflow facts show the commit IDs', () => {
+    const commit = id => id.repeat(40);
+    assert.deepEqual(model.workflowFacts(job({
+        base_from: 'build_API',
+        base_commit: commit('a'),
+        input_commit: commit('b'),
+        snapshot_commit: commit('c'),
+    })), [
+        'Base from: build_API',
+        `Base commit: ${commit('a')}`,
+        `Input commit: ${commit('b')}`,
+        `Snapshot commit: ${commit('c')}`,
+    ]);
+    assert.deepEqual(model.workflowFacts(job({
+        base_from: 7, base_commit: 'not a commit', input_commit: 'A'.repeat(40), snapshot_commit: '',
+    })), []);
+});
+
 test('workflow facts ignore malformed fields', () => {
     assert.deepEqual(model.workflowFacts(job({
         workflow_id: 1,

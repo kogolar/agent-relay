@@ -9,13 +9,15 @@ const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
-    'openChange', 'showChanges', 'cancel', 'dashboard'];
+    'openChange', 'openWorktree', 'showChanges', 'cancel', 'dashboard'];
 
 async function checkWorkflow(extension) {
     const subscriptions = [];
     const handlers = new Map();
     const log = [];
     const errors = [];
+    const opened = [];
+    const refused = [];
     let details;
     let tree;
     let treeChanged;
@@ -42,10 +44,15 @@ async function checkWorkflow(extension) {
                 };
             },
             async showQuickPick(items) { details = items; },
-            async showErrorMessage() {},
+            async showErrorMessage(message) { refused.push(message); },
             async showWarningMessage() {},
         }),
         commands: override(vscode.commands, {
+            executeCommand(id, ...args) {
+                if (id !== 'vscode.openFolder') return vscode.commands.executeCommand(id, ...args);
+                opened.push(args);
+                return Promise.resolve();
+            },
             registerCommand(id, handler) {
                 handlers.set(id, handler);
                 return new vscode.Disposable(() => handlers.delete(id));
@@ -74,6 +81,15 @@ async function checkWorkflow(extension) {
         await handlers.get('agentRelay.logs')(element);
         assert.ok(log.some(line => line.endsWith(skip)));
         assert.deepEqual(errors, []);
+        const worktree = await fs.realpath(path.join(process.env.AGY_ORCHESTRATOR_CACHE_DIR, 'worktrees/check_API'));
+        await handlers.get('agentRelay.openWorktree')(element);
+        assert.equal(opened.length, 1, 'Open the worktree of a workflow step in a new window.');
+        assert.equal(opened[0][0].fsPath, worktree);
+        assert.deepEqual(opened[0][1], { forceNewWindow: true });
+        await handlers.get('agentRelay.openWorktree')({ job_id: '3'.repeat(32) });
+        assert.equal(opened.length, 1, 'Refuse a worktree outside the cache.');
+        assert.deepEqual(refused, ['Relay cannot open this worktree.']);
+        errors.length = 0;
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }

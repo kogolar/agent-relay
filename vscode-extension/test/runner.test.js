@@ -247,3 +247,82 @@ test('asks the runner again after its version file changes', () => withHome(asyn
     await fs.utimes(path.join(path.dirname(claude), 'runtime_state.py'), later, later);
     assert.equal((await locateRunner('python3', undefined, undefined, { home })).version, '1.3.0');
 }));
+
+async function withRelayWorktree(body) {
+    const { execFileSync } = require('node:child_process');
+    const temporary = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'orchestrator-worktree-')));
+    const git = (cwd, ...args) => execFileSync('git', ['-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { cwd, stdio: 'pipe' });
+    try {
+        const origin = path.join(temporary, 'workspace');
+        const cache = path.join(temporary, 'cache');
+        await fs.mkdir(origin);
+        await fs.mkdir(path.join(cache, 'worktrees'), { recursive: true });
+        git(origin, 'init', '-q');
+        await fs.writeFile(path.join(origin, 'a.txt'), 'a');
+        git(origin, 'add', '.');
+        git(origin, 'commit', '-q', '-m', 'first');
+        const worktree = path.join(cache, 'worktrees', 'step-1');
+        git(origin, 'worktree', 'add', '-q', '--detach', worktree);
+        await body({ temporary, origin, cache, worktree, git });
+    } finally {
+        await fs.rm(temporary, { recursive: true, force: true });
+    }
+}
+
+test('relayWorktree accepts a cache worktree of the same repository', () => withRelayWorktree(async ({ origin, cache, worktree }) => {
+    const { relayWorktree } = require('../runner');
+    const job = { cwd: worktree, origin_cwd: origin };
+    assert.equal(await relayWorktree(job, cache, [origin]), worktree);
+    // A cache folder or workspace root that is a symbolic link resolves to the same real paths.
+    const link = path.join(path.dirname(cache), 'cache-link');
+    await fs.symlink(cache, link);
+    assert.equal(await relayWorktree({ cwd: path.join(link, 'worktrees', 'step-1'), origin_cwd: origin }, link, [origin]), worktree);
+}));
+
+test('relayWorktree rejects a forged cwd', () => withRelayWorktree(async ({ temporary, origin, cache, worktree, git }) => {
+    const { relayWorktree } = require('../runner');
+    const elsewhere = path.join(temporary, 'elsewhere');
+    git(origin, 'worktree', 'add', '-q', '--detach', elsewhere);
+    assert.equal(await relayWorktree({ cwd: elsewhere, origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: origin, origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: path.join(cache, 'worktrees'), origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: path.join(cache, 'worktrees', 'missing'), origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: 'worktrees/step-1', origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: worktree }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: worktree, origin_cwd: origin }, cache, [path.join(temporary, 'other')]), undefined);
+}));
+
+test('relayWorktree rejects a symbolic link out of the cache', () => withRelayWorktree(async ({ temporary, origin, cache }) => {
+    const { relayWorktree } = require('../runner');
+    const outside = path.join(temporary, 'outside');
+    await fs.mkdir(outside);
+    const link = path.join(cache, 'worktrees', 'escape');
+    await fs.symlink(origin, link);
+    assert.equal(await relayWorktree({ cwd: link, origin_cwd: origin }, cache, [origin]), undefined);
+    const toOutside = path.join(cache, 'worktrees', 'outside');
+    await fs.symlink(outside, toOutside);
+    assert.equal(await relayWorktree({ cwd: toOutside, origin_cwd: origin }, cache, [origin]), undefined);
+}));
+
+test('relayWorktree rejects another repository', () => withRelayWorktree(async ({ temporary, origin, cache, git }) => {
+    const { relayWorktree } = require('../runner');
+    const other = path.join(temporary, 'other-repo');
+    await fs.mkdir(other);
+    git(other, 'init', '-q');
+    await fs.writeFile(path.join(other, 'b.txt'), 'b');
+    git(other, 'add', '.');
+    git(other, 'commit', '-q', '-m', 'other');
+    const foreign = path.join(cache, 'worktrees', 'foreign');
+    git(other, 'worktree', 'add', '-q', '--detach', foreign);
+    assert.equal(await relayWorktree({ cwd: foreign, origin_cwd: origin }, cache, [origin]), undefined);
+    // A plain folder with a copied .git file is not a worktree of the origin either.
+    const copy = path.join(cache, 'worktrees', 'copy');
+    await fs.mkdir(copy);
+    assert.equal(await relayWorktree({ cwd: copy, origin_cwd: origin }, cache, [origin]), undefined);
+}));
+
+test('relayWorktree rejects a subfolder of a worktree', () => withRelayWorktree(async ({ origin, cache, worktree }) => {
+    const { relayWorktree } = require('../runner');
+    await fs.mkdir(path.join(worktree, 'src'));
+    assert.equal(await relayWorktree({ cwd: path.join(worktree, 'src'), origin_cwd: origin }, cache, [origin]), undefined);
+}));

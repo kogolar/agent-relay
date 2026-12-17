@@ -53,6 +53,9 @@ function jobWorkspace(job) {
     return typeof job.cwd === 'string' ? job.cwd : undefined;
 }
 
+const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+const COMMIT_FACTS = [['base_commit', 'Base commit'], ['input_commit', 'Input commit'], ['snapshot_commit', 'Snapshot commit']];
+
 /** @param {string[] | undefined} steps */
 function workflowSteps(steps) {
     return Array.isArray(steps) && steps.every(step => typeof step === 'string' && step)
@@ -75,6 +78,11 @@ function workflowFacts(job) {
         const estimate = Number.isInteger(job.upstream_estimated_tokens)
             ? ` (about ${job.upstream_estimated_tokens} tokens, estimate)` : '';
         facts.push(`Upstream: ${job.upstream_chars} characters${estimate}`);
+    }
+    if (typeof job.base_from === 'string' && job.base_from) facts.push(`Base from: ${job.base_from}`);
+    for (const [field, title] of COMMIT_FACTS) {
+        const value = job[field];
+        if (typeof value === 'string' && COMMIT_ID.test(value)) facts.push(`${title}: ${value}`);
     }
     if (job.status === 'skipped' && typeof job.stop_reason === 'string' && job.stop_reason) {
         const blockers = workflowSteps(job.blocked_by);

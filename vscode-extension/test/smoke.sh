@@ -49,10 +49,18 @@ export AGY_BIN="$test_dir/agy-unavailable"
 python3 - "$test_dir" <<'PY'
 import json
 from pathlib import Path
+import subprocess
 import sys
 
 test_dir = Path(sys.argv[1]).resolve()
 jobs = test_dir / "cache/jobs"
+workspace = test_dir / "workspace"
+git = ["git", "-c", "user.name=smoke", "-c", "user.email=smoke@example.com"]
+subprocess.run([*git, "commit", "-q", "--allow-empty", "-m", "start"], cwd=workspace, check=True)
+(test_dir / "cache/worktrees").mkdir(parents=True)
+subprocess.run(
+    [*git, "worktree", "add", "-q", "--detach", str(test_dir / "cache/worktrees/check_API")],
+    cwd=workspace, check=True)
 jobs.mkdir(parents=True)
 job_id = "1" * 32
 started = "2026-01-01T10:00:00+00:00"
@@ -63,7 +71,7 @@ record = {
     "step_id": "check_API",
     "depends_on": ["build_API"],
     "results_from": ["build_API"],
-    "cwd": str(test_dir / "worktrees/check_API"),
+    "cwd": str(test_dir / "cache/worktrees/check_API"),
     "origin_cwd": str(test_dir / "workspace"),
     "task": "tests_fast",
     "status": "skipped",
@@ -74,6 +82,10 @@ record = {
     "attempts": [],
 }
 (jobs / f"{job_id}.json").write_text(json.dumps(record), encoding="utf-8")
+# A forged record: its folder is in the workspace repository, but not in the cache worktree folder.
+forged_id = "3" * 32
+forged = {**record, "job_id": forged_id, "step_id": "forged", "cwd": str(workspace / "forged")}
+(jobs / f"{forged_id}.json").write_text(json.dumps(forged), encoding="utf-8")
 PY
 
 for phase in restricted start cancel; do

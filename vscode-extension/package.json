@@ -32,6 +32,7 @@
       { "command": "agentRelay.details", "title": "Show Job Details", "category": "Relay", "icon": "$(info)" },
       { "command": "agentRelay.logs", "title": "Show Job Logs", "category": "Relay", "icon": "$(output)" },
       { "command": "agentRelay.openChange", "title": "Open Change", "category": "Relay", "icon": "$(diff)" },
+      { "command": "agentRelay.openWorktree", "title": "Open Worktree", "category": "Relay", "icon": "$(folder-opened)" },
       { "command": "agentRelay.showChanges", "title": "Open Source Control", "category": "Relay", "icon": "$(source-control)" },
       { "command": "agentRelay.cancel", "title": "Cancel Active Job", "category": "Relay", "icon": "$(debug-stop)" },
       { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" }
@@ -47,6 +48,7 @@
     "menus": {
       "commandPalette": [
         { "command": "agentRelay.openChange", "when": "false" },
+        { "command": "agentRelay.openWorktree", "when": "false" },
         { "command": "agentRelay.runWithSelection", "when": "editorHasSelection && resourceScheme == file" },
         { "command": "agentRelay.runForFile", "when": "resourceScheme == file" }
       ],
@@ -61,6 +63,7 @@
         { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@1" },
         { "command": "agentRelay.details", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@2" },
         { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem == job.active", "group": "job@3" },
+        { "command": "agentRelay.openWorktree", "when": "view == agentRelay.jobs && viewItem == changedFile", "group": "file@1" },
         { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" }
       ],
       "editor/context": [

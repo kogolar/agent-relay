@@ -162,6 +162,12 @@ function containsPath(root, candidate) {
     return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+const OUTSIDE_WORKSPACE = 'OUTSIDE_WORKSPACE';
+
+function outsideWorkspace() {
+    return Object.assign(new Error('The changed file is outside the open workspace.'), { code: OUTSIDE_WORKSPACE });
+}
+
 /**
  * The real path of a file that a job changed, inside the open workspace.
  * A deleted file gives the path where it was, so the caller can show the old version.
@@ -174,7 +180,7 @@ async function resolveChangedFile(cwd, entry, roots) {
     // The runner stores Git porcelain status with each path, relative to the worktree root.
     const candidate = path.resolve(root, changePath(entry));
     if (!containsPath(root, candidate) || !roots.some(folder => containsPath(folder, candidate))) {
-        throw new Error('The changed file is outside the open workspace.');
+        throw outsideWorkspace();
     }
     let target;
     let deleted = false;
@@ -195,9 +201,66 @@ async function resolveChangedFile(cwd, entry, roots) {
         deleted = true;
     }
     if (!roots.some(folder => containsPath(folder, target)) || !containsPath(root, target)) {
-        throw new Error('The changed file is outside the open workspace.');
+        throw outsideWorkspace();
     }
     return { path: target, deleted };
+}
+
+/** @param {string} folder @returns {Promise<string | undefined>} The real path, or undefined when it is missing. */
+async function realPathOrUndefined(folder) {
+    try {
+        return await fs.realpath(folder);
+    } catch (error) {
+        const code = /** @type {NodeJS.ErrnoException} */ (error).code;
+        if (code === 'ENOENT' || code === 'ENOTDIR') return undefined;
+        throw error;
+    }
+}
+
+/**
+ * Run Git in a folder. A Git failure (not a repository, bad folder) gives undefined.
+ * A missing Git program is an error, because the user can fix it.
+ * @param {string} cwd @param {string[]} args @returns {Promise<string | undefined>}
+ */
+async function gitOutput(cwd, args) {
+    try {
+        return (await execute('git', args, { cwd, timeout: 10_000 })).stdout;
+    } catch (error) {
+        if (typeof (/** @type {NodeJS.ErrnoException} */ (error)).code === 'number') return undefined;
+        throw error;
+    }
+}
+
+/** @param {string} cwd @returns {Promise<string | undefined>} The real path of the shared Git folder. */
+async function commonGitDirectory(cwd) {
+    const output = await gitOutput(cwd, ['rev-parse', '--git-common-dir']);
+    return output === undefined ? undefined : realPathOrUndefined(path.resolve(cwd, output.replace(/\r?\n$/, '')));
+}
+
+/**
+ * The real path of a worktree that a workflow step ran in, or undefined when it is not safe to open.
+ * The worktree must be a worktree root that Git lists for the origin repository, inside
+ * `<cacheDir>/worktrees/`, and the origin must be inside an open workspace folder.
+ * @param {{ cwd?: unknown, origin_cwd?: unknown }} job @param {string} cacheDir @param {string[]} roots
+ * @returns {Promise<string | undefined>}
+ */
+async function relayWorktree(job, cacheDir, roots) {
+    if (typeof job?.cwd !== 'string' || typeof job.origin_cwd !== 'string' ||
+        !path.isAbsolute(job.cwd) || !path.isAbsolute(job.origin_cwd)) return undefined;
+    const [worktree, origin, cache] = await Promise.all([job.cwd, job.origin_cwd, cacheDir].map(realPathOrUndefined));
+    if (!worktree || !origin || !cache) return undefined;
+    const realRoots = (await Promise.all(roots.map(realPathOrUndefined))).filter(root => root !== undefined);
+    if (!realRoots.some(root => containsPath(root, origin))) return undefined;
+    const folder = path.join(cache, 'worktrees');
+    if (worktree === folder || !containsPath(folder, worktree)) return undefined;
+    const [worktreeGit, originGit] = await Promise.all([worktree, origin].map(commonGitDirectory));
+    if (!worktreeGit || worktreeGit !== originGit) return undefined;
+    const listing = await gitOutput(origin, ['worktree', 'list', '--porcelain']);
+    if (listing === undefined) return undefined;
+    const listed = await Promise.all(listing.split(/\r?\n/)
+        .filter(line => line.startsWith('worktree '))
+        .map(line => realPathOrUndefined(line.slice('worktree '.length))));
+    return listed.includes(worktree) ? worktree : undefined;
 }
 
 /** @param {string} input */
@@ -361,5 +424,5 @@ function follow(runner, args, onRecord) {
 
 module.exports = {
     compareVersions, containsPath, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
-    parseVerifier, resolveChangedFile, run, start, supportsOutsideAntigravity,
+    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity,
 };
