@@ -49,4 +49,6 @@ The code is a more exact handoff than a description of the code. A verified snap
 - ADR-0009 said: "A dependency does not merge worktrees." That stays true. A consumer with `base_from` starts from its producer's verified edits, but no merge happens.
 - The producer's verifier can run code that the producer wrote, for example tests that it changed. Users must use a verifier they trust. The README and `SECURITY.md` say this, and they explain how long snapshots stay.
 - Snapshots use disk space in the repository's object store until Git removes unreachable objects.
+- Real run on 2026-12-17 with runner 1.4.0: a three-step chain in worktrees (A on Codex `gpt-6.2-sol`, B on agy `gemini-4-neon`, C on Codex). A and B passed `python3 -m unittest` in clean check worktrees. B started from A's snapshot, and C started from B's snapshot. C's worktree had the changes of all three steps. No ref stayed under `refs/relay/workflows/`. The extension listed all three steps under the origin workspace and opened only the real worktrees.
+- The `parallel` output rows do not show `base_commit` and `input_commit`. The job records have them.
 - **Rollback**: Remove `base_from` and `verify` from the jobs files and go back to runner 1.3.0. Delete any refs that interrupted runs left under `refs/relay/workflows/`.
