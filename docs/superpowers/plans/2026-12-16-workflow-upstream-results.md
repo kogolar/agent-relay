@@ -176,11 +176,11 @@
 - `check_cache_format(write: bool = True)`. A dry run calls it with `write=False`.
 - The `parallel` summary (normal and `--compact`) adds `workflow_id` and `runner_version` at the top level, and `step_id`, `status`, `stop_reason`, `result_status` and `upstream_chars` per job.
 
-- [ ] **Step 1: Write the failing tests.** `test_consumer_prompt_contains_source_results_in_order` (two producers finish in reverse order; the consumer prompt has `source a` before `source b`). `test_producer_result_stays_private`: a unique marker in a producer result; assert that the marker is absent from `json.dumps(self.cli("jobs"))`, from the normal and the `--compact` `parallel` output, from every `*.meta.json` in `--out-dir`, from the cooldown records and from every recovery packet in the cache. `test_recovery_packet_keeps_static_context` (it has the manifest text and not the upstream block). `test_oversized_upstream_skips_consumer`. `test_dry_run_shows_upstream_budget_and_runner_version` (Review Focus 5: `report["runner_version"] == runtime_state.RUNNER_VERSION`). `test_dry_run_writes_nothing_to_existing_cache` (a cache folder without `format.json` has no new file after the dry run).
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS.
-- [ ] **Step 5: Commit** `Inject upstream results when a workflow step starts`.
+- [x] **Step 1: Write the failing tests.** `test_consumer_prompt_contains_source_results_in_order` (two producers finish in reverse order; the consumer prompt has `source a` before `source b`). `test_producer_result_stays_private`: a unique marker in a producer result; assert that the marker is absent from `json.dumps(self.cli("jobs"))`, from the normal and the `--compact` `parallel` output, from every `*.meta.json` in `--out-dir`, from the cooldown records and from every recovery packet in the cache. `test_recovery_packet_keeps_static_context` (it has the manifest text and not the upstream block). `test_oversized_upstream_skips_consumer`. `test_dry_run_shows_upstream_budget_and_runner_version` (Review Focus 5: `report["runner_version"] == runtime_state.RUNNER_VERSION`). `test_dry_run_writes_nothing_to_existing_cache` (a cache folder without `format.json` has no new file after the dry run).
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS.
+- [x] **Step 5: Commit** `Inject upstream results when a workflow step starts`.
 
 ### Task 7: Dashboard support for workflow steps
 
