@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.3
 
 - Add the **Attempt Timeout Minutes** setting and an **Attempt timeout** item in the job options. Empty keeps the timeout saved in the dashboard settings, or the runner default.
 - The runner now gives each try 120 minutes by default, not 15 minutes. A plan of several tasks needs more time.
+- This includes runner 1.2.1.
 
 ## 1.0.2
 

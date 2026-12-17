@@ -2,7 +2,7 @@
   "name": "relay-agents",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
   "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay never commits.",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "private": true,
   "publisher": "kogolar",
   "icon": "icon.png",
