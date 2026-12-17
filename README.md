@@ -15,6 +15,32 @@ Relay was called Model Orchestrator before. See [ADR-0016](docs/adr/0016-rename-
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
+## Table of contents
+
+- [Documentation](#documentation)
+- [Economy defaults](#economy-defaults)
+- [Execution policy](#execution-policy)
+- [Verified execution](#verified-execution)
+  - [Supervise foreground jobs](#supervise-foreground-jobs)
+  - [Dispatch limits](#dispatch-limits)
+  - [Choose a model](#choose-a-model)
+  - [Compare models](#compare-models)
+  - [Context and verification](#context-and-verification)
+  - [Dependent jobs](#dependent-jobs)
+  - [VS Code extension](#vs-code-extension)
+  - [Local dashboards](#local-dashboards)
+  - [Single-model comparisons](#single-model-comparisons)
+- [Architecture](#architecture)
+- [Requirements](#requirements)
+- [Installation](#installation)
+  - [Option 1: Install script (recommended)](#option-1-install-script-recommended)
+  - [Option 2: Clone directly into Antigravity's plugins folder](#option-2-clone-directly-into-antigravitys-plugins-folder)
+- [Model Routing Matrix](#model-routing-matrix)
+- [CLI Quickstart](#cli-quickstart)
+- [Working Outside Antigravity (Backup Orchestrator Mode)](#working-outside-antigravity-backup-orchestrator-mode)
+- [Development & Tests](#development--tests)
+- [License](#license)
+
 ## Documentation
 
 Read the full [Relay user guide](skills/agent-relay/GUIDE.md). It explains how Relay works, how to start a job from VS Code and from the terminal, each dashboard tab, every dashboard setting and VS Code extension setting, and which setting takes precedence. The live dashboard shows the same guide in its **Guide** tab.
