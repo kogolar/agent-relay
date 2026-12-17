@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- The Jobs view shows worktree steps under the workspace folder that started them.
+- Job details, tooltips and logs show `Base from`, `Base commit`, `Input commit` and `Snapshot commit` for worktree workflow steps.
+- Add **Open Worktree** for changed files in a Relay worktree. Relay checks that Git lists the worktree under the Relay cache for the same repository and opens the worktree root in a new window. It does not open diffs outside the current workspace.
+- The extension includes runner 1.4.0.
+
 ## 1.1.0
 
 - The Jobs view shows workflow IDs, exact step IDs, prerequisites, result status, upstream size and skip reasons.

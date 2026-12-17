@@ -2,7 +2,7 @@
 
 Relay sends one coding task to an AI coding agent on your computer: **Claude Code**, **Codex**, or **Gemini** (through Antigravity). It selects the model for the task, checks your quota, runs your test command on the result, and shows every changed file as a diff in VS Code.
 
-You decide which agents can receive the task. You see the plan before anything runs. Relay never commits, merges, or pushes your code.
+You decide which agents can receive the task. You see the plan before anything runs. Relay never commits to your branches, merges, or pushes your code. In terminal workflows that pass verified code between worktrees, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run.
 
 ![The Relay Jobs view with a finished job, its attempt and changed files, and the diff of a changed file](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
 
@@ -11,7 +11,7 @@ You decide which agents can receive the task. You see the plan before anything r
 - **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
 - **Preview the route**: see the folder, the agents, the models, the check command, and the task before you approve the job.
 - **Watch jobs live**: the **Relay Jobs** view, the status bar, and a notification when a job finishes. Jobs that you start in a terminal show too.
-- **Review each change**: select a changed file to open its diff against `HEAD`.
+- **Review each change**: select a changed file to open its diff against `HEAD`, or select **Open Worktree** for a file in a Relay worktree.
 - **Control the cost**: set a cost limit for each job, the number of attempts, and a preferred model.
 - **Stop a job** at any time.
 - **Open the dashboard** in your browser for history, costs, and to record your review decision.
@@ -48,7 +48,7 @@ Then select the **Relay** icon in the Activity Bar.
 6. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
 7. Select **Run Job**.
 8. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.
-9. Keep or undo the changes with your usual Git tools. Relay does not commit anything.
+9. Keep or undo the changes with your usual Git tools. Relay does not commit to your branches. In terminal workflows with `base_from`, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run.
 
 ## Four ways to start a job
 
@@ -92,7 +92,7 @@ Each job in the **Relay Jobs** view has an icon:
 
 Expand a job to see its attempts and the changed files.
 
-For a step from `parallel`, the job details show the short workflow ID, the exact step ID, the prerequisites, the result sources and the result status. The upstream size shows the character count and an estimate of the token count. A skipped step shows the skip reason and any steps that blocked it. You cannot recover or retry a skipped step. Run the workflow again.
+For a step from `parallel`, the job details show the short workflow ID, the exact step ID, the prerequisites, the result sources and the result status. For worktree steps, the details also show `Base from`, `Base commit`, `Input commit` and `Snapshot commit`. The upstream size shows the character count and an estimate of the token count. A skipped step shows the skip reason and any steps that blocked it. You cannot recover or retry a skipped step. Run the workflow again.
 
 The buttons on a job:
 
@@ -108,11 +108,13 @@ A job continues when you close VS Code. Open the same folder again to see its cu
 
 ## Review the changes
 
-The agent changes the files in your open folder directly. Nothing is committed.
+For a job in your open folder, the agent changes the files directly and commits nothing.
 
 - Select a changed file in the job to open a diff against `HEAD`.
 - Select **Open Source Control** on the changes to use the normal Git view.
 - To keep a change, commit it. To undo it, discard it in Source Control.
+
+A terminal workflow step that uses a Relay worktree appears in the workspace folder that started the run. Relay does not open files from outside the workspace in the current window. To review a changed file in a worktree job, select or right-click the file and select **Open Worktree**. Relay checks that Git lists the folder as a worktree of the same repository under `~/.cache/agy-orchestrator/worktrees/` (or `AGY_ORCHESTRATOR_CACHE_DIR/worktrees/`). Then Relay opens the worktree root in a new VS Code window. For `base_from` workflows, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run. In a chain of worktree steps, integrate only the last consumer's worktree.
 
 Start a job on a clean working tree when you can. Then the diff shows only the agent's changes.
 
