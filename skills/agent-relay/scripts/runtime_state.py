@@ -13,6 +13,7 @@ import re
 import subprocess
 import tempfile
 from typing import Any
+import unicodedata
 from uuid import uuid4
 
 
@@ -146,10 +147,10 @@ def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
 
 
 def _is_secret_path(path: str) -> bool:
-    name = path.rsplit("/", 1)[-1]
+    name = path.rsplit("/", 1)[-1].casefold()
     if name in _SECRET_EXCEPTIONS:
         return False
-    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_PATTERNS)
+    return any(fnmatch.fnmatchcase(name, pattern.casefold()) for pattern in SECRET_PATTERNS)
 
 
 def _reject_submodule_changes(raw: str) -> None:
@@ -177,18 +178,21 @@ def _tree_entries(raw: str) -> dict[str, tuple[str, str]]:
 
 def _reject_outside_links(worktree: Path, entries: dict[str, tuple[str, str]]) -> None:
     """Follow each stored link as a fresh checkout of the tree would; reject escapes."""
+    def checkout_key(name: str) -> str:
+        # Default macOS filesystems ignore both case and Unicode normalization.
+        return unicodedata.normalize("NFD", name).casefold()
+
     links = {path: sha for path, (mode, sha) in entries.items() if mode == "120000"}
-    # Two names that differ only by case are ambiguous on a case-insensitive checkout.
     seen: dict[str, str] = {}
     for path in entries:
         parts = path.split("/")
         for end in range(1, len(parts) + 1):
             exact = "/".join(parts[:end])
-            if seen.setdefault(exact.casefold(), exact) != exact:
+            previous = seen.setdefault(checkout_key(exact), exact)
+            if previous != exact:
                 raise SnapshotRejected(
-                    "outside_link", f"{exact} and {seen[exact.casefold()]} differ only by case")
-    # A case-insensitive checkout (macOS default) follows `HOP` as the link `hop`.
-    by_fold = {path.casefold(): path for path in links}
+                    "outside_link", f"{exact} and {previous} differ only by case or Unicode normalization")
+    by_fold = {checkout_key(path): path for path in links}
     targets: dict[str, str] = {}
 
     def target_of(path: str) -> str:
@@ -210,7 +214,7 @@ def _reject_outside_links(worktree: Path, entries: dict[str, tuple[str, str]]) -
                 stack.pop()
                 continue
             stack.append(part)
-            here = by_fold.get("/".join(stack).casefold())
+            here = by_fold.get(checkout_key("/".join(stack)))
             if here is not None:
                 hops += 1
                 target = target_of(here)

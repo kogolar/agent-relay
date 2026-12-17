@@ -2445,18 +2445,26 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
     def verify_step(job: Job, entry: dict[str, Any], verify: list[str], timeout: int) -> str | None:
         tree = Path(entry["cwd"])
-        if job.data["step_id"] in snapshot_sources:
-            ref = workflow_ref(workflow_id, job.key)
-            try:
+        needs_snapshot = job.data["step_id"] in snapshot_sources
+        try:
+            if needs_snapshot:
+                ref = workflow_ref(workflow_id, job.key)
                 commit = snapshot_worktree(tree, job.data["input_commit"], ref)
-            except SnapshotRejected as exc:
-                job.data["snapshot_rejection"] = exc.reason
-                entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
+                entry["snapshot_commit"] = commit
+                job.update("verifying", snapshot_commit=commit)
+                tree = prepare_tree(tree, "check", False, commit=commit)
+            check = verify_in_tree(job, entry, verify, tree, timeout)
+        except SnapshotRejected as exc:
+            job.data["snapshot_rejection"] = exc.reason
+            entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
+            return "snapshot_rejected"
+        except (OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
+            # Exceptions can include producer data or command arguments.
+            if needs_snapshot:
+                entry["runner_error"] = "Could not create or verify the snapshot. Check the producer worktree."
                 return "snapshot_rejected"
-            entry["snapshot_commit"] = commit
-            job.update("verifying", snapshot_commit=commit)
-            tree = prepare_tree(tree, "check", False, commit=commit)
-        check = verify_in_tree(job, entry, verify, tree, timeout)
+            entry["runner_error"] = "Could not run verification. Check the command and working directory."
+            return "verification_setup"
         entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
         return check_failure(check)[0]
 

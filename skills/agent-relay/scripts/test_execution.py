@@ -19,7 +19,7 @@ import orchestrator_job as oj
 from provider_quota import parse_codex_quota
 from runtime_state import (SnapshotRejected, delete_workflow_refs, snapshot, snapshot_worktree,
                            workflow_ref)
-from runtime_state import _reject_outside_links, _tree_entries
+from runtime_state import _is_secret_path, _reject_outside_links, _tree_entries
 from costs import cost_estimate, cost_totals
 from verification import budget_stop, metrics_report
 
@@ -840,6 +840,17 @@ class SnapshotTests(unittest.TestCase):
         (self.repo / ".env").write_text("A=1\n")
         self.rejected("secret_path")
 
+    def test_secret_patterns_ignore_case(self) -> None:
+        for name in (".ENV", ".Env.Example.bak", "KEY.PEM", "Key.P12", "App.KeyStore",
+                     "ID_RSA", "ID_ED25519.pub", "SERVICEACCOUNT-test.JSON"):
+            with self.subTest(name=name):
+                self.assertTrue(_is_secret_path("dir/" + name))
+
+    def test_secret_exceptions_ignore_case(self) -> None:
+        for name in (".env.Example", ".env.AI", ".env.LOCAL", ".ENV.EXAMPLE", ".Env.Ai", ".ENV.LOCAL"):
+            with self.subTest(name=name):
+                self.assertFalse(_is_secret_path("dir/" + name))
+
     def test_snapshot_rejects_existing_conflict(self) -> None:
         git(self.repo, "checkout", "-q", "-b", "other")
         (self.repo / "keep.txt").write_text("other\n")
@@ -880,19 +891,28 @@ class SnapshotTests(unittest.TestCase):
         self.rejected("outside_link")
 
     def check_tree(self, files: dict[str, tuple[str, str]]) -> None:
-        """Build a tree with Git plumbing, so names that differ only by case can coexist."""
+        """Keep distinct Git names even if the host file system treats them as equal."""
         index = {"GIT_INDEX_FILE": str(self.base / "plumbing-index")}
         for path, (mode, content) in files.items():
             oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo,
                                  capture_output=True, text=True, input=content, check=True).stdout.strip()
-            subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}"],
+            subprocess.run(["git", "-c", "core.precomposeunicode=false", "update-index",
+                            "--add", "--cacheinfo", f"{mode},{oid},{path}"],
                            cwd=self.repo, check=True, env={**os.environ, **index})
         tree = subprocess.run(["git", "write-tree"], cwd=self.repo, capture_output=True, text=True,
                               check=True, env={**os.environ, **index}).stdout.strip()
         raw = git(self.repo, "ls-tree", "-r", "-z", "--full-tree", tree)
+        entries = _tree_entries(raw)
+        self.assertEqual(set(entries), set(files))
         with self.assertRaises(SnapshotRejected) as ctx:
-            _reject_outside_links(self.repo, _tree_entries(raw))
+            _reject_outside_links(self.repo, entries)
         self.assertEqual(ctx.exception.reason, "outside_link")
+
+    def test_snapshot_rejects_link_through_decomposed_directory_name(self) -> None:
+        self.check_tree({"caf\u00e9/l": ("120000", ".."), "x": ("120000", "cafe\u0301/l/..")})
+
+    def test_snapshot_rejects_unicode_normalization_collision(self) -> None:
+        self.check_tree({"caf\u00e9": ("100644", "a"), "cafe\u0301": ("100644", "b")})
 
     def test_snapshot_rejects_link_name_collision_that_hides_unsafe_link(self) -> None:
         self.check_tree({"HOP": ("120000", "../outside"), "hop": ("120000", ".")})

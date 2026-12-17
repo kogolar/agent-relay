@@ -519,6 +519,54 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(oj.load_job(b["job_id"])["blocked_by"], ["A"])
         self.assertFalse(list((self.cache / "worktrees").glob("*/checked")))
 
+    def test_nested_repo_rejects_snapshot_and_independent_step_runs(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["results_from"] = ["A"]
+        specs.append({"id": "independent", "worktree": "third"})
+        with (self.repo.parent / "claude").open("a", encoding="utf-8") as script:
+            script.write("if step == 'A':\n"
+                         "    import subprocess\n"
+                         "    subprocess.run(['git', 'init', '-q', 'sub'], check=True)\n"
+                         "    Path('sub/a.txt').touch()\n")
+
+        report = self.parallel(specs, "--max-workers", "1", expected=1)
+        a, b, other = report["jobs"]
+        self.assertFalse(a["ok"])
+        self.assertFalse(a["verified"])
+        self.assertEqual((a["status"], a["stop_reason"]), ("failed", "snapshot_rejected"))
+        self.assertTrue(a["runner_error"])
+        self.assertNotIn("sub/", a["runner_error"])
+        self.assertEqual((b["status"], b["stop_reason"]), ("skipped", "snapshot_rejected"))
+        self.assertEqual(b["blocked_by"], ["A"])
+        self.assertTrue(other["ok"])
+        self.assertTrue((Path(other["cwd"]) / "independent.txt").is_file())
+        for counts in (report, report["by_provider"]["claude"]):
+            self.assertEqual((counts["failed"], counts["skipped"], counts["succeeded"]), (1, 1, 1))
+        marker = test_execution.ProducerResultTests.RESULT["decisions"][0]
+        self.assertNotIn(marker, json.dumps([report, oj.load_job(a["job_id"])]))
+        self.assertFalse(list((self.cache / "worktrees").glob("*/checked")))
+        self.assertEqual(test_execution.git(self.repo, "for-each-ref", "refs/relay/workflows/"), "")
+
+    def test_check_worktree_errors_reject_snapshot_without_error_details(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["results_from"] = ["A"]
+        marker = test_execution.ProducerResultTests.RESULT["decisions"][0]
+        for error in (OSError(marker), subprocess.CalledProcessError(1, ["git", marker]),
+                      subprocess.TimeoutExpired(["git", marker], 120)):
+            def prepare(cwd, name, dry_run, *, commit):
+                if name == "check":
+                    raise error
+                return runtime_state.prepare_tree(cwd, name, dry_run, commit=commit)
+
+            with self.subTest(error=type(error).__name__), patch.object(oj, "prepare_tree", side_effect=prepare):
+                report = self.parallel(specs, expected=1)
+                a, b = report["jobs"]
+                self.assertFalse(a["ok"])
+                self.assertTrue(a["runner_error"])
+                self.assertEqual((b["status"], b["stop_reason"]), ("skipped", "snapshot_rejected"))
+                self.assertNotIn(marker, json.dumps([report, oj.load_job(a["job_id"])]))
+                self.assertEqual(test_execution.git(self.repo, "for-each-ref", "refs/relay/workflows/"), "")
+
     def test_interrupted_check_blocks_inheritance(self) -> None:
         specs = self.snapshot_steps()
         specs[0].update(timeout=2, verify=[sys.executable, "-c", "import time; time.sleep(10)"])
@@ -584,7 +632,14 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 return run(cmd, cwd, **kwargs)
 
             with self.subTest(fail=fail), patch.object(oj, "execute_subprocess", side_effect=observe):
-                self.parallel(specs, "--max-workers", "1", expected=2 if fail else 0)
+                report = self.parallel(specs, "--max-workers", "1", expected=1 if fail else 0)
+                a, b, c, d = report["jobs"]
+                self.assertTrue(a["ok"] and b["ok"])
+                if fail:
+                    self.assertEqual((c["status"], c["stop_reason"]), ("failed", "snapshot_rejected"))
+                    self.assertNotIn("check interrupted", c["runner_error"])
+                    self.assertEqual((d["status"], d["stop_reason"]), ("skipped", "snapshot_rejected"))
+                    self.assertEqual((report["failed"], report["skipped"], report["succeeded"]), (1, 1, 2))
                 self.assertEqual(seen, ["A", "C"])
                 for repo in (self.repo, other):
                     self.assertEqual(test_execution.git(repo, "for-each-ref", "refs/relay/workflows/"), "")
