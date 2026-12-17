@@ -199,11 +199,11 @@
 - Terminal dashboard and HTML snapshot: show the workflow ID (first 8 characters), the exact step ID, the prerequisites, the result status and the skip reason. The HTML snapshot shows no `cwd` and no `origin_cwd`.
 - `catalogue()` leaves out `parallel`, and the request handler rejects `parallel` with HTTP 400.
 
-- [ ] **Step 1: Write the failing tests.** `test_dashboard_shows_workflow_fields_only_from_allowlist` (a record with an extra field `result` → absent from the dashboard JSON). `test_live_dashboard_hides_recovery_for_skipped`. `test_terminal_dashboard_shows_step_and_skip_reason`. `test_snapshot_shows_exact_step_ids_and_no_paths` (`step_id` `Build<A>` is escaped and keeps its case; no `cwd` text). `test_legacy_record_without_workflow_fields_renders`. `test_parallel_is_not_in_the_catalogue_and_is_rejected`.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite**, then open `dashboard --live` with a fixture cache that has a three-step workflow (one skipped). Check that the links, the search and the hidden buttons work.
-- [ ] **Step 5: Commit** `Show workflow steps in the dashboards`.
+- [x] **Step 1: Write the failing tests.** `test_dashboard_shows_workflow_fields_only_from_allowlist` (a record with an extra field `result` → absent from the dashboard JSON). `test_live_dashboard_hides_recovery_for_skipped`. `test_terminal_dashboard_shows_step_and_skip_reason`. `test_snapshot_shows_exact_step_ids_and_no_paths` (`step_id` `Build<A>` is escaped and keeps its case; no `cwd` text). `test_legacy_record_without_workflow_fields_renders`. `test_parallel_is_not_in_the_catalogue_and_is_rejected`.
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite**, then open `dashboard --live` with a fixture cache that has a three-step workflow (one skipped). Check that the links, the search and the hidden buttons work.
+- [x] **Step 5: Commit** `Show workflow steps in the dashboards`.
 
 ### Task 8: VS Code extension support for workflow steps
 
