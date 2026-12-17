@@ -273,11 +273,11 @@ Start phase 2 only after phase 1 is merged.
 - Produces: `workflow_ref(workflow_id: str, job_id: str) -> str` = `f"refs/relay/workflows/{workflow_id}/{job_id}"`. It raises `ValueError` unless both IDs are 32 lowercase hexadecimal characters.
 - Produces: `delete_workflow_refs(repo: Path, workflow_id: str) -> None`. It deletes only refs under `refs/relay/workflows/<workflow_id>/` (`git for-each-ref -z` + `git update-ref -d`).
 
-- [ ] **Step 1: Write the failing tests** in a real temp Git repo: `test_snapshot_keeps_new_deleted_and_executable_files` (check `git ls-tree -r <commit>` and mode `100755`). `test_snapshot_leaves_real_index_and_head` (`git status --porcelain` and `HEAD` are the same before and after). `test_snapshot_skips_ignored_files`. `test_snapshot_rejects_unignored_secret_file` (`.env` not in `.gitignore` → `secret_path`; `.env.example` passes). `test_snapshot_rejects_existing_conflict`. `test_snapshot_rejects_submodule_and_link_chain_outside` (a link to a link that leads out of the worktree). `test_snapshot_rejects_unchanged_link_outside` (the link is in `input_commit` already, and the worker did not touch it). `test_snapshot_rejects_moved_head`. `test_snapshot_parent_is_input_commit`. `test_workflow_ref_rejects_unsafe_ids` (`"a..b"`, `"a.lock"`). `test_delete_workflow_refs_keeps_other_workflows` (two workflows; delete one; the other ref stays).
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run them.** Expected: PASS. Change ADR-0020 to **Accepted** in the file and in `docs/adr/README.md`.
-- [ ] **Step 5: Commit** `Add worktree snapshots for workflow steps`.
+- [x] **Step 1: Write the failing tests** in a real temp Git repo: `test_snapshot_keeps_new_deleted_and_executable_files` (check `git ls-tree -r <commit>` and mode `100755`). `test_snapshot_leaves_real_index_and_head` (`git status --porcelain` and `HEAD` are the same before and after). `test_snapshot_skips_ignored_files`. `test_snapshot_rejects_unignored_secret_file` (`.env` not in `.gitignore` → `secret_path`; `.env.example` passes). `test_snapshot_rejects_existing_conflict`. `test_snapshot_rejects_submodule_and_link_chain_outside` (a link to a link that leads out of the worktree). `test_snapshot_rejects_unchanged_link_outside` (the link is in `input_commit` already, and the worker did not touch it). `test_snapshot_rejects_moved_head`. `test_snapshot_parent_is_input_commit`. `test_workflow_ref_rejects_unsafe_ids` (`"a..b"`, `"a.lock"`). `test_delete_workflow_refs_keeps_other_workflows` (two workflows; delete one; the other ref stays).
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run them.** Expected: PASS. Change ADR-0020 to **Accepted** in the file and in `docs/adr/README.md`.
+- [x] **Step 5: Commit** `Add worktree snapshots for workflow steps`.
 
 ### Task 11: Spec validation for `base_from` and `verify`, and one base commit per repository
 
