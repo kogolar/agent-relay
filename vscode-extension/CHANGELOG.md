@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Add the **Attempt Timeout Minutes** setting and an **Attempt timeout** item in the job options. Empty keeps the timeout saved in the dashboard settings, or the runner default.
+- The runner now gives each try 120 minutes by default, not 15 minutes. A plan of several tasks needs more time.
+
 ## 1.0.2
 
 - With **Host Provider** set to `gemini`, Relay now sends work to Gemini through `agy` in VS Code. It uses Gemini only while more than **Host Reserve Percent** of each Gemini quota window is left. In the Antigravity editor, Relay still does not use `agy`.
