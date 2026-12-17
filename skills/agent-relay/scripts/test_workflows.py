@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 from threading import Thread
@@ -1160,6 +1161,15 @@ class WorkflowTests(test_execution.ExecutionFixture):
         page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
         self.assertRegex(page, r"else if \([^\n]*job\.status !== 'skipped'[^\n]*\) \{\n"
                                r"\s*for \(const command of \['recover','retry'\]\)")
+
+    def test_live_dashboard_offers_recovery_for_rejected_like_the_cli(self) -> None:
+        # The CLI refuses only active, awaiting_acceptance, completed and skipped jobs.
+        page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+        condition = re.search(r"else if \(([^\n]*)\) \{\n\s*for \(const command of \['recover','retry'\]\)", page)
+        self.assertIsNotNone(condition)
+        self.assertIn("job.status !== 'completed'", condition[1])
+        self.assertNotIn("decideStatus", condition[1])
+        self.assertNotIn("rejected", condition[1])
 
     def test_terminal_dashboard_shows_step_and_skip_reason(self) -> None:
         workflow_id = "0123456789abcdef" * 2

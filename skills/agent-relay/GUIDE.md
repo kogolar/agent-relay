@@ -384,7 +384,7 @@ python3 "$RUNNER" reject JOB_ID     # Record rejection
 | `retry_pending` | Retry pending | The check failed. Relay starts the next attempt. | Wait, or cancel. |
 | `awaiting_acceptance` | Needs review | The worker finished. For a dispatch, the check passed. | Review the changes. Then record approval or rejection. |
 | `completed` | Approved | You recorded approval. | Nothing. Commit the changes with Git if you keep them. |
-| `rejected` | Rejected | You recorded rejection. | Undo the changes with Git. You can retry from the terminal. |
+| `rejected` | Rejected | You recorded rejection. | Undo the changes with Git, or recover or retry the job. |
 | `failed` | Failed | The check failed on every attempt, or the worker had an error. | Read the logs. Recover or retry. |
 | `cancelled` | Cancelled | You stopped the job. | Recover or retry. |
 | `interrupted` | Interrupted | The runner stopped before the job ended, for example after a crash. | Check the folder. Make sure that the old worker stopped. Then recover or retry. |
@@ -412,7 +412,7 @@ The worker changes the files in your folder directly. It commits nothing. Start 
 | `recover JOB_ID` | Starts one new linked dispatch. It reuses the saved session of the old job when it can. |
 | `retry JOB_ID` | Starts one new linked dispatch with a fresh session in the same folder. |
 
-Both need a new prompt and a check command (`--verify-json`). Both keep the model, the effort, the folder, the allowed providers, the limits, and the host reserve of the old job. They do not read the saved settings. The new job gets its own usage allowance, so check the cost of the old job first. You cannot recover or retry an active job, a job that waits for review, an approved job, or a skipped step. In the dashboard, a job that you rejected has no recover and retry buttons. Use the terminal for it.
+Both need a new prompt and a check command (`--verify-json`). Both keep the model, the effort, the folder, the allowed providers, the limits, and the host reserve of the old job. They do not read the saved settings. The new job gets its own usage allowance, so check the cost of the old job first. You can recover or retry a job that you rejected. You cannot recover or retry an active job, a job that waits for review, an approved job, or a skipped step. The dashboard and the terminal use the same rule.
 
 ## The dashboard
 
@@ -471,7 +471,7 @@ The buttons depend on the status:
 | --- | --- |
 | Needs review | **Record approval**, **Record rejection**. The browser asks you to confirm. The worker stays stopped, and the files stay as they are. |
 | Active | **Request cancellation**. The browser asks you to confirm. |
-| Stopped (not approved, not rejected, not skipped) | **Recover job**, **Retry job**. These open the **Commands** tab with the job ID filled in. |
+| Stopped or rejected (not approved, not skipped) | **Recover job**, **Retry job**. These open the **Commands** tab with the job ID filled in. |
 
 A cost marked "(includes estimates)" uses the local price list for attempts without a reported cost. Estimates use the base input and output rates. They do not include cache discounts or your account pricing.
 

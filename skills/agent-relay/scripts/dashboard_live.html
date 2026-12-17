@@ -636,7 +636,7 @@ function drawDetail(job) {
   actions.append(actionButton('Request cancellation', 'cancel', job));
  } else if (job.cancel_requested) {
   header.append(node('p', 'Cancellation requested. The runner is stopping the job.', 'muted'));
- } else if (!active && !decideStatus(job) && job.status !== 'skipped') {
+ } else if (!active && job.status !== 'completed' && job.status !== 'skipped') {
   for (const command of ['recover','retry']) {
    const button = node('button', label(command) + ' job');
    button.type = 'button';
