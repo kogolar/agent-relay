@@ -152,6 +152,63 @@ def _is_secret_path(path: str) -> bool:
     return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_PATTERNS)
 
 
+def _reject_submodule_changes(raw: str) -> None:
+    """Parse `git diff --raw -z` by position: a record, then one path (two for rename or copy)."""
+    fields = raw.split("\0")
+    i = 0
+    while i < len(fields) and fields[i]:
+        meta = fields[i].lstrip(":").split(" ")
+        if len(meta) < 5:
+            raise RuntimeError(f"Unexpected git diff record: {fields[i]!r}")
+        if "160000" in meta[:2]:
+            raise SnapshotRejected("submodule", "a submodule entry changed")
+        i += 3 if meta[4][0] in "RC" else 2
+
+
+def _tree_entries(raw: str) -> dict[str, tuple[str, str]]:
+    """Map path to (mode, blob ID) from `git ls-tree -r -z` output."""
+    entries: dict[str, tuple[str, str]] = {}
+    for record in filter(None, raw.split("\0")):
+        info, path = record.split("\t", 1)
+        mode, _kind, sha = info.split(" ")
+        entries[path] = (mode, sha)
+    return entries
+
+
+def _reject_outside_links(worktree: Path, entries: dict[str, tuple[str, str]]) -> None:
+    """Follow each stored link as a fresh checkout of the tree would; reject escapes."""
+    links = {path: sha for path, (mode, sha) in entries.items() if mode == "120000"}
+    targets: dict[str, str] = {}
+
+    def target_of(path: str) -> str:
+        if path not in targets:
+            targets[path] = _git(worktree, "cat-file", "blob", links[path])
+        return targets[path]
+
+    for link in links:
+        stack: list[str] = []
+        pending = link.split("/")
+        hops = 0
+        while pending:
+            part = pending.pop(0)
+            if part in ("", "."):
+                continue
+            if part == "..":
+                if not stack:
+                    raise SnapshotRejected("outside_link", f"link {link} leaves the checkout")
+                stack.pop()
+                continue
+            stack.append(part)
+            here = "/".join(stack)
+            if here in links:
+                hops += 1
+                target = target_of(here)
+                if hops > 40 or target.startswith("/"):
+                    raise SnapshotRejected("outside_link", f"link {link} is absolute or loops")
+                stack.pop()
+                pending = target.split("/") + pending
+
+
 def snapshot_worktree(worktree: Path, input_commit: str, ref: str) -> str:
     """Commit the worktree state on top of input_commit and point ref at it.
 
@@ -170,22 +227,14 @@ def snapshot_worktree(worktree: Path, input_commit: str, ref: str) -> str:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _git(worktree, "read-tree", input_commit, env=env)
         _git(worktree, "add", "-A", env=env)
-        fields = _git(worktree, "diff", "--cached", "--raw", "-z", input_commit, env=env).split("\0")
-        for meta in fields:
-            if meta.startswith(":") and meta.split(" ")[1] == "160000":
-                raise SnapshotRejected("submodule", "a submodule entry changed")
+        _reject_submodule_changes(
+            _git(worktree, "diff", "--cached", "--raw", "-z", input_commit, env=env))
         tree = _git(worktree, "write-tree", env=env).strip()
-    root = worktree.resolve()
-    for entry in filter(None, _git(worktree, "ls-tree", "-r", "-z", tree).split("\0")):
-        info, path = entry.split("\t", 1)
-        if info.split(" ")[0] != "120000":
-            continue
-        try:
-            target = (root / path).resolve()
-        except (OSError, RuntimeError) as exc:
-            raise SnapshotRejected("outside_link", f"cannot resolve link {path}: {exc}") from exc
-        if target != root and root not in target.parents:
-            raise SnapshotRejected("outside_link", f"link {path} leads outside the worktree")
+    entries = _tree_entries(_git(worktree, "ls-tree", "-r", "-z", "--full-tree", tree))
+    for path in entries:
+        if _is_secret_path(path):
+            raise SnapshotRejected("secret_path", f"{path} looks like a secret file")
+    _reject_outside_links(worktree, entries)
     commit = _git(worktree, "commit-tree", tree, "-p", input_commit,
                   "-m", "Relay workflow snapshot", env=_RELAY_IDENTITY).strip()
     _git(worktree, "update-ref", ref, commit)
@@ -201,10 +250,12 @@ def workflow_ref(workflow_id: str, job_id: str) -> str:
 
 def delete_workflow_refs(repo: Path, workflow_id: str) -> None:
     prefix = workflow_ref(workflow_id, "0" * 32).rsplit("/", 1)[0] + "/"
-    # This Git has no for-each-ref -z; ref names cannot contain a newline, so lines are safe.
+    # This Git has no for-each-ref -z. Ref names cannot contain a newline, but they can contain
+    # Unicode separators that str.splitlines() splits on, so split on "\n" only.
     listed = _git(repo, "for-each-ref", "--format=%(refname)", prefix)
-    for name in listed.splitlines():
-        _git(repo, "update-ref", "-d", name)
+    for name in listed.split("\n"):
+        if name.startswith(prefix):
+            _git(repo, "update-ref", "--no-deref", "-d", name)
 
 
 # Status alone misses further edits to files that already had local changes.

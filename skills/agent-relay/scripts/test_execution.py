@@ -846,11 +846,60 @@ class SnapshotTests(unittest.TestCase):
         shutil.rmtree(self.repo / "mod")
         (self.repo / ".gitmodules").unlink()
         git(self.repo, "rm", "-q", "-f", "--cached", "--ignore-unmatch", ".gitmodules")
-        outside = self.base / "outside"
-        outside.mkdir()
-        (self.repo / "hop").symlink_to(outside)
-        (self.repo / "link").symlink_to("hop")
+        (self.repo / "d").mkdir()
+        (self.repo / "d" / "up").symlink_to("../..")
+        (self.repo / "link").symlink_to("d/up")
         self.rejected("outside_link")
+
+    def test_snapshot_rejects_absolute_link_into_producer_worktree(self) -> None:
+        (self.repo / "inner").symlink_to(self.repo / "keep.txt")
+        self.rejected("outside_link")
+
+    def test_snapshot_accepts_relative_link_inside(self) -> None:
+        (self.repo / "d").mkdir()
+        (self.repo / "d" / "in").symlink_to("../keep.txt")
+        (self.repo / "link").symlink_to("d/in")
+        snapshot_worktree(self.repo, self.head, self.ref)
+
+    def commit_submodule(self) -> None:
+        sub = self.base / "sub"
+        sub.mkdir()
+        git(sub, "init", "-q")
+        git(sub, "config", "user.email", "t@example.invalid")
+        git(sub, "config", "user.name", "T")
+        (sub / "f").write_text("x\n")
+        git(sub, "add", "-A")
+        git(sub, "commit", "-q", "-m", "s")
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+        self.commit_all("submodule")
+        self.head = git(self.repo, "rev-parse", "HEAD").strip()
+
+    def test_snapshot_rejects_deleted_submodule(self) -> None:
+        self.commit_submodule()
+        git(self.repo, "rm", "-q", "-f", "mod")
+        self.rejected("submodule")
+
+    def test_snapshot_rejects_submodule_replaced_by_file(self) -> None:
+        self.commit_submodule()
+        git(self.repo, "rm", "-q", "-f", "mod")
+        (self.repo / "mod").write_text("plain\n")
+        self.rejected("submodule")
+
+    def test_snapshot_accepts_file_names_that_look_like_diff_records(self) -> None:
+        (self.repo / ":note").write_text("a\n")
+        (self.repo / ":note 160000").write_text("b\n")
+        commit = snapshot_worktree(self.repo, self.head, self.ref)
+        tree = git(self.repo, "ls-tree", "-r", "--name-only", commit)
+        self.assertIn(":note 160000", tree)
+
+    def test_snapshot_rejects_secret_removed_from_index_and_ignored(self) -> None:
+        (self.repo / ".env").write_text("dummy=1\n")
+        self.commit_all("tracked secret")
+        self.head = git(self.repo, "rev-parse", "HEAD").strip()
+        git(self.repo, "rm", "-q", "--cached", ".env")
+        with (self.repo / ".gitignore").open("a") as handle:
+            handle.write(".env\n")
+        self.rejected("secret_path")
 
     def test_snapshot_rejects_unchanged_link_outside(self) -> None:
         (self.repo / "abs").symlink_to(self.base)
@@ -867,8 +916,8 @@ class SnapshotTests(unittest.TestCase):
         (self.repo / "new.txt").write_text("new\n")
         commit = snapshot_worktree(self.repo, self.head, self.ref)
         self.assertEqual(git(self.repo, "rev-parse", f"{commit}^").strip(), self.head)
-        self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>", commit).strip(),
-                         "Relay workflow <relay@localhost>")
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>|%cn <%ce>", commit).strip(),
+                         "Relay workflow <relay@localhost>|Relay workflow <relay@localhost>")
 
     def test_workflow_ref_rejects_unsafe_ids(self) -> None:
         for bad in ("a..b", "a.lock", "A" * 32, "a" * 31):
@@ -885,6 +934,14 @@ class SnapshotTests(unittest.TestCase):
         delete_workflow_refs(self.repo, "a" * 32)
         refs = git(self.repo, "for-each-ref", "--format=%(refname)", "refs/relay/").split()
         self.assertEqual(refs, [other])
+
+    def test_delete_workflow_refs_ignores_unicode_line_separators(self) -> None:
+        git(self.repo, "update-ref", "refs/heads/main-keep", self.head)
+        tricky = f"refs/relay/workflows/{'a' * 32}/x\u2028refs/heads/main-keep"
+        git(self.repo, "update-ref", tricky, self.head)
+        delete_workflow_refs(self.repo, "a" * 32)
+        self.assertEqual(git(self.repo, "rev-parse", "refs/heads/main-keep").strip(), self.head)
+        self.assertEqual(git(self.repo, "for-each-ref", "refs/relay/").strip(), "")
 
 
 class WorkerStdinTests(unittest.TestCase):
