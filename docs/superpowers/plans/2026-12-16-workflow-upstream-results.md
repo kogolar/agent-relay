@@ -152,11 +152,11 @@
 - `recover` and `retry` reject a job with status `skipped` (exit 2, message `A skipped workflow step cannot be recovered. Run the workflow again.`).
 - `recover` and `retry` of a producer or a consumer (a record with `workflow_id` and a non-empty `results_from`, or a step that some step lists in `results_from`) always start a fresh session and add no upstream block. They never pass `--resume`.
 
-- [ ] **Step 1: Write the failing tests.** `test_every_step_gets_a_record_with_one_workflow_id` (four steps → four records, one `workflow_id`, each `cwd` absolute). `test_skipped_step_has_record_and_reason` (extends `test_dependency_order_and_skip_propagation`: `last` has `status == "skipped"`, `stop_reason == "prerequisite_failed"`, `blocked_by == ["bad"]`). `test_summary_counts_skipped_apart_from_failed`. `test_cancel_before_launch_skips_descendants`. `test_planned_steps_become_interrupted_without_controller` (Review Focus 2: a record in `planned` with no lock holder shows `interrupted` in `jobs`). `test_same_checkout_steps_do_not_deadlock` (Review Focus 4: two steps, same `cwd`, no worktree, `--max-workers 2`; the dependent step finishes within the test timeout). `test_recover_and_retry_reject_skipped`. `test_recover_of_producer_or_consumer_starts_fresh` (the worker command has no `--resume`, and the prompt has no upstream block). `test_performance_ignores_skipped`.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS, including `test_supervisor.py`.
-- [ ] **Step 5: Commit** `Record every workflow step and add the skipped status`.
+- [x] **Step 1: Write the failing tests.** `test_every_step_gets_a_record_with_one_workflow_id` (four steps → four records, one `workflow_id`, each `cwd` absolute). `test_skipped_step_has_record_and_reason` (extends `test_dependency_order_and_skip_propagation`: `last` has `status == "skipped"`, `stop_reason == "prerequisite_failed"`, `blocked_by == ["bad"]`). `test_summary_counts_skipped_apart_from_failed`. `test_cancel_before_launch_skips_descendants`. `test_planned_steps_become_interrupted_without_controller` (Review Focus 2: a record in `planned` with no lock holder shows `interrupted` in `jobs`). `test_same_checkout_steps_do_not_deadlock` (Review Focus 4: two steps, same `cwd`, no worktree, `--max-workers 2`; the dependent step finishes within the test timeout). `test_recover_and_retry_reject_skipped`. `test_recover_of_producer_or_consumer_starts_fresh` (the worker command has no `--resume`, and the prompt has no upstream block). `test_performance_ignores_skipped`.
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS, including `test_supervisor.py`.
+- [x] **Step 5: Commit** `Record every workflow step and add the skipped status`.
 
 ### Task 6: Inject results when the step starts, and keep them private
 
