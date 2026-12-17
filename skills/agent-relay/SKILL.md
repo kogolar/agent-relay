@@ -66,6 +66,8 @@ Each producer returns one JSON object with exactly four fields. They are `decisi
 
 Producers and consumers always start a fresh session. The runner rejects `resume` and continuation flags. For a Codex config override, use `--config key=value` because the runner rejects `-c` in result jobs. Use `--profile prod` because the runner also rejects an attached profile such as `-prod`. The runner sets the output format and schema. Leave those flags out of `extra_args`. If you supply `base_from` or `verify`, the runner returns `base_from and verify need runner 1.4.0.`
 
+The runner cannot read Claude quota, so a Claude producer on a Claude host stops with `provider_stopped` without `--allow-unknown-host-quota`.
+
 A step that the runner skips has status `skipped`. Check its reason.
 
 | Reason | Meaning |

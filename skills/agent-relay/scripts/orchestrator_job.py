@@ -1086,7 +1086,8 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "index", "id", "name", "job_id", "workflow_id", "step_id", "depends_on", "results_from",
     "result_status", "upstream_sources", "upstream_chars", "upstream_estimated_tokens", "blocked_by",
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
-    "skipped", "cancelled", "timed_out", "invalid_response", "duration_sec", "partial_work", "failure_stage",
+    "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
+    "partial_work", "failure_stage",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -1420,8 +1421,6 @@ def take_result(payload: dict[str, Any], provider: str, sink: dict[str, Any] | N
             status = "valid"
             if sink is not None:
                 sink["result"] = value
-    if sink is not None:
-        sink["stdout"], sink["stderr"] = payload["stdout"], payload["stderr"]
     payload["result_status"] = status
     return {**public_entry(payload), "stdout": "", "stderr": ""}
 
@@ -1692,6 +1691,9 @@ def execute_single_run(
                 raise BaselineStopped(before["failure"])
         baseline = snapshot(cwd)
         result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True, job=job)
+        # Capture producer streams before parsing, since a parser error can quote the answer.
+        if result_schema and result_sink is not None:
+            result_sink["stdout"], result_sink["stderr"] = result["stdout"], result["stderr"]
         if prov == "claude":
             parsed = maybe_parse_json(result["stdout"])
         elif prov == "codex":
@@ -2346,7 +2348,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         reason = worker_failure(entry) if launched else entry["stop_reason"]
         status = SKIPPED if entry["skipped"] else job_status(reason)
         entry.update(job_id=job.key, status=status, stop_reason=reason, step_id=job.data["step_id"],
-                     upstream_chars=job.data["upstream_chars"])
+                     upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
@@ -2423,13 +2425,22 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                            rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
                            host_quota_blocked=not exhausted, recommended_action="fallback_now")
         except Exception as exc:
+            message = f"Worker error: {exc}"
             entry = {
                 "provider": prov, "model": plan["model"], "effort": plan["effort"],
                 "cwd": job.data["cwd"], "ok": False, "returncode": 1, "usage": None,
                 "duration_sec": round(time.monotonic() - start, 3),
-                "stderr": f"Worker error: {exc}", "rate_limited": False, "auth_error": False,
+                "stderr": message, "rate_limited": False, "auth_error": False,
                 "blocked": False,
             }
+            if plan["result_schema"]:
+                sink = plan["result_sink"]
+                sink["stderr"] = message
+                # Exceptions can quote a worker response or the upstream block in the command.
+                if "stdout" in sink or block:
+                    hint = "Check the stderr file." if out_dir else "Use --out-dir to save the error details."
+                    message = f"Worker error: {type(exc).__name__}. {hint}"
+                entry["runner_error"] = message
         entry.update(index=plan["index"], name=plan["name"], skipped=False)
         entry = finish_step(job, entry)
 

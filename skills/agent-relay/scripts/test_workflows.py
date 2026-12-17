@@ -361,22 +361,32 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(job["upstream_sources"], ["a", "b"])
         self.assertEqual(job["upstream_chars"], len(block))
         self.assertEqual(job["upstream_estimated_tokens"], (len(block) + 3) // 4)
+        self.assertEqual(row["upstream_sources"], ["a", "b"])
         self.assertEqual(row["upstream_chars"], len(block))
+
+    def test_producer_host_quota_message_reaches_parallel_output(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        source = self.parallel(specs, "--host-provider", "claude", expected=1)["jobs"][0]
+        self.assertEqual(source["stop_reason"], "provider_stopped")
+        self.assertTrue(source["host_quota_blocked"])
+        self.assertIn("claude host quota is unknown", source["skip_reason"])
+        self.assertIn("--allow-unknown-host-quota", source["skip_reason"])
 
     def test_producer_result_stays_private(self) -> None:
         marker = "private-answer-239b"
         result = dict(test_execution.ProducerResultTests.RESULT, decisions=[marker])
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]},
-                 {"id": "queued"}]
+                 {"id": "queued"}, {"id": "last", "depends_on": ["queued"], "results_from": ["queued"]}]
         for compact in (False, True):
             for failed in (False, True):
                 with self.subTest(compact=compact, failed=failed):
                     oj.clear_cooldowns()
-                    reply = {"structured_output": result, "result": marker, "stderr": marker}
+                    reply = {"structured_output": result, "result": marker, "stderr": marker,
+                             "skip_reason": marker, "runner_error": marker, "upstream_sources": [marker]}
                     if failed:
                         reply.update(is_error=True, error="rate_limit_error", stderr=f"Unauthorized {marker}",
                                      permission_denials=[{"reason": marker}])
-                    self.install_workflow_worker({"a": reply})
+                    self.install_workflow_worker({"a": reply, "queued": {"structured_output": result}})
                     out = self.repo.parent / f"streams-{compact}-{failed}"
                     flags = ["--compact"] if compact else []
                     report = self.parallel(specs, "--out-dir", str(out), "--max-workers", "1",
@@ -397,9 +407,10 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     for row in report["jobs"]:
                         job = oj.load_job(row["job_id"])
                         self.assertEqual(job["workflow_id"], report["workflow_id"])
-                        for field in ("step_id", "status", "stop_reason", "result_status", "upstream_chars"):
+                        for field in ("step_id", "status", "stop_reason", "result_status",
+                                      "upstream_sources", "upstream_chars"):
                             self.assertEqual(row[field], job[field])
-                    source, consumer, queued = report["jobs"]
+                    source, consumer, queued, _ = report["jobs"]
                     for entry in (source, json.loads(next(out.glob("01_*.meta.json")).read_text())):
                         for key in ("stdout", "stderr", "result", "parsed", "permission_denials",
                                     "rate_limit_reason", "auth_error_reason", "failure_reason"):
@@ -407,11 +418,24 @@ class WorkflowTests(test_execution.ExecutionFixture):
                         self.assertNotIn("summary", entry.get("outcome", {}))
                     if failed:
                         self.assertEqual(queued["stop_reason"], "provider_stopped")
+                        self.assertIn("earlier claude job hit rate_limited", queued["skip_reason"])
                         self.assertNotIn("permission_denials", report["blocked_jobs"][0])
                         self.assertNotIn("rate_limit_reason", report["rate_limited_jobs"][0])
                         self.assertNotIn("auth_error_reason", report["auth_error_jobs"][0])
                     else:
                         self.assertEqual(consumer["result"] if compact else consumer["parsed"]["result"], "done")
+
+        oj.clear_cooldowns()
+        out = self.repo.parent / "streams-parse-error"
+        with patch.object(oj, "extract_run_diagnostics", side_effect=ValueError(marker)):
+            report = self.parallel(specs[:2], "--compact", "--out-dir", str(out), expected=1)
+        source = report["jobs"][0]
+        self.assertIn("Worker error: ValueError", source["runner_error"])
+        self.assertIn(marker, Path(source["stdout_file"]).read_text())
+        self.assertEqual(Path(source["stderr_file"]).read_text(), f"Worker error: {marker}")
+        self.assertNotIn(marker, json.dumps(report))
+        for path in [*out.glob("*.meta.json"), *self.cache.rglob("*.json")]:
+            self.assertNotIn(marker, path.read_text())
 
     def test_recovery_packet_keeps_static_context(self) -> None:
         manifest = {"objective": "keep the manifest"}
@@ -596,11 +620,15 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
     def test_producer_exception_means_missing_result(self) -> None:
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        out = self.repo.parent / "streams"
         with patch.object(oj, "execute_single_run", side_effect=RuntimeError("worker failed")) as run:
-            source, consumer = self.parallel(specs, expected=1)["jobs"]
+            source, consumer = self.parallel(specs, "--out-dir", str(out), expected=1)["jobs"]
         run.assert_called_once()
         self.assertEqual(oj.load_job(source["job_id"])["result_status"], "missing")
         self.assertEqual(consumer["stop_reason"], "result_missing")
+        self.assertEqual(source["runner_error"], "Worker error: worker failed")
+        self.assertEqual(Path(source["stderr_file"]).read_text(), source["runner_error"])
+        self.assertNotIn("stderr", source)
 
     def test_only_requested_results_reach_run_in_source_order(self) -> None:
         specs = [{"id": "a"}, {"id": "b"}, {"id": "other"},
