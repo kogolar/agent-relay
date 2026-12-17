@@ -19,6 +19,7 @@ import orchestrator_job as oj
 from provider_quota import parse_codex_quota
 from runtime_state import (SnapshotRejected, delete_workflow_refs, snapshot, snapshot_worktree,
                            workflow_ref)
+from runtime_state import _reject_outside_links, _tree_entries
 from costs import cost_estimate, cost_totals
 from verification import budget_stop, metrics_report
 
@@ -858,6 +859,30 @@ class SnapshotTests(unittest.TestCase):
     def test_snapshot_rejects_absolute_link_into_producer_worktree(self) -> None:
         (self.repo / "inner").symlink_to(self.repo / "keep.txt")
         self.rejected("outside_link")
+
+    def check_tree(self, files: dict[str, tuple[str, str]]) -> None:
+        """Build a tree with Git plumbing, so names that differ only by case can coexist."""
+        index = {"GIT_INDEX_FILE": str(self.base / "plumbing-index")}
+        for path, (mode, content) in files.items():
+            oid = subprocess.run(["git", "hash-object", "-w", "--stdin"], cwd=self.repo,
+                                 capture_output=True, text=True, input=content, check=True).stdout.strip()
+            subprocess.run(["git", "update-index", "--add", "--cacheinfo", f"{mode},{oid},{path}"],
+                           cwd=self.repo, check=True, env={**os.environ, **index})
+        tree = subprocess.run(["git", "write-tree"], cwd=self.repo, capture_output=True, text=True,
+                              check=True, env={**os.environ, **index}).stdout.strip()
+        raw = git(self.repo, "ls-tree", "-r", "-z", "--full-tree", tree)
+        with self.assertRaises(SnapshotRejected) as ctx:
+            _reject_outside_links(self.repo, _tree_entries(raw))
+        self.assertEqual(ctx.exception.reason, "outside_link")
+
+    def test_snapshot_rejects_link_name_collision_that_hides_unsafe_link(self) -> None:
+        self.check_tree({"HOP": ("120000", "../outside"), "hop": ("120000", ".")})
+
+    def test_snapshot_rejects_directory_name_collision(self) -> None:
+        self.check_tree({"A/leak": ("120000", "../../outside"), "a": ("120000", ".")})
+
+    def test_snapshot_rejects_plain_file_case_collision(self) -> None:
+        self.check_tree({"README": ("100644", "a\n"), "readme": ("100644", "b\n")})
 
     def test_snapshot_accepts_relative_link_inside(self) -> None:
         (self.repo / "d").mkdir()
