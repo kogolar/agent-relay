@@ -252,11 +252,12 @@ Use **Run Job from Editor Text** for a long task with steps, file names, and acc
 
 1. **Select the folder.** If you have more than one workspace folder, Relay asks: "Select the job folder". The selection and file commands use the folder of the file.
 2. **Select the providers.** Relay asks: "Select the providers that can receive the task". The providers in **Relay: Providers** are selected first. Only the providers that you select can receive the task. If you select none, the job does not start.
-3. **Type the task.** Only **Preview and Run Job** asks for the task. The selection and file commands ask for an instruction.
-4. **Select the check command.** The list shows the command that you used last in this folder ("Last used"), and the commands that Relay finds in your project ("Detected"). To type another command, select **Enter a command…** and type a JSON array, for example `["npm", "test"]`.
-5. **Read the plan.** Relay runs `plan` and shows the dialog "Run this Relay job?". The dialog shows the folder, the providers, the options, the host provider and its reserve, each planned attempt (provider / model / effort), the check command, and the start of the task.
-6. **Change the options (optional).** Select **Change Options** to change the task type, the attempts, the cost limit, the attempt timeout, the preferred model, or the preferred effort. These changes apply to this job only. Relay then makes a new plan. You cannot change the host settings here.
-7. **Run the job.** Select **Run Job**. A notification "Running Relay job" stays open until the job ends. Select **Cancel** in the notification to stop the job.
+3. **Select the task type.** Relay asks for the task type. The router uses it to select the model. The type in **Relay: Task Type** is first, so press Enter to keep it. If you press Esc, the job does not start.
+4. **Type the task.** Only **Preview and Run Job** asks for the task. The selection and file commands ask for an instruction.
+5. **Select the check command.** The list shows the command that you used last in this folder ("Last used"), and the commands that Relay finds in your project ("Detected"). To type another command, select **Enter a command…** and type a JSON array, for example `["npm", "test"]`.
+6. **Read the plan.** Relay runs `plan` and shows the dialog "Run this Relay job?". The dialog shows the folder, the providers, the options, the host provider and its reserve, each planned attempt (provider / model / effort), the check command, and the start of the task.
+7. **Change the options (optional).** Select **Change Options** to change the task type, the attempts, the cost limit, the attempt timeout, the preferred model, or the preferred effort. These changes apply to this job only. Relay then makes a new plan. You cannot change the host settings here.
+8. **Run the job.** Select **Run Job**. A notification "Running Relay job" stays open until the job ends. Select **Cancel** in the notification to stop the job.
 
 Relay finds these check commands in the root of the folder:
 

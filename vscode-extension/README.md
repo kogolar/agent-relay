@@ -45,11 +45,12 @@ Then select the **Relay** icon in the Activity Bar.
 1. Open a project folder and trust it.
 2. In the **Relay Jobs** view, select the **play** button (**Preview and Run Job**).
 3. Select the agents that can receive the task. The agents in **Relay: Providers** are selected first.
-4. Type the task, for example `Add input validation to the signup form and add tests`.
-5. Select the check command. Relay shows the last command that you used in this folder, and the commands that it finds in your project. To type another command, select **Enter a command…**.
-6. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
-7. Select **Run Job**.
-8. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.
+4. Select the task type. The router uses it to select the model. The type in **Relay: Task Type** is first, so press Enter to keep it.
+5. Type the task, for example `Add input validation to the signup form and add tests`.
+6. Select the check command. Relay shows the last command that you used in this folder, and the commands that it finds in your project. To type another command, select **Enter a command…**.
+7. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
+8. Select **Run Job**.
+9. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.
 9. Keep or undo the changes with your usual Git tools. Relay does not commit to your branches. In terminal workflows with `base_from`, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run.
 
 ## Four ways to start a job
