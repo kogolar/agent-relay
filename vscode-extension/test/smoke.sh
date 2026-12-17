@@ -46,6 +46,36 @@ export CLAUDE_BIN="$test_dir/claude"
 export CODEX_BIN="$test_dir/codex-unavailable"
 export AGY_BIN="$test_dir/agy-unavailable"
 
+python3 - "$test_dir" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+test_dir = Path(sys.argv[1]).resolve()
+jobs = test_dir / "cache/jobs"
+jobs.mkdir(parents=True)
+job_id = "1" * 32
+started = "2026-01-01T10:00:00+00:00"
+record = {
+    "version": 1,
+    "job_id": job_id,
+    "workflow_id": "2" * 32,
+    "step_id": "check_API",
+    "depends_on": ["build_API"],
+    "results_from": ["build_API"],
+    "cwd": str(test_dir / "worktrees/check_API"),
+    "origin_cwd": str(test_dir / "workspace"),
+    "task": "tests_fast",
+    "status": "skipped",
+    "stop_reason": "result_invalid",
+    "blocked_by": ["build_API"],
+    "started_at": started,
+    "activity": [{"status": "skipped", "at": started}],
+    "attempts": [],
+}
+(jobs / f"{job_id}.json").write_text(json.dumps(record), encoding="utf-8")
+PY
+
 for phase in restricted start cancel; do
     launch_args=(--proxy-server=http://127.0.0.1:9)
     # Test Restricted Mode first. Permit execution only in the isolated test profile.

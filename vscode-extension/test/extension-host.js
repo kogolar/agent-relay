@@ -1,13 +1,82 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const { createRequire } = require('node:module');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
+const { compileFunction } = require('node:vm');
 const vscode = require('vscode');
 const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
     'openChange', 'showChanges', 'cancel', 'dashboard'];
+
+async function checkWorkflow(extension) {
+    const subscriptions = [];
+    const handlers = new Map();
+    const log = [];
+    const errors = [];
+    let details;
+    let tree;
+    let treeChanged;
+    const ready = new Promise(resolve => { treeChanged = resolve; });
+    const output = {
+        info: line => log.push(line), error: line => errors.push(line),
+        warn() {}, show() {}, dispose() {},
+    };
+    // Capture the UI values without sending input to the editor or replacing the real Relay view.
+    const api = {
+        ...vscode,
+        window: {
+            ...vscode.window,
+            createOutputChannel: () => output,
+            createTreeView(_id, { treeDataProvider }) {
+                tree = treeDataProvider;
+                const subscription = tree.onDidChangeTreeData(treeChanged);
+                return {
+                    visible: false,
+                    onDidChangeVisibility: () => new vscode.Disposable(() => {}),
+                    dispose: () => subscription.dispose(),
+                };
+            },
+            async showQuickPick(items) { details = items; },
+            async showErrorMessage() {},
+            async showWarningMessage() {},
+        },
+        commands: {
+            ...vscode.commands,
+            registerCommand(id, handler) {
+                handlers.set(id, handler);
+                return new vscode.Disposable(() => handlers.delete(id));
+            },
+        },
+    };
+    const filename = path.join(extension.extensionPath, 'extension.js');
+    const load = createRequire(filename);
+    const entry = { exports: {} };
+    compileFunction(await fs.readFile(filename, 'utf8'), ['require', 'module'], { filename })(
+        name => name === 'vscode' ? api : load(name), entry);
+    try {
+        entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions });
+        await ready;
+        const element = tree.getChildren().find(item => item.id === '1'.repeat(32));
+        assert.ok(element, 'Show the worktree step in its original workspace.');
+        const item = tree.getTreeItem(element);
+        const skip = 'Skipped: result_invalid (blocked by build_API)';
+        assert.equal(item.label, 'check_API · tests fast · 11111111');
+        assert.equal(item.iconPath.id, 'debug-step-over');
+        assert.equal(item.description, 'skipped');
+        assert.equal(item.contextValue, 'job.finished');
+        assert.ok(item.tooltip.split('\n').includes(skip));
+        await handlers.get('agentRelay.details')(element);
+        assert.ok(details?.some(row => row.label === skip));
+        await handlers.get('agentRelay.logs')(element);
+        assert.ok(log.some(line => line.endsWith(skip)));
+        assert.deepEqual(errors, []);
+    } finally {
+        for (const subscription of subscriptions.reverse()) subscription.dispose();
+    }
+}
 
 async function waitForJob(runner, predicate) {
     for (let attempt = 0; attempt < 100; attempt++) {
@@ -48,6 +117,7 @@ async function run() {
     }
 
     if (phase === 'start') {
+        await checkWorkflow(extension);
         const verify = ['python3', '-c', 'from pathlib import Path; assert Path("changed.txt").is_file()'];
         const preview = await invoke(runner, dispatchArgs('plan', cwd, ['claude'], verify), { input: 'preview' });
         assert.equal(preview.data.plan[0][0], 'claude');

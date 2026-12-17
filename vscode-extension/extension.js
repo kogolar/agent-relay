@@ -22,12 +22,17 @@ async function workspacePaths() {
     return Promise.all(folders.map(folder => fsp.realpath(folder.uri.fsPath)));
 }
 
-async function readJob(runner, id) {
+function inWorkspace(job, roots) {
+    const workspace = model.jobWorkspace(job);
+    return workspace !== undefined && path.isAbsolute(workspace) && roots.some(root => containsPath(root, workspace));
+}
+
+async function readJob(runner, id, roots) {
     if (typeof id !== 'string' || !JOB_ID.test(id)) throw new Error('Select a valid job in the Jobs view.');
     const { code, data } = await run(runner, ['status', id]);
-    const roots = await workspacePaths();
+    roots ??= await workspacePaths();
     if (code !== 0 || !model.validJob(data) || data.job_id !== id ||
-        !roots.some(root => containsPath(root, data.cwd))) {
+        !inWorkspace(data, roots)) {
         throw new Error('The job is unavailable in this workspace. Refresh the Jobs view.');
     }
     return data;
@@ -120,12 +125,13 @@ async function showDetails(job) {
     const summary = {
         label: label(job.status),
         description: verification(job),
-        detail: [job.model, label(job.stop_reason)].filter(Boolean).join(' · '),
+        detail: [job.model, job.status === 'skipped' ? '' : label(job.stop_reason)].filter(Boolean).join(' · '),
     };
+    const facts = model.workflowFacts(job).map(fact => ({ label: fact }));
     const changes = model.changeEntries(job).map(change => ({ label: change.file, description: change.code, change }));
-    const selected = await vscode.window.showQuickPick([summary, ...changes], {
+    const selected = await vscode.window.showQuickPick([summary, ...facts, ...changes], {
         title: jobTitle(job),
-        placeHolder: 'Select a changed file to see its diff',
+        placeHolder: facts.length && !changes.length ? 'Review the job details' : 'Select a changed file to see its diff',
     });
     if (selected?.change) await openChange(job, selected.change);
 }
@@ -352,7 +358,8 @@ function treeItem(element) {
         item.tooltip = [
             `${label(job.status)} · ${verification(job)}`,
             [job.model, job.effort].filter(Boolean).join(' · '),
-            label(job.stop_reason),
+            job.status === 'skipped' ? '' : label(job.stop_reason),
+            ...model.workflowFacts(job),
             job.cwd,
             job.started_at ? `Started ${job.started_at}` : '',
         ].filter(Boolean).join('\n');
@@ -530,7 +537,7 @@ function activate(context) {
                 if (roots.length) {
                     const { code, data } = await run(await runnerConfig(), ['jobs']);
                     if (code !== 0 || !Array.isArray(data)) throw new Error('The runner returned an invalid job list.');
-                    jobs = data.filter(job => model.validJob(job) && roots.some(root => containsPath(root, job.cwd)));
+                    jobs = data.filter(job => model.validJob(job) && inWorkspace(job, roots));
                     view.message = jobs.length ? undefined : 'No jobs in this workspace.';
                     const finished = model.finishedSince(statuses, jobs);
                     statuses = new Map(jobs.map(job => [job.job_id, job.status]));
@@ -570,13 +577,20 @@ function activate(context) {
         const id = await selectJob(jobs, item);
         if (!id) return;
         const runner = await runnerConfig();
-        const job = await readJob(runner, id);
+        const roots = await workspacePaths();
+        const job = await readJob(runner, id, roots);
         const title = jobTitle(job);
         output.show(true);
         output.info(`── ${title} · ${job.cwd}`);
         let printedActivity = 0;
         let printedAttempts = 0;
+        let previousFacts = [];
         const print = record => {
+            const facts = model.workflowFacts(record);
+            for (const fact of facts) {
+                if (!previousFacts.includes(fact)) output.info(`${title}  ${fact}`);
+            }
+            previousFacts = facts;
             const activity = Array.isArray(record.activity) ? record.activity : [];
             for (const entry of activity.slice(printedActivity)) {
                 if (entry && typeof entry === 'object') output.info(`${title}  ${model.formatActivity(entry)}`);
@@ -601,6 +615,9 @@ function activate(context) {
             if (!model.validJob(record) || record.job_id !== id) {
                 throw new Error('The runner returned a record for another job.');
             }
+            if (!inWorkspace(record, roots)) {
+                throw new Error('The job is unavailable in this workspace. Refresh the Jobs view.');
+            }
             latest = record;
             print(record);
         });
@@ -616,10 +633,12 @@ function activate(context) {
     }
 
     async function cancelStartedJob(runner, cwd, known) {
+        const roots = await workspacePaths();
         for (let attempt = 0; attempt < 20; attempt++) {
             const { code, data } = await run(runner, ['jobs']);
             if (code !== 0 || !Array.isArray(data)) throw new Error('The runner returned an invalid job list.');
-            const job = data.find(item => model.validJob(item) && item.cwd === cwd && !known.has(item.job_id));
+            const job = data.find(item => model.validJob(item) && item.cwd === cwd &&
+                !known.has(item.job_id) && inWorkspace(item, roots));
             if (job && !ACTIVE.has(job.status)) {
                 void vscode.window.showInformationMessage(`${jobTitle(job)} already ended: ${label(job.status)}.`);
                 return;

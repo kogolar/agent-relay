@@ -21,7 +21,10 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   failure?: string | null }} Attempt
  * @typedef {{ job_id: string, cwd: string, status: string, task?: string, model?: string, effort?: string,
  *   verified?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
- *   changed_files?: unknown[], started_at?: string }} Job
+ *   changed_files?: unknown[], started_at?: string, workflow_id?: string, step_id?: string,
+ *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
+ *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
+ *   upstream_chars?: number, upstream_estimated_tokens?: number }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
  *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean }} JobOptions
@@ -40,7 +43,44 @@ function label(value) {
 
 /** @param {Job} job */
 function jobTitle(job) {
-    return `${label(job.task) || 'Job'} · ${job.job_id.slice(0, 8)}`;
+    const step = typeof job.step_id === 'string' ? job.step_id : '';
+    return [step, label(job.task) || 'Job', job.job_id.slice(0, 8)].filter(Boolean).join(' · ');
+}
+
+/** @param {{origin_cwd?: string, cwd?: string}} job @returns {string | undefined} */
+function jobWorkspace(job) {
+    if (typeof job.origin_cwd === 'string' && job.origin_cwd) return job.origin_cwd;
+    return typeof job.cwd === 'string' ? job.cwd : undefined;
+}
+
+/** @param {string[] | undefined} steps */
+function workflowSteps(steps) {
+    return Array.isArray(steps) && steps.every(step => typeof step === 'string' && step)
+        ? steps.join(', ') : '';
+}
+
+/** @param {Job} job @returns {string[]} */
+function workflowFacts(job) {
+    const facts = [];
+    if (typeof job.workflow_id === 'string' && JOB_ID.test(job.workflow_id)) {
+        facts.push(`Workflow: ${job.workflow_id.slice(0, 8)}`);
+    }
+    if (typeof job.step_id === 'string' && job.step_id) facts.push(`Step: ${job.step_id}`);
+    const prerequisites = workflowSteps(job.depends_on);
+    if (prerequisites) facts.push(`Waits for: ${prerequisites}`);
+    const sources = workflowSteps(job.results_from) || workflowSteps(job.upstream_sources);
+    if (sources) facts.push(`Takes results from: ${sources}`);
+    if (typeof job.result_status === 'string' && job.result_status) facts.push(`Result: ${job.result_status}`);
+    if (Number.isInteger(job.upstream_chars)) {
+        const estimate = Number.isInteger(job.upstream_estimated_tokens)
+            ? ` (about ${job.upstream_estimated_tokens} tokens, estimate)` : '';
+        facts.push(`Upstream: ${job.upstream_chars} characters${estimate}`);
+    }
+    if (job.status === 'skipped' && typeof job.stop_reason === 'string' && job.stop_reason) {
+        const blockers = workflowSteps(job.blocked_by);
+        facts.push(`Skipped: ${job.stop_reason}${blockers ? ` (blocked by ${blockers})` : ''}`);
+    }
+    return facts;
 }
 
 /** @param {Job} job */
@@ -82,6 +122,7 @@ function statusIcon(job) {
         case 'awaiting_acceptance':
             return passed(job) ? { icon: 'eye', color: 'testing.iconPassed' } : { icon: 'eye' };
         case 'cancelled': return { icon: 'circle-slash' };
+        case 'skipped': return { icon: 'debug-step-over' };
         case 'rejected': return { icon: 'close' };
         case 'quota_blocked':
         case 'rate_limited': return { icon: 'warning', color: 'testing.iconQueued' };
@@ -332,6 +373,6 @@ function describeOptions(options) {
 module.exports = {
     ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
-    formatAttempt, isAntigravityEditor, jobTitle, label, normalizeOptions, passed, planHost, pollDelay, statusIcon, suggestVerifiers,
-    validJob, validPlan, verification,
+    formatAttempt, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
+    statusIcon, suggestVerifiers, validJob, validPlan, verification, workflowFacts,
 };

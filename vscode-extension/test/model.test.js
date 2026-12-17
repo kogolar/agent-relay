@@ -63,6 +63,68 @@ test('maps each status to an icon', () => {
     assert.equal(model.statusIcon(job({ status: 'execution_error' })).icon, 'error');
 });
 
+test('shows skipped steps with their own icon', () => {
+    assert.deepEqual(model.statusIcon(job({ status: 'skipped' })), { icon: 'debug-step-over' });
+});
+
+test('titles start with the step id', () => {
+    assert.equal(model.jobTitle(job({ step_id: 'check_API', task: 'tests_fast' })),
+        'check_API · tests fast · aaaaaaaa');
+    assert.equal(model.jobTitle(job({ step_id: 7, task: 'tests_fast' })), 'tests fast · aaaaaaaa');
+});
+
+test('shows the workflow facts with exact step ids and the token estimate', () => {
+    assert.deepEqual(model.workflowFacts(job({
+        workflow_id: '0123456789abcdef'.repeat(2),
+        step_id: 'check_API',
+        depends_on: ['a', 'b'],
+        results_from: ['a'],
+        result_status: 'valid',
+        upstream_sources: ['a'],
+        upstream_chars: 812,
+        upstream_estimated_tokens: 203,
+        status: 'skipped',
+        stop_reason: 'result_invalid',
+        blocked_by: ['a'],
+    })), [
+        'Workflow: 01234567',
+        'Step: check_API',
+        'Waits for: a, b',
+        'Takes results from: a',
+        'Result: valid',
+        'Upstream: 812 characters (about 203 tokens, estimate)',
+        'Skipped: result_invalid (blocked by a)',
+    ]);
+});
+
+test('workflow facts ignore malformed fields', () => {
+    assert.deepEqual(model.workflowFacts(job({
+        workflow_id: 1,
+        step_id: [],
+        depends_on: 'a',
+        results_from: ['a', false],
+        result_status: {},
+        upstream_sources: 'a',
+        upstream_chars: 'x',
+        upstream_estimated_tokens: 203,
+        status: 'skipped',
+        stop_reason: 'prerequisite_failed',
+        blocked_by: ['a', 2],
+    })), ['Skipped: prerequisite_failed']);
+});
+
+test('legacy jobs have no workflow facts', () => {
+    assert.deepEqual(model.workflowFacts(job({ status: 'failed', stop_reason: 'provider_stopped' })), []);
+});
+
+test('jobWorkspace prefers origin_cwd and falls back to cwd', () => {
+    assert.equal(model.jobWorkspace(job({ cwd: '/worktrees/step', origin_cwd: '/workspace' })), '/workspace');
+    assert.equal(model.jobWorkspace(job({ origin_cwd: '' })), '/workspace');
+    assert.equal(model.jobWorkspace(job({ origin_cwd: 1 })), '/workspace');
+    assert.equal(model.jobWorkspace(job()), '/workspace');
+    assert.equal(model.jobWorkspace({ cwd: 1 }), undefined);
+});
+
 test('suggests check commands from the project files', () => {
     const packageJson = JSON.stringify({ scripts: { test: 'node --test', lint: 'eslint .' } });
     assert.deepEqual(model.suggestVerifiers(['package.json'], { 'package.json': packageJson }),
