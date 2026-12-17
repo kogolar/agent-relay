@@ -353,9 +353,9 @@ Start phase 2 only after phase 1 is merged.
 - `openChange` keeps the containment check on the real file path. For a file outside every workspace folder, it shows `This file is in a Relay worktree. Open the worktree to see the diff.` with the button **Open Worktree**. Only that button starts `agentRelay.openWorktree`.
 - `agentRelay.openWorktree` reads the job again by ID (`status <id>`), calls `relayWorktree`, and runs `vscode.openFolder` with `forceNewWindow: true` only when it returns a path. Otherwise it shows `Relay cannot open this worktree.`
 
-- [ ] **Step 1: Write the failing tests.** In `runner.test.js`: `test('relayWorktree accepts a cache worktree of the same repository')`, `test('relayWorktree rejects a forged cwd')` (a path outside the cache), `test('relayWorktree rejects a symbolic link out of the cache')`, `test('relayWorktree rejects another repository')`, `test('relayWorktree rejects a subfolder of a worktree')`. In `model.test.js`: `test('workflow facts show the commit IDs')`.
-- [ ] **Step 2: Run, implement, run again**, plus `npm --prefix vscode-extension run check` and `smoke.sh`. Expected: PASS.
-- [ ] **Step 3: Commit** `Open workflow worktrees safely from the VS Code extension`.
+- [x] **Step 1: Write the failing tests.** In `runner.test.js`: `test('relayWorktree accepts a cache worktree of the same repository')`, `test('relayWorktree rejects a forged cwd')` (a path outside the cache), `test('relayWorktree rejects a symbolic link out of the cache')`, `test('relayWorktree rejects another repository')`, `test('relayWorktree rejects a subfolder of a worktree')`. In `model.test.js`: `test('workflow facts show the commit IDs')`.
+- [x] **Step 2: Run, implement, run again**, plus `npm --prefix vscode-extension run check` and `smoke.sh`. Expected: PASS.
+- [x] **Step 3: Commit** `Open workflow worktrees safely from the VS Code extension`.
 
 ### Task 15: Phase 2 docs, versions and a real run
 
