@@ -62,7 +62,9 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
     else:
         view["rows"] = [
             (*row[:-1], (job.get("workflow_id") or "")[:8] or "—", job.get("step_id") or "—",
-             ", ".join(job.get("depends_on") or []) or "—", job.get("result_status") or "—", row[-1])
+             ", ".join(job.get("depends_on") or []) or "—", job.get("result_status") or "—",
+             (job.get("base_commit") or "")[:12] or "—", (job.get("input_commit") or "")[:12] or "—",
+             (job.get("snapshot_commit") or "")[:12] or "—", row[-1])
             for job, row in zip(jobs, view["rows"])
         ]
     return view
@@ -77,7 +79,7 @@ def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed",
-           "Workflow", "Step", "Waits for", "Result", "Reason")
+           "Workflow", "Step", "Waits for", "Result", "Base commit", "Input commit", "Snapshot", "Reason")
 
 
 def terminal(view: dict[str, Any]) -> str:

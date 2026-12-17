@@ -557,13 +557,25 @@ function workflowStepLinks(steps, jobsByStep) {
  }
  return links;
 }
+function shortCommit(value) {
+ if (typeof value !== 'string' || !value) return value;
+ const code = node('span', value.slice(0, 12), 'mono');
+ code.title = value;
+ return code;
+}
 function workflowFacts(job, jobsByStep) {
  const upstreamSize = job.results_from?.length && Number.isInteger(job.upstream_chars) &&
   Number.isInteger(job.upstream_estimated_tokens) ?
   `${job.upstream_chars} characters (about ${job.upstream_estimated_tokens} tokens, estimate)` : undefined;
  return factList([
   ['Workflow', job.workflow_id], ['Step', job.step_id],
-  ['Waits for', workflowStepLinks(job.depends_on, jobsByStep)], ['Takes results from', job.results_from],
+  ['Waits for', workflowStepLinks(job.depends_on, jobsByStep)],
+  ['Starts from', job.base_from ? workflowStepLinks([job.base_from], jobsByStep) : job.base_from],
+  ['Base commit', shortCommit(job.base_commit)],
+  ['Input commit', shortCommit(job.input_commit)],
+  ['Snapshot', shortCommit(job.snapshot_commit)],
+  ['Started in', job.origin_cwd],
+  ['Takes results from', job.results_from],
   ['Result', job.result_status && label(job.result_status)], ['Upstream size', upstreamSize],
   ['Blocked by', workflowStepLinks(job.blocked_by, jobsByStep)],
  ]);

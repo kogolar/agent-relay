@@ -27,6 +27,7 @@ JOB_FIELDS = (
     "host_reserve_percent", "allowed_providers", "routing_policy", "required",
     *WORKFLOW_ID_FIELDS, "depends_on", "results_from", "result_status", "upstream_sources",
     "upstream_chars", "upstream_estimated_tokens", "blocked_by", "origin_cwd",
+    "base_from", "base_commit", "input_commit", "snapshot_commit",
 )
 COOLDOWN_FIELDS = ("recorded_at", "reset_at", "reset_in_minutes", "cooldown_expires_in_minutes")
 

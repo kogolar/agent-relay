@@ -985,13 +985,66 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 "counts": {"Active": 0, "For review": 1, "Accepted": 0, "Stopped": 0},
                 "providers": {"claude": 1}, "cooldowns": [],
                 "rows": [("a" * 32, "ui_prototype", "__ROWS__<b>", "high", "awaiting_acceptance",
-                          "1", "2.0s", "—", "—", "—", "—", "—")]}
+                          "1", "2.0s", "—", "—", "—", "—", "—", "—", "—", "—")]}
         report = dashboard.html_report(view)
         self.assertNotRegex(report, r"__(STAMP|TOTAL|SHOWN|CARDS|PROVIDERS|COOLDOWNS|HEADERS)__")
         self.assertIn("__ROWS__&lt;b&gt;", report)
         self.assertIn('<span class="pill" data-tone="review">Needs review</span>', report)
         self.assertIn(">Ui prototype<", report)
         self.assertIn("None. Every provider is available.", report)
+
+    def test_dashboards_show_commit_fields_without_verify_args(self) -> None:
+        workflow_id = "0123456789abcdef" * 2
+        base_commit = "111111111111" + "a" * 28
+        input_commit = "222222222222" + "b" * 28
+        snapshot_commit = "333333333333" + "c" * 28
+        verify = ["pytest", "--secret-verify-arg-91f2"]
+        origin = self.repo / "fixture-origin"
+        worktree = self.cache / "worktrees" / "fixture-tree"
+
+        producer = Job(task="coding", workflow_id=workflow_id, step_id="Build<A>",
+                       cwd=str(worktree), origin_cwd=str(origin),
+                       base_commit=base_commit, input_commit=base_commit,
+                       snapshot_commit=snapshot_commit, verify=verify)
+        producer.update("completed")
+        consumer = Job(task="coding", workflow_id=workflow_id, step_id="Use<A>",
+                       depends_on=["Build<A>"], base_from="Build<A>",
+                       cwd=str(worktree), origin_cwd=str(origin),
+                       base_commit=base_commit, input_commit=input_commit,
+                       snapshot_commit=snapshot_commit, verify=verify)
+        consumer.update("completed")
+
+        live_payload = json.dumps(dashboard.snapshot(5, {}, live=True, selected=consumer.key))
+        live = json.loads(live_payload)
+        detail = live["detail"]
+        self.assertEqual(detail["base_from"], "Build<A>")
+        self.assertEqual(detail["base_commit"], base_commit)
+        self.assertEqual(detail["input_commit"], input_commit)
+        self.assertEqual(detail["snapshot_commit"], snapshot_commit)
+        self.assertEqual(detail["origin_cwd"], str(origin))
+        self.assertNotIn("verify", detail)
+        self.assertNotIn("--secret-verify-arg-91f2", live_payload)
+
+        live_template = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+        for fact_label in ("'Starts from'", "'Base commit'", "'Input commit'", "'Snapshot'", "'Started in'"):
+            self.assertIn(fact_label, live_template)
+        self.assertIn("job.origin_cwd", live_template)
+        self.assertIn("slice(0, 12)", live_template)
+
+        view = dashboard.snapshot(5, {})
+        terminal_text = dashboard.terminal(view)
+        consumer_line = next(line for line in terminal_text.splitlines() if line.startswith(consumer.key))
+        for commit in (base_commit, input_commit, snapshot_commit):
+            self.assertIn(commit[:12], consumer_line.split())
+            self.assertNotIn(commit, terminal_text)
+        self.assertNotIn("--secret-verify-arg-91f2", terminal_text)
+
+        report = dashboard.html_report(view)
+        for commit in (base_commit, input_commit, snapshot_commit):
+            self.assertIn(f">{commit[:12]}<", report)
+            self.assertNotIn(commit, report)
+        for forbidden in ("--secret-verify-arg-91f2", '"verify"', str(origin), str(worktree), "origin_cwd", "cwd"):
+            self.assertNotIn(forbidden, report)
 
     def test_dashboard_shows_workflow_fields_only_from_allowlist(self) -> None:
         workflow = {
