@@ -25,10 +25,12 @@ async function checkWorkflow(extension) {
         warn() {}, show() {}, dispose() {},
     };
     // Capture the UI values without sending input to the editor or replacing the real Relay view.
-    const api = {
-        ...vscode,
-        window: {
-            ...vscode.window,
+    // Spreading the vscode namespace reads every getter, and proposed-API getters throw, so use proxies.
+    const override = (target, values) => new Proxy(target, {
+        get: (base, key) => key in values ? values[key] : Reflect.get(base, key),
+    });
+    const api = override(vscode, {
+        window: override(vscode.window, {
             createOutputChannel: () => output,
             createTreeView(_id, { treeDataProvider }) {
                 tree = treeDataProvider;
@@ -42,15 +44,14 @@ async function checkWorkflow(extension) {
             async showQuickPick(items) { details = items; },
             async showErrorMessage() {},
             async showWarningMessage() {},
-        },
-        commands: {
-            ...vscode.commands,
+        }),
+        commands: override(vscode.commands, {
             registerCommand(id, handler) {
                 handlers.set(id, handler);
                 return new vscode.Disposable(() => handlers.delete(id));
             },
-        },
-    };
+        }),
+    });
     const filename = path.join(extension.extensionPath, 'extension.js');
     const load = createRequire(filename);
     const entry = { exports: {} };
