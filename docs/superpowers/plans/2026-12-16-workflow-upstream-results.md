@@ -365,10 +365,10 @@ Start phase 2 only after phase 1 is merged.
 - Modify: `docs/adr/0014-vscode-extension-excluded-options.md` (add under Consequences: "ADR-0020 opens worktree jobs through **Open Worktree**.")
 - Modify: `runtime_state.py` and `plugin.json` (`1.4.0`), `vscode-extension/package.json` (`1.2.0`), `vscode-extension/CHANGELOG.md`, `vscode-extension/README.md` (qualify the "Relay does not commit" statement: Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run)
 
-- [ ] **Step 1: Update the docs and versions.**
-- [ ] **Step 2: Run** all suites, `check-package` and `bash -n install.sh`. Expected: PASS.
+- [x] **Step 1: Update the docs and versions.**
+- [x] **Step 2: Run** all suites, `check-package` and `bash -n install.sh`. Expected: PASS.
 - [ ] **Step 3: Real run (ask the user first).** A three-step chain in worktrees: A adds a function and its test, B uses it, C extends B. A and B have `verify: ["python3","-m","unittest"]`. Check that C's worktree has all three changes, that `git for-each-ref refs/relay/workflows/<workflow_id>/` is empty at the end, and that the extension shows all three steps under the origin workspace and opens a worktree only through **Open Worktree**.
-- [ ] **Step 4: Commit** `Document verified code inheritance and release runner 1.4.0`. Then `Release the VS Code extension 1.2.0`.
+- [x] **Step 4: Commit** `Document verified code inheritance and release runner 1.4.0`. Then `Release the VS Code extension 1.2.0`.
 - [ ] **Step 5: Release (ask the user first).** Push the tag `vscode-v1.2.0`. The Marketplace upload stays manual.
 
 ---
