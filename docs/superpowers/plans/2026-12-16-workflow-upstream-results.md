@@ -369,7 +369,7 @@ Start phase 2 only after phase 1 is merged.
 - [x] **Step 2: Run** all suites, `check-package` and `bash -n install.sh`. Expected: PASS.
 - [x] **Step 3: Real run (ask the user first).** A three-step chain in worktrees: A adds a function and its test, B uses it, C extends B. A and B have `verify: ["python3","-m","unittest"]`. Check that C's worktree has all three changes, that `git for-each-ref refs/relay/workflows/<workflow_id>/` is empty at the end, and that the extension shows all three steps under the origin workspace and opens a worktree only through **Open Worktree**.
 - [x] **Step 4: Commit** `Document verified code inheritance and release runner 1.4.0`. Then `Release the VS Code extension 1.2.0`.
-- [ ] **Step 5: Release (ask the user first).** Push the tag `vscode-v1.2.0`. The Marketplace upload stays manual.
+- [x] **Step 5: Release (ask the user first).** Push the tag `vscode-v1.2.0`. The Marketplace upload stays manual.
 
 ---
 
