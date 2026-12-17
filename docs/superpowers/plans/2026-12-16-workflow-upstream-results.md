@@ -293,11 +293,11 @@ Start phase 2 only after phase 1 is merged.
 - `load_jobs_spec` rejects: `base_from` without a `worktree` label on the consumer or the producer; a producer without `verify`; a `verify` that fails the `--verify-json` check; a producer and a consumer with different `repository_key`; `resume` on either one; `verify` on a step without a worktree; a `base_from` producer, a `base_from` consumer or a `verify` step whose `extra_args` give a non-empty `continuation_or_output_flags` (Task 2).
 - `cmd_parallel` reads `HEAD` once per `repository_key` at the start (`base_commits: dict[Path, str]`). Each worktree step gets `base_commit` and `input_commit` (= `base_commit` here; Task 12 sets it for consumers). The benchmark path keeps passing `benchmark_commit` through the new `commit` argument.
 
-- [ ] **Step 1: Write the failing tests.** Delete `test_phase_two_fields_are_rejected` (Task 2). Add `test_base_from_rules` (one sub-test per rejection above; exit 2; no cache folder). `test_worktrees_start_at_one_base_commit_per_repository` (make a commit in the repo after the first step starts; the second step's worktree still has the first commit as `HEAD`; a second repository gets its own base). `test_benchmark_commit_still_applies`.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS.
-- [ ] **Step 5: Commit** `Validate base_from and pin one base commit per repository`.
+- [x] **Step 1: Write the failing tests.** Delete `test_phase_two_fields_are_rejected` (Task 2). Add `test_base_from_rules` (one sub-test per rejection above; exit 2; no cache folder). `test_worktrees_start_at_one_base_commit_per_repository` (make a commit in the repo after the first step starts; the second step's worktree still has the first commit as `HEAD`; a second repository gets its own base). `test_benchmark_commit_still_applies`.
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS.
+- [x] **Step 5: Commit** `Validate base_from and pin one base commit per repository`.
 
 ### Task 12: Verify each step and start consumers from the snapshot
 
