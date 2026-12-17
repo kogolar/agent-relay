@@ -846,9 +846,13 @@ class SnapshotTests(unittest.TestCase):
         shutil.rmtree(self.repo / "mod")
         (self.repo / ".gitmodules").unlink()
         git(self.repo, "rm", "-q", "-f", "--cached", "--ignore-unmatch", ".gitmodules")
-        (self.repo / "d").mkdir()
-        (self.repo / "d" / "up").symlink_to("../..")
-        (self.repo / "link").symlink_to("d/up")
+        (self.repo / "hop").symlink_to(".")
+        (self.repo / "link").symlink_to("hop/../outside")
+        self.rejected("outside_link")
+
+    def test_snapshot_rejects_link_through_case_variant_of_a_link(self) -> None:
+        (self.repo / "hop").symlink_to(".")
+        (self.repo / "link").symlink_to("HOP/../sibling")
         self.rejected("outside_link")
 
     def test_snapshot_rejects_absolute_link_into_producer_worktree(self) -> None:
@@ -899,7 +903,12 @@ class SnapshotTests(unittest.TestCase):
         git(self.repo, "rm", "-q", "--cached", ".env")
         with (self.repo / ".gitignore").open("a") as handle:
             handle.write(".env\n")
+        (self.repo / ".env").write_text("dummy=changed-after-commit\n")
+        oid = subprocess.run(["git", "hash-object", "--stdin"], cwd=self.repo, capture_output=True,
+                             text=True, input="dummy=changed-after-commit\n", check=True).stdout.strip()
         self.rejected("secret_path")
+        stored = subprocess.run(["git", "cat-file", "-e", oid], cwd=self.repo, capture_output=True)
+        self.assertNotEqual(stored.returncode, 0, "secret content must not reach the object store")
 
     def test_snapshot_rejects_unchanged_link_outside(self) -> None:
         (self.repo / "abs").symlink_to(self.base)

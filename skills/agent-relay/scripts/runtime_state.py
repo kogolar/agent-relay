@@ -178,6 +178,8 @@ def _tree_entries(raw: str) -> dict[str, tuple[str, str]]:
 def _reject_outside_links(worktree: Path, entries: dict[str, tuple[str, str]]) -> None:
     """Follow each stored link as a fresh checkout of the tree would; reject escapes."""
     links = {path: sha for path, (mode, sha) in entries.items() if mode == "120000"}
+    # A case-insensitive checkout (macOS default) follows `HOP` as the link `hop`.
+    by_fold = {path.casefold(): path for path in links}
     targets: dict[str, str] = {}
 
     def target_of(path: str) -> str:
@@ -199,8 +201,8 @@ def _reject_outside_links(worktree: Path, entries: dict[str, tuple[str, str]]) -
                 stack.pop()
                 continue
             stack.append(part)
-            here = "/".join(stack)
-            if here in links:
+            here = by_fold.get("/".join(stack).casefold())
+            if here is not None:
                 hops += 1
                 target = target_of(here)
                 if hops > 40 or target.startswith("/"):
@@ -226,6 +228,12 @@ def snapshot_worktree(worktree: Path, input_commit: str, ref: str) -> str:
     with tempfile.TemporaryDirectory() as tmp:
         env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
         _git(worktree, "read-tree", input_commit, env=env)
+        # Check before `git add`: add would store the secret content as a blob first.
+        pending = _git(worktree, "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+                       env=env)
+        for path in filter(None, pending.split("\0")):
+            if _is_secret_path(path):
+                raise SnapshotRejected("secret_path", f"{path} looks like a secret file")
         _git(worktree, "add", "-A", env=env)
         _reject_submodule_changes(
             _git(worktree, "diff", "--cached", "--raw", "-z", input_commit, env=env))
