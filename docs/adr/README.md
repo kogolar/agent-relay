@@ -22,3 +22,4 @@
 | [0018](0018-gemini-host-outside-antigravity.md) | Gemini host outside Antigravity | Accepted | 2026-12-16 |
 | [0019](0019-workflow-upstream-results.md) | Pass structured upstream results between workflow jobs | Accepted | 2026-12-16 |
 | [0020](0020-verified-code-inheritance.md) | Start a workflow job from a verified snapshot of its prerequisite | Accepted | 2026-12-16 |
+| [0021](0021-user-guide.md) | One user guide for GitHub and the dashboard | Accepted | 2026-12-17 |

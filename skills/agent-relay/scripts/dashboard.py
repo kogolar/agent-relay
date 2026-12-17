@@ -16,6 +16,7 @@ from typing import Any
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
 from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, records
+import guide_page
 from job_state import ACTIVE, control
 from performance import recent_jobs
 
@@ -158,6 +159,8 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
     token = secrets.token_hex(32)
     page = Path(__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
     page = page.replace("__DASHBOARD_REQUEST_TOKEN__", token)
+    # After the token, so guide text that looks like a placeholder stays as text.
+    page = page.replace("__GUIDE_HTML__", guide_page.page_html(Path(__file__).parent))
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def setup(self) -> None:

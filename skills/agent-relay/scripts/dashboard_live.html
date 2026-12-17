@@ -204,6 +204,32 @@ summary:hover{color:var(--accent)}
  line-height:1.45;white-space:normal;text-align:left}
 #settings-form>.actions{position:sticky;bottom:0;margin:1.2rem -1.4rem -1.6rem;padding:1rem 1.4rem;background:var(--paper);border-top:1px solid var(--line);border-radius:0 0 var(--radius) var(--radius)}
 
+/* Guide */
+.guide-view{display:grid;grid-template-columns:minmax(13rem,16rem) minmax(0,1fr);gap:1.25rem;align-items:start}
+.guide-toc{position:sticky;top:1rem;max-height:calc(100vh - 2rem);overflow:auto;padding:1rem 1.1rem;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow)}
+.guide-toc h2{font-size:.78rem;text-transform:uppercase;letter-spacing:.06em;color:var(--muted);margin-bottom:.5rem}
+.guide-toc ol{list-style:none;margin:0;padding:0;display:grid;gap:.1rem;font-size:.86rem}
+.guide-toc li[data-level="3"]{padding-left:.85rem;font-size:.82rem}
+.guide-toc a{display:block;padding:.22rem .4rem;border-radius:6px;color:var(--ink);text-decoration:none}
+.guide-toc a:hover{background:var(--accent-bg);color:var(--accent)}
+.guide-body{min-width:0;padding:1.4rem clamp(1rem,3vw,2.2rem) 2rem;background:var(--paper);border:1px solid var(--line);border-radius:var(--radius);box-shadow:var(--shadow);line-height:1.6}
+.guide-body>*{max-width:96ch}
+.guide-body h1{display:none}
+.guide-body h2{font-size:1.3rem;margin:2.2rem 0 .7rem;padding-top:1.2rem;border-top:1px solid var(--line);scroll-margin-top:1rem}
+.guide-body h2:first-of-type{margin-top:0;padding-top:0;border-top:0}
+.guide-body h3{font-size:1.02rem;margin:1.5rem 0 .5rem;scroll-margin-top:1rem}
+.guide-body h4{font-size:.92rem;margin:1.1rem 0 .4rem}
+.guide-body p,.guide-body ul,.guide-body ol,.guide-body blockquote{margin:0 0 .8rem}
+.guide-body li{margin:.2rem 0}
+.guide-body .table-wrap{max-width:none;margin:0 0 1rem;border:1px solid var(--line);border-radius:8px}
+.guide-body th,.guide-body td{padding:.5rem .75rem;vertical-align:top}
+.guide-body th{white-space:normal}
+.guide-body td code{white-space:nowrap}
+.guide-body :not(pre)>code{background:var(--sunken);border:1px solid var(--line);border-radius:5px;padding:.05rem .3rem}
+.guide-code{white-space:pre;overflow:auto;background:var(--brand);color:#dfe8f7;border:1px solid var(--brand-line);border-radius:8px;padding:.85rem 1rem;margin:0 0 1rem;font:.84rem/1.55 ui-monospace,SFMono-Regular,Consolas,monospace}
+.guide-body blockquote{padding:.6rem .9rem;background:var(--accent-bg);border-left:3px solid var(--accent);border-radius:0 8px 8px 0}
+@media(max-width:980px){.guide-view{grid-template-columns:1fr}.guide-toc{position:static;max-height:none}}
+
 /* Footer */
 .foot{border-top:1px solid var(--line);background:var(--paper);color:var(--muted);font-size:.85rem}
 .foot-inner{display:flex;align-items:center;justify-content:space-between;gap:1rem;flex-wrap:wrap;padding-block:1.1rem}
@@ -259,6 +285,7 @@ summary:hover{color:var(--accent)}
    <button id="show-records" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-records"/></svg>Stored records</button>
    <button id="show-commands" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-commands"/></svg>Commands</button>
    <button id="show-settings" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
+   <button id="show-guide" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Guide</button>
   </nav>
   <div class="top-meta">
    <span class="connection" id="connection" aria-live="off">Connecting to local cache…</span>
@@ -376,6 +403,9 @@ summary:hover{color:var(--accent)}
    </div>
   </form>
  </section>
+ <div class="guide-view" id="guide-view" hidden>
+__GUIDE_HTML__
+ </div>
 </main>
 <footer class="foot">
  <div class="foot-inner">
@@ -385,7 +415,7 @@ summary:hover{color:var(--accent)}
   </div>
   <nav class="foot-links" aria-label="Project links">
    <a href="https://github.com/kogolar/agent-relay" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-github"/></svg>Repository</a>
-   <a href="https://github.com/kogolar/agent-relay#readme" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Documentation</a>
+   <a href="https://github.com/kogolar/agent-relay/blob/main/skills/agent-relay/GUIDE.md" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-book"/></svg>Guide on GitHub</a>
    <a href="https://github.com/kogolar/agent-relay/issues" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-issue"/></svg>Issues</a>
    <a href="https://github.com/kogolar/agent-relay/blob/main/LICENSE" target="_blank" rel="noopener noreferrer"><svg class="icon" aria-hidden="true"><use href="#i-license"/></svg>License</a>
   </nav>
@@ -397,6 +427,7 @@ const jobsView = byId('jobs-view');
 const recordsView = byId('records-view');
 const commandsView = byId('commands-view');
 const settingsView = byId('settings-view');
+const guideView = byId('guide-view');
 const statusFilter = byId('status');
 const search = byId('search');
 const list = byId('job-rows');
@@ -846,13 +877,15 @@ function switchView(view) {
  recordsView.hidden = view !== 'records';
  commandsView.hidden = view !== 'commands';
  settingsView.hidden = view !== 'settings';
- for (const name of ['jobs','records','commands','settings']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
- byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands',settings:'Settings'}[view];
+ guideView.hidden = view !== 'guide';
+ for (const name of ['jobs','records','commands','settings','guide']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
+ byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands',settings:'Settings',guide:'User guide'}[view];
  byId('page-subtitle').textContent = {
   jobs:'Follow active work, review finished results, and inspect each attempt.',
   records:'Usage, performance, benchmarks, and cooldowns saved in the local cache.',
   commands:'Prepare a runner command, check it, then run it here or copy it to a terminal.',
-  settings:'Defaults for routing, models, and limits. The dashboard and the CLI share them.'
+  settings:'Defaults for routing, models, and limits. The dashboard and the CLI share them.',
+  guide:'How Relay works, how to start jobs, and what each tab and setting does.'
  }[view];
  if (view !== 'commands') clearTimeout(commandsTimer);
 }
@@ -863,6 +896,16 @@ byId('show-records').addEventListener('click', () => {
 });
 byId('refresh-records').addEventListener('click', refreshRecords);
 byId('show-commands').addEventListener('click', () => openCommands());
+byId('show-guide').addEventListener('click', () => switchView('guide'));
+// Guide links scroll inside the page. They do not change the address, which keeps #job= links.
+guideView.addEventListener('click', event => {
+ const link = event.target.closest('a[href^="#"]');
+ if (!link) return;
+ const target = document.getElementById(decodeURIComponent(link.getAttribute('href').slice(1)));
+ if (!target) return;
+ event.preventDefault();
+ target.scrollIntoView({block:'start'});
+});
 
 const settingsForm = byId('settings-form');
 const settingsMessage = byId('settings-message');
