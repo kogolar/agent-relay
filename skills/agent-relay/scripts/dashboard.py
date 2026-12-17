@@ -15,7 +15,7 @@ from typing import Any
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
-from dashboard_data import job_details, records
+from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, records
 from job_state import ACTIVE, control
 from performance import recent_jobs
 
@@ -51,13 +51,20 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
         view["history"] = [
             {"id": row[0], "task": row[1], "model": row[2], "effort": row[3], "status": row[4],
              "attempts": row[5], "elapsed": row[6], "reason": row[7], "provider": job.get("provider"),
-             "started_at": job["started_at"], "active": job["status"] in ACTIVE}
+             "started_at": job["started_at"], "active": job["status"] in ACTIVE,
+             **fields(job, WORKFLOW_ID_FIELDS)}
             for job, row in zip(jobs, rows)
         ]
         job = next((job for job in jobs if job["job_id"] == selected), None)
         if selected is None and jobs:
             job = jobs[0]
         view["detail"] = {**job_details(job), "activity": activity_events(job)} if job else None
+    else:
+        view["rows"] = [
+            (*row[:-1], (job.get("workflow_id") or "")[:8] or "—", job.get("step_id") or "—",
+             ", ".join(job.get("depends_on") or []) or "—", job.get("result_status") or "—", row[-1])
+            for job, row in zip(jobs, view["rows"])
+        ]
     return view
 
 
@@ -69,7 +76,8 @@ def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:
     return [{key: event.get(key) for key in ("at", "status", "phase", "model", "attempts")} for event in events]
 
 
-HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed", "Reason")
+HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed",
+           "Workflow", "Step", "Waits for", "Result", "Reason")
 
 
 def terminal(view: dict[str, Any]) -> str:
@@ -127,7 +135,7 @@ def html_report(view: dict[str, Any]) -> str:
         for label, value in zip(HEADERS, row):
             if label == "Status":
                 content = f'<span class="pill" data-tone="{status_tone(value)}">{escape(readable(value))}</span>'
-            elif label == "Task":
+            elif label in ("Task", "Result"):
                 content = escape(readable(value))
             else:
                 content = escape(value)

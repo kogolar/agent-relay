@@ -18,12 +18,15 @@ ATTEMPT_FIELDS = (
     "input_tokens", "output_tokens", "cost_usd", "cache_read_tokens", "thinking_tokens",
     "resumed", "verification_expected", "failure", "budget_status", "failure_id",
 )
+WORKFLOW_ID_FIELDS = ("workflow_id", "step_id")
 JOB_FIELDS = (
     "job_id", "task", "status", "provider", "model", "effort", "phase", "started_at",
     "updated_at", "elapsed_seconds", "stop_reason", "verified", "restricted",
     "resumable", "parent_job", "benchmark_id", "record_metrics", "max_job_seconds",
     "cwd", "changed_files", "risk", "complexity", "author", "host_provider",
     "host_reserve_percent", "allowed_providers", "routing_policy", "required",
+    *WORKFLOW_ID_FIELDS, "depends_on", "results_from", "result_status", "upstream_sources",
+    "upstream_chars", "upstream_estimated_tokens", "blocked_by", "origin_cwd",
 )
 COOLDOWN_FIELDS = ("recorded_at", "reset_at", "reset_in_minutes", "cooldown_expires_in_minutes")
 

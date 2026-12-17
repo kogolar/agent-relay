@@ -699,13 +699,100 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 "counts": {"Active": 0, "For review": 1, "Accepted": 0, "Stopped": 0},
                 "providers": {"claude": 1}, "cooldowns": [],
                 "rows": [("a" * 32, "ui_prototype", "__ROWS__<b>", "high", "awaiting_acceptance",
-                          "1", "2.0s", "—")]}
+                          "1", "2.0s", "—", "—", "—", "—", "—")]}
         report = dashboard.html_report(view)
         self.assertNotRegex(report, r"__(STAMP|TOTAL|SHOWN|CARDS|PROVIDERS|COOLDOWNS|HEADERS)__")
         self.assertIn("__ROWS__&lt;b&gt;", report)
         self.assertIn('<span class="pill" data-tone="review">Needs review</span>', report)
         self.assertIn(">Ui prototype<", report)
         self.assertIn("None. Every provider is available.", report)
+
+    def test_dashboard_shows_workflow_fields_only_from_allowlist(self) -> None:
+        workflow = {
+            "workflow_id": "0123456789abcdef" * 2, "step_id": "Build<A>",
+            "depends_on": ["Read<A>"], "results_from": ["Read<A>"], "result_status": "valid",
+            "upstream_sources": ["Read<A>"], "upstream_chars": 41, "upstream_estimated_tokens": 11,
+            "blocked_by": [], "origin_cwd": str(self.repo),
+        }
+        job = Job(task="coding", cwd=str(self.repo / "worktree"), **workflow,
+                  result={"decisions": ["fixture-private-result"]})
+        job.update("completed")
+
+        payload = json.dumps(dashboard.snapshot(5, {}, live=True, selected=job.key))
+        view = json.loads(payload)
+        self.assertEqual({key: view["detail"][key] for key in workflow}, workflow)
+        self.assertEqual(view["history"][0]["workflow_id"], workflow["workflow_id"])
+        self.assertEqual(view["history"][0]["step_id"], workflow["step_id"])
+        self.assertNotIn("result", view["detail"])
+        self.assertNotIn("fixture-private-result", payload)
+
+    def test_live_dashboard_hides_recovery_for_skipped(self) -> None:
+        page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+        self.assertRegex(page, r"else if \([^\n]*job\.status !== 'skipped'[^\n]*\) \{\n"
+                               r"\s*for \(const command of \['recover','retry'\]\)")
+
+    def test_terminal_dashboard_shows_step_and_skip_reason(self) -> None:
+        workflow_id = "0123456789abcdef" * 2
+        producer = Job(task="review", workflow_id=workflow_id, step_id="Read<A>", result_status="missing")
+        producer.update("completed")
+        consumer = Job(task="coding", workflow_id=workflow_id, step_id="Build<A>", depends_on=["Read<A>"])
+        consumer.update("skipped", stop_reason="result_missing", blocked_by=["Read<A>"])
+
+        lines = dashboard.terminal(dashboard.snapshot(5, {})).splitlines()
+        consumer_row = next(line for line in lines if line.startswith(consumer.key))
+        self.assertIn(workflow_id[:8], consumer_row.split())
+        self.assertNotIn(workflow_id, consumer_row)
+        for value in ("Build<A>", "Read<A>", "skipped", "result_missing"):
+            self.assertIn(value, consumer_row.split())
+        producer_row = next(line for line in lines if line.startswith(producer.key))
+        self.assertIn("missing", producer_row.split())
+
+    def test_snapshot_shows_exact_step_ids_and_no_paths(self) -> None:
+        workflow_id = "0123456789abcdef" * 2
+        cwd = self.repo / "fixture-worktree"
+        job = Job(task="coding", workflow_id=workflow_id, step_id="Build<A>", depends_on=["Read<A>"],
+                  result_status="missing", cwd=str(cwd), origin_cwd=str(self.repo))
+        job.update("skipped", stop_reason="prerequisite_failed")
+
+        report = dashboard.html_report(dashboard.snapshot(5, {}))
+        self.assertIn(f">{workflow_id[:8]}<", report)
+        self.assertNotIn(workflow_id, report)
+        for value in ("Build&lt;A&gt;", "Read&lt;A&gt;", "Missing", "prerequisite_failed", "Skipped"):
+            self.assertIn(f">{value}<", report)
+        for value in ("Build<A>", "Read<A>", "cwd", str(cwd), str(self.repo)):
+            self.assertNotIn(value, report)
+
+    def test_legacy_record_without_workflow_fields_renders(self) -> None:
+        job = Job(task="coding", model="legacy-model")
+        job.update("completed")
+
+        view = dashboard.snapshot(5, {})
+        self.assertIn("legacy-model", dashboard.terminal(view))
+        self.assertIn(">legacy-model<", dashboard.html_report(view))
+        live = dashboard.snapshot(5, {}, live=True, selected=job.key)
+        self.assertEqual(live["detail"]["job_id"], job.key)
+        for entry in (live["detail"], live["history"][0]):
+            self.assertNotIn("workflow_id", entry)
+            self.assertNotIn("step_id", entry)
+
+    def test_parallel_is_not_in_the_catalogue_and_is_rejected(self) -> None:
+        commands = CommandPanel(oj.build_parser(FormParser))
+        with patch("dashboard.ThreadingHTTPServer") as server:
+            dashboard.live_server(5, dict, commands)
+        handler_type = server.call_args.args[1]
+        handler = object.__new__(handler_type)
+        names = {form["name"] for form in commands.catalogue()}
+        with self.subTest(operation="catalogue"):
+            self.assertNotIn("parallel", names)
+            self.assertIn("logs", names)
+        for operation in ("preview", "run"):
+            with self.subTest(operation=operation), patch.object(handler, "json_response") as respond, \
+                    patch("dashboard_commands.subprocess.Popen") as popen:
+                handler.command_request({"operation": operation, "command": "parallel", "confirmed": True,
+                                         "values": {"--jobs-json": "[]"}})
+                respond.assert_called_once()
+                self.assertEqual(respond.call_args.args[0], 400)
+                popen.assert_not_called()
 
     def test_live_dashboard_follows_existing_jobs(self) -> None:
         legacy = Job(task="coding")

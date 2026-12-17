@@ -110,7 +110,8 @@ def report_summary(command: str, data: Any) -> Any:
 class CommandPanel:
     def __init__(self, parser: argparse.ArgumentParser) -> None:
         self.parser = parser
-        self.forms = dict(command_forms(parser))
+        # Workflow plans can supply verifier commands and execution options.
+        self.forms = {name: form for name, form in command_forms(parser) if name != "parallel"}
         self.base = [sys.executable, str(Path(__file__).with_name("orchestrator_job.py").resolve())]
         self.lock = threading.Lock()
         self.runs: list[dict[str, Any]] = []

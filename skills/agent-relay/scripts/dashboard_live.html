@@ -286,7 +286,7 @@ summary:hover{color:var(--accent)}
    <section class="panel" aria-label="Job history">
     <div class="toolbar">
      <label class="control search">Search jobs
-      <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" placeholder="Job ID, task, model, or status"></span>
+      <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" placeholder="Job ID, workflow, step, or status"></span>
      </label>
      <label class="control">Status <select id="status"><option value="">All statuses</option></select></label>
     </div>
@@ -445,7 +445,11 @@ function text(value) {
 function factList(entries) {
  const list = node('dl', undefined, 'facts');
  for (const [name, value] of entries) {
-  if (value !== undefined) list.append(node('dt', name), node('dd', text(value)));
+  if (value === undefined) continue;
+  const description = node('dd');
+  if (value instanceof Node) description.append(value);
+  else description.textContent = text(value);
+  list.append(node('dt', name), description);
  }
  return list;
 }
@@ -489,7 +493,7 @@ function jobRow(job) {
  const title = jobButton(label(job.task), job.id);
  title.setAttribute('aria-label', label(job.task) + ' job ' + job.id);
  const name = node('td');
- name.append(title, node('span', [job.model, job.id.slice(0,8)].filter(Boolean).join(' · '), 'sub'));
+ name.append(title, node('span', [job.step_id, job.model, job.id.slice(0,8)].filter(Boolean).join(' · '), 'sub'));
  const status = node('td');
  status.append(pill(job.status, job.active));
  row.append(name, status, node('td', time(job.started_at), 'optional'), node('td', job.elapsed, 'mono'));
@@ -507,7 +511,8 @@ function drawJobs() {
  }
  const queries = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
  const matches = jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
-  && queries.every(query => [job.id,job.task,label(job.task),job.model,job.provider,job.status,label(job.status),job.reason]
+  && queries.every(query => [job.id,job.workflow_id,job.step_id,job.task,label(job.task),job.model,job.provider,
+   job.status,label(job.status),job.reason]
    .join(' ').toLowerCase().includes(query)));
  const lastPage = Math.max(0, Math.ceil(matches.length / size) - 1);
  page = Math.min(page, lastPage);
@@ -531,8 +536,42 @@ function drawJobs() {
  byId('previous').disabled = page === 0;
  byId('next').disabled = page >= lastPage;
 }
+function workflowStepLinks(steps, jobsByStep) {
+ if (!steps?.length) return steps;
+ const links = document.createDocumentFragment();
+ for (const [index, step] of steps.entries()) {
+  if (index) links.append(', ');
+  const id = jobsByStep.get(step);
+  if (!id || !jobIdPattern.test(id)) {
+   links.append(step);
+   continue;
+  }
+  const link = node('a', step, 'job-button');
+  link.href = '#job=' + id;
+  link.addEventListener('click', event => {
+   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+   event.preventDefault();
+   selectJob(id);
+  });
+  links.append(link);
+ }
+ return links;
+}
+function workflowFacts(job, jobsByStep) {
+ const upstreamSize = job.results_from?.length && Number.isInteger(job.upstream_chars) &&
+  Number.isInteger(job.upstream_estimated_tokens) ?
+  `${job.upstream_chars} characters (about ${job.upstream_estimated_tokens} tokens, estimate)` : undefined;
+ return factList([
+  ['Workflow', job.workflow_id], ['Step', job.step_id],
+  ['Waits for', workflowStepLinks(job.depends_on, jobsByStep)], ['Takes results from', job.results_from],
+  ['Result', job.result_status && label(job.result_status)], ['Upstream size', upstreamSize],
+  ['Blocked by', workflowStepLinks(job.blocked_by, jobsByStep)],
+ ]);
+}
 function drawDetail(job) {
- const fingerprint = JSON.stringify([selected, job]);
+ const workflowJobs = job?.workflow_id ? dashboard.history.filter(item => item.workflow_id === job.workflow_id)
+  .map(item => [item.step_id, item.id]) : [];
+ const fingerprint = JSON.stringify([selected, job, workflowJobs]);
  if (renderedDetail === fingerprint) return;
  const open = new Map([...detailPanel.querySelectorAll('details')].map(section => [section.firstChild.textContent, section.open]));
  const sameJob = detailPanel.dataset.job === selected;
@@ -554,7 +593,7 @@ function drawDetail(job) {
   actions.append(actionButton('Request cancellation', 'cancel', job));
  } else if (job.cancel_requested) {
   header.append(node('p', 'Cancellation requested. The runner is stopping the job.', 'muted'));
- } else if (!active && !decideStatus(job)) {
+ } else if (!active && !decideStatus(job) && job.status !== 'skipped') {
   for (const command of ['recover','retry']) {
    const button = node('button', label(command) + ' job');
    button.type = 'button';
@@ -621,6 +660,8 @@ function drawDetail(job) {
  related.append(facts(job,['benchmark_id','handoff','changed_files']));
  if (job.parent_job && jobIdPattern.test(job.parent_job)) related.append(jobButton('Open parent job', job.parent_job));
  if (!related.textContent) related.append(node('p','No related records.', 'muted'));
+ if (job.workflow_id) body.append(disclosure('Workflow', workflowFacts(job, new Map(workflowJobs)),
+  sameJob ? (open.get('Workflow') ?? true) : true));
  for (const [title, content, expanded] of [
   ['Activity log',activity,true], ['Attempts and verification',attempts,false],
   ['Routing decisions',routing,false], ['Related records',related,false]

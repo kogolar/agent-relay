@@ -93,6 +93,7 @@ td:first-child{font:.8rem ui-monospace,SFMono-Regular,Consolas,monospace;color:v
 td:first-child:hover,td:first-child:focus{max-width:none}
 td:nth-child(2){font-weight:650}
 td:nth-child(7){font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:.84rem}
+td[data-label="Waits for"]{white-space:normal;overflow-wrap:anywhere;min-width:8rem}
 td:last-child{white-space:normal;color:var(--muted);min-width:12rem}
 .pill{display:inline-flex;align-items:center;gap:.38rem;padding:.18rem .55rem;border-radius:999px;font-size:.75rem;font-weight:650;white-space:nowrap}
 .pill::before{content:"";width:.42rem;height:.42rem;border-radius:50%;background:currentColor;flex:none}
@@ -181,7 +182,7 @@ td:last-child{white-space:normal;color:var(--muted);min-width:12rem}
  <section class="panel" aria-labelledby="jobs-title">
   <div class="toolbar">
    <div><h2 id="jobs-title">Recent jobs</h2><p class="muted" id="count" aria-live="polite">__SHOWN__ of __TOTAL__ jobs</p></div>
-   <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="filter" type="search" aria-label="Filter jobs" placeholder="Filter by model, ID, or status"></span>
+   <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input id="filter" type="search" aria-label="Filter jobs" placeholder="Filter by ID, step, or status"></span>
   </div>
   <div class="table-wrap" tabindex="0"><table><thead><tr>__HEADERS__</tr></thead><tbody>__ROWS__</tbody></table></div>
   <p class="empty" id="empty" hidden>No jobs match this filter.</p>
