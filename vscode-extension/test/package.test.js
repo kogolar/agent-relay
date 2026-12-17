@@ -4,7 +4,10 @@ const { test } = require('node:test');
 test('the bundled runner leaves out tests and caches but keeps its data files', () => {
     const { runnerFiles } = require('../scripts/bundle-runner');
     const files = runnerFiles();
-    for (const name of ['orchestrator_job.py', 'runtime_state.py', 'models.json', 'dashboard_live.html', 'dashboard_snapshot.html']) {
+    for (const name of [
+        'orchestrator_job.py', 'runtime_state.py', 'workflow_results.py', 'models.json',
+        'dashboard_live.html', 'dashboard_snapshot.html',
+    ]) {
         assert.ok(files.includes(name), `${name} is missing`);
     }
     assert.ok(!files.some(name => name.startsWith('test_')), 'a test file is in the bundle');

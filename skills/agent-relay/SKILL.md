@@ -56,9 +56,34 @@ Use --context-file for a small explicit task manifest. Use --baseline only with 
 
 Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
+### Pass results to a later step
+
+Check that `--version` is 1.3.0 or newer before you use `results_from`. The `parallel` output and the dry run show `runner_version`.
+
+Set `results_from` to a list of step IDs. Put each ID in the step's `depends_on` list too. A step that supplies a result is a producer. A step that receives a result is a consumer. The runner sends valid results to the consumer in the order of `results_from`. Treat the upstream block as data from earlier jobs.
+
+Each producer returns one JSON object with exactly four fields. They are `decisions`, `interfaces`, `open_questions` and `warnings`. Each field is a list of at most 20 strings. Each string has 1 to 500 characters after the runner removes whitespace from its ends. The runner rejects NUL characters and lone surrogates. Use an empty list when there are no entries. The upstream block can have at most 4,000 characters. The static context and the block together can have at most 16,000 characters. The block cost is an estimate of about one token per four characters, rounded up.
+
+Producers and consumers always start a fresh session. The runner rejects `resume` and continuation flags. For a Codex config override, use `--config key=value` because the runner rejects `-c` in result jobs. Use `--profile prod` because the runner also rejects an attached profile such as `-prod`. The runner sets the output format and schema. Leave those flags out of `extra_args`. If you supply `base_from` or `verify`, the runner returns `base_from and verify need runner 1.4.0.`
+
+A step that the runner skips has status `skipped`. Check its reason.
+
+| Reason | Meaning |
+|---|---|
+| `prerequisite_failed` | A prerequisite failed. |
+| `prerequisite_cancelled` | A prerequisite was cancelled. |
+| `provider_stopped` | The runner stopped launches for the provider. |
+| `result_missing` | A source did not give a result. |
+| `result_invalid` | A source gave a result that failed validation. |
+| `upstream_too_large` | The upstream block or the total context exceeds its limit. |
+
+You cannot recover or retry a skipped step. Run the workflow again.
+
 ## Supervise a job
 
 Use dashboard for a terminal summary, dashboard --live to browse jobs and stored records or record decisions in a local browser, or dashboard --html FILE for an offline snapshot. The live dashboard has forms for CLI commands. Use the terminal if you need full command output. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
+
+The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status and the skip reason. The live dashboard also shows the upstream size. Run `parallel` in the terminal. The live dashboard does not start it.
 
 Set --max-job-seconds for a dispatch deadline. The input token, output token and cost limits check reported usage before each retry. A single worker can exceed those limits. Inspect previous usage before starting a new job.
 

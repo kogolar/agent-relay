@@ -23,3 +23,5 @@ Use the bundled runner at `~/.gemini/config/plugins/agent-relay/skills/agent-rel
 3. For dispatch, use only approved providers and trusted checks. Inspect verified and attempts. For other jobs, check the exit code, diagnostics and changed files in the reported directory. Run any missing checks once.
 4. Stop on permission, login, budget or quota errors. Return the exact diagnostic, session ID, resumable flag, failure stage, changed files, reset time, recommendation and handoff path when available. Never bypass limits or permissions.
 5. Return the foreground job ID to the supervisor. Leave acceptance to the supervisor. Report status, model, effort, directory, session ID, usage, changes and check outcomes. Omit raw transcripts and duplicate output. Never expose secrets or add AI attribution. Require user approval for destructive Git operations, external transfers, pushes and deployments.
+
+When a result schema is requested, give only the JSON object in your final answer. Follow the requested schema. Omit code fences and other text.

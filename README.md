@@ -148,15 +148,23 @@ Use `dispatch --baseline` to run the trusted verifier once before the worker in 
 
 Use `parallel --jobs-file jobs.json` with unique IDs. Each job can have a `depends_on` list and an inline `context` object. Set the provider for each worker. A task type selects a model inside that provider. You can also supply `risk`, `complexity` and `routing_policy`.
 
+Check that `--version` is 1.3.0 or newer before you use `results_from`. The `parallel` output and the dry run show `runner_version`. In this example, `inspect` gets the result from `edit`. Put each ID in `results_from` in the same step's `depends_on` list.
+
 ```json
 [
   {"id":"edit","provider":"claude","task_type":"coding","prompt":"Implement the agreed change."},
-  {"id":"inspect","depends_on":["edit"],"provider":"codex","task_type":"review",
+  {"id":"inspect","depends_on":["edit"],"results_from":["edit"],"provider":"codex","task_type":"review",
    "author_provider":"claude","prompt":"Review the changes in this checkout."}
 ]
 ```
 
-The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. Independent branches continue. A dependency waits for worker success. It does not imply supervisor acceptance or transfer worktree changes. Use a shared checkout for sequential jobs that inspect the same files.
+The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. If a source result is missing, invalid or too large to pass on, the runner skips the consumer. Independent branches continue. A dependency waits for worker success. It does not imply supervisor acceptance or transfer worktree changes. Use a shared checkout for sequential jobs that inspect the same files.
+
+The runner adds the result to the consumer's prompt as data. The block can have at most 4,000 characters. The static context and the block together can have at most 16,000 characters. The block cost is an estimate of about one token per four characters, rounded up.
+
+The runner never stores or prints a producer's result directly. Only the `--out-dir` stream files keep raw producer output. A consumer's own answer can repeat parts of the result.
+
+Producers and consumers start fresh sessions. For the result fields, accepted arguments and skip reasons, see [Pass results to a later step](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
 
 ### VS Code extension
 
@@ -173,9 +181,11 @@ python3 "$RUNNER" dashboard --html jobs.html
 
 The terminal view can refresh every five seconds. The HTML file is a searchable offline snapshot. Choose a new filename for each export. Counts cover all local foreground jobs. The table shows the most recent jobs. The dashboard reads cooldowns from local state and makes no live quota requests.
 
+The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status and the skip reason. The live dashboard also shows the upstream size. You cannot recover or retry a `skipped` step. Run the workflow again.
+
 Run `dashboard --live` in a second terminal and open the URL it prints. The **Jobs** view updates every two seconds. Use **Active**, **Needs review**, or **Decided** to filter jobs. Search the full cache by job ID, model, task, or status. Use `--limit` to set the number of jobs on each page. Select a job to inspect its activity, attempts, verification, routing decisions, and related records. Select **Record approval** or **Record rejection** after review. These buttons save your decision for the finished job. The worker stays stopped, and files stay as they are. Use **Request cancellation** to ask an active worker to stop. Older jobs can have only one activity entry.
 
-Open **Commands** to prepare a runner command. Use **Model** and **Reasoning effort** when the command offers them. Check the command before you run it. The browser asks for confirmation before starting supported commands. Commands that need a terminal, such as raw logs and destructive removal, have a **Copy for terminal** action. Run a command in the terminal if you need its full output. The dashboard records the state and exit code of commands it starts. It keeps this list until you stop the dashboard.
+Open **Commands** to prepare a runner command. Use **Model** and **Reasoning effort** when the command offers them. Check the command before you run it. The browser asks for confirmation before starting supported commands. Commands that need a terminal, such as raw logs and destructive removal, have a **Copy for terminal** action. Run a command in the terminal if you need its full output. The dashboard records the state and exit code of commands it starts. It keeps this list until you stop the dashboard. Run `parallel` in the terminal. The live dashboard does not start it.
 
 Open **Settings** to save defaults for routing, allowed providers, the host quota reserve, dispatch model and effort, job limits, parallel workers, and usage records. Under **Task roles**, set the preferred model and reasoning effort for each task in Route, Plan, and Dispatch. The router uses the normal choices if the preferred model fails a routing check. For one command, set **Preferred model** and **Preferred reasoning effort** under **Commands**. Under **Worker models**, set provider defaults for new Run, Review, and Claude background commands. A model pin under **Routing** takes precedence over task preferences in Plan and Dispatch. The dashboard and CLI read the same `settings.json` in the active cache. A command option takes precedence over a saved setting. The host environment variable takes precedence over the saved host provider. In the VS Code extension, the **Host Provider** and **Host Reserve Percent** settings take precedence over both. Empty fields use the built-in defaults. Select **Clear form**, then **Save settings**, to reset the defaults. Use `--ignore-settings` on a supported command to bypass the saved defaults for that command.
 
