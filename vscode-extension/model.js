@@ -391,9 +391,24 @@ function describeOptions(options) {
     ];
 }
 
+/**
+ * Quick-pick items for the task types. The current type comes first because a single-select quick pick
+ * highlights the first item, so Enter keeps the current type.
+ * @param {{ id: string, description: string }[]} catalog @param {string | undefined} current
+ */
+function taskTypeItems(catalog, current) {
+    const items = catalog.map(task => ({
+        label: label(task.id),
+        description: task.id === current ? ['current', task.description].filter(Boolean).join(' · ') : task.description,
+        id: task.id,
+    }));
+    const index = items.findIndex(item => item.id === current);
+    return index <= 0 ? items : [items[index], ...items.slice(0, index), ...items.slice(index + 1)];
+}
+
 module.exports = {
     ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
     formatAttempt, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
-    statusIcon, suggestVerifiers, validJob, validPlan, verification, workflowFacts,
+    statusIcon, suggestVerifiers, taskTypeItems, validJob, validPlan, verification, workflowFacts,
 };

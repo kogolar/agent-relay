@@ -264,3 +264,23 @@ test('validates job records', () => {
     assert.ok(!model.validJob(job({ status: 1 })));
     assert.ok(!model.validJob(null));
 });
+
+test('lists the task types with the current type first, so Enter keeps it', () => {
+    const catalog = [
+        { id: 'orchestration', description: 'Plan the work.' },
+        { id: 'coding', description: 'Write code.' },
+        { id: 'ui_prototype', description: '' },
+    ];
+    const items = model.taskTypeItems(catalog, 'coding');
+    assert.deepEqual(items.map(item => item.id), ['coding', 'orchestration', 'ui_prototype']);
+    assert.equal(items[0].label, 'coding');
+    assert.equal(items[0].description, 'current · Write code.');
+    assert.equal(items[1].description, 'Plan the work.');
+    assert.equal(items[2].label, 'ui prototype');
+});
+
+test('keeps the catalog order when the current task type is not in the catalog', () => {
+    const catalog = [{ id: 'orchestration', description: 'Plan.' }, { id: 'coding', description: 'Code.' }];
+    assert.deepEqual(model.taskTypeItems(catalog, 'unknown').map(item => item.id), ['orchestration', 'coding']);
+    assert.deepEqual(model.taskTypeItems(catalog, undefined).map(item => item.id), ['orchestration', 'coding']);
+});

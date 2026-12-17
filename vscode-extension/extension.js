@@ -220,6 +220,14 @@ async function pickVerifier(context, output, cwd) {
     return verify;
 }
 
+/** @returns {Promise<string | undefined>} undefined when the user cancels the pick. */
+async function pickTaskType(catalog, current) {
+    const task = await vscode.window.showQuickPick(model.taskTypeItems(catalog, current), {
+        title: 'Task type', placeHolder: 'The router uses the task type to select the model.', matchOnDescription: true,
+    });
+    return task?.id;
+}
+
 async function editOptions(options, catalog, runner, providers) {
     let current = { ...options };
     let models;
@@ -247,11 +255,8 @@ async function editOptions(options, catalog, runner, providers) {
         });
         if (!choice || choice.key === 'done') return current;
         if (choice.key === 'taskType') {
-            const task = await vscode.window.showQuickPick(
-                catalog.map(item => ({ label: label(item.id), description: item.description, id: item.id })),
-                { title: 'Task type', matchOnDescription: true },
-            );
-            if (task) current.taskType = task.id;
+            const taskType = await pickTaskType(catalog, current.taskType);
+            if (taskType) current.taskType = taskType;
         } else if (choice.key === 'maxAttempts') {
             const attempts = await vscode.window.showQuickPick([
                 { label: 'Runner default', value: undefined },
@@ -715,6 +720,10 @@ function activate(context) {
         })), { canPickMany: true, placeHolder: 'Select the providers that can receive the task' });
         if (!selected?.length) return;
         const providers = selected.map(item => item.provider);
+        let options = settingsOptions(catalog, runner);
+        const taskType = await pickTaskType(catalog, options.taskType);
+        if (!taskType) return;
+        options = { ...options, taskType };
         const task = prompt ?? await vscode.window.showInputBox({
             title: 'Task',
             prompt: 'For a long task, write it in an editor and run "Relay: Run Job from Editor Text".',
@@ -723,7 +732,6 @@ function activate(context) {
         if (!task) return;
         const verify = await pickVerifier(context, output, cwd);
         if (!verify) return;
-        let options = settingsOptions(catalog, runner);
         if (options.preferredModel && !(await modelCatalog(runner)).some(item => item.id === options.preferredModel)) {
             throw new Error(`The runner does not know the model ${options.preferredModel}. Change Relay: Preferred Model.`);
         }

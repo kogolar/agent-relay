@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- When a job starts, Relay asks for the task type after the providers. The **Task Type** setting is first, so Enter keeps it. Esc stops the job.
+
 ## 1.3.0
 
 - The dashboard has a **Guide** tab with the full Relay user guide. The extension package includes the guide.

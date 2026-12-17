@@ -21,6 +21,10 @@ async function checkWorkflow(extension) {
     const worktreeCommands = [];
     let answer;
     let details;
+    // Scripted answers for the Play flow: each quick pick takes the next function, then the stub records the items.
+    const picks = [];
+    const pickTitles = [];
+    let confirmDetail;
     let tree;
     let treeChanged;
     const ready = new Promise(resolve => { treeChanged = resolve; });
@@ -45,8 +49,19 @@ async function checkWorkflow(extension) {
                     dispose: () => subscription.dispose(),
                 };
             },
-            async showQuickPick(items) { details = items; },
-            async showInformationMessage() { return answer; },
+            async showQuickPick(items, options) {
+                if (!picks.length) { details = items; return undefined; }
+                pickTitles.push(options?.title ?? options?.placeHolder);
+                return picks.shift()(await items);
+            },
+            async showInputBox(options) {
+                return options?.title === 'Local check command' ? '["python3", "-c", "pass"]' : 'preview';
+            },
+            async showWorkspaceFolderPick() { return vscode.workspace.workspaceFolders[0]; },
+            async showInformationMessage(_message, options) {
+                if (options?.modal) confirmDetail = options.detail;
+                return answer;
+            },
             async showErrorMessage(message) { refused.push(message); },
             async showWarningMessage() {},
         }),
@@ -72,7 +87,9 @@ async function checkWorkflow(extension) {
     compileFunction(await fs.readFile(filename, 'utf8'), ['require', 'module'], { filename })(
         name => name === 'vscode' ? api : load(name), entry);
     try {
-        entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions });
+        const stored = new Map();
+        const workspaceState = { get: key => stored.get(key), update: async (key, value) => { stored.set(key, value); } };
+        entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions, workspaceState });
         await ready;
         const element = tree.getChildren().find(item => item.id === '1'.repeat(32));
         assert.ok(element, 'Show the worktree step in its original workspace.');
@@ -106,9 +123,31 @@ async function checkWorkflow(extension) {
         assert.equal(worktreeCommands.length, 1, 'Open the worktree when the user selects the button.');
         assert.equal(worktreeCommands[0][0].job.job_id, '1'.repeat(32));
         assert.deepEqual(errors, ['Relay cannot open this worktree.'], 'The prompt branch reports no new error.');
+        await checkTaskTypePick(handlers, picks, pickTitles, () => confirmDetail, value => { answer = value; }, refused);
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }
+}
+
+// The Play button asks for the task type, Enter keeps the setting, and the plan uses the chosen type.
+async function checkTaskTypePick(handlers, picks, pickTitles, confirmDetail, setAnswer, refused) {
+    const claude = items => items.filter(item => item.provider === 'claude');
+    const verifier = items => items.find(item => item.args) ?? items.find(item => item.custom);
+    setAnswer(undefined);
+    let offered;
+    picks.push(claude, items => { offered = items; return items.find(item => item.id === 'orchestration'); }, verifier);
+    await handlers.get('agentRelay.preview')();
+    assert.deepEqual(pickTitles.splice(0), [
+        'Select the providers that can receive the task', 'Task type', 'Local check command',
+    ], `The Play flow stopped early: ${JSON.stringify(refused.slice(1))}`);
+    assert.equal(offered[0].id, 'coding', 'Show the Task Type setting first, so Enter keeps it.');
+    assert.ok(offered[0].description.startsWith('current'));
+    assert.ok(confirmDetail().split('\n').includes('Task type: orchestration'), 'Plan the job with the chosen type.');
+
+    picks.push(claude, () => undefined);
+    await handlers.get('agentRelay.preview')();
+    assert.deepEqual(pickTitles.splice(0), ['Select the providers that can receive the task', 'Task type']);
+    assert.equal(picks.length, 0, 'Esc on the task type stops the job before the task and the check.');
 }
 
 async function waitForJob(runner, predicate) {
