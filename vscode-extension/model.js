@@ -26,7 +26,8 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
  *   input_commit?: string, snapshot_commit?: string }} Job
- * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
+ * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
+ *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
  *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean }} JobOptions
  */
@@ -290,7 +291,8 @@ function editorPrompt(text) {
 
 /**
  * Validate job options from settings or from the options picker.
- * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, preferredModel?: unknown,
+ * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, attemptTimeoutMinutes?: unknown,
+ *   preferredModel?: unknown,
  *   preferredEffort?: unknown, hostProvider?: unknown, hostReservePercent?: unknown,
  *   allowUnknownHostQuota?: unknown, outsideAntigravity?: unknown }} raw
  * @param {string[]} taskTypes
@@ -314,6 +316,14 @@ function normalizeOptions(raw, taskTypes) {
             throw new Error('Set Relay: Max Job Cost Usd to a positive number.');
         }
         options.maxCostUsd = raw.maxCostUsd;
+    }
+    // An empty timeout sends no flag, so the runner keeps a timeout saved in the dashboard settings.
+    if (raw.attemptTimeoutMinutes !== undefined && raw.attemptTimeoutMinutes !== null) {
+        const minutes = raw.attemptTimeoutMinutes;
+        if (!Number.isInteger(minutes) || /** @type {number} */ (minutes) < 1) {
+            throw new Error('Set Relay: Attempt Timeout Minutes to a whole number of 1 or more, or leave it empty.');
+        }
+        options.attemptTimeoutMinutes = /** @type {number} */ (minutes);
     }
     if (typeof raw.preferredModel === 'string' && raw.preferredModel.trim()) {
         options.preferredModel = raw.preferredModel.trim();
@@ -374,6 +384,7 @@ function describeOptions(options) {
         `Task type: ${label(options.taskType)}`,
         `Max attempts: ${options.maxAttempts ?? 'runner default'}`,
         `Max job cost: ${options.maxCostUsd === undefined ? 'no limit' : `$${options.maxCostUsd}`}`,
+        `Attempt timeout: ${options.attemptTimeoutMinutes === undefined ? 'runner default' : `${options.attemptTimeoutMinutes} minutes`}`,
         `Preferred model: ${options.preferredModel
             ? `${options.preferredModel}${options.preferredEffort ? ` (${options.preferredEffort})` : ''}`
             : 'router choice'}`,

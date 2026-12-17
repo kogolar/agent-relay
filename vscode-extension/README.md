@@ -134,6 +134,7 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Task Type** | `coding` | The kind of work. The router uses it to select the model. |
 | **Max Attempts** | runner default | The number of tries: 1, 2, or 3. A failed check starts the next try. |
 | **Max Job Cost Usd** | no limit | The cost limit for each job, in US dollars. Only your user settings can set it, so a project cannot remove your limit. |
+| **Attempt Timeout Minutes** | runner default | The time limit for each try, in minutes. Empty uses the timeout saved in the dashboard settings, or 120 minutes. |
 | **Preferred Model** | router choice | The model that the router tries first, for example `claude-sonnet-5-5`. |
 | **Preferred Effort** | router choice | The reasoning effort for the preferred model. |
 | **Host Provider** | none | The agent that you use at the same time as Relay, for example Claude Code in VS Code. Relay keeps part of its quota for you. See [Protect the quota of your own agent](#protect-the-quota-of-your-own-agent). Only your user settings can set it. |

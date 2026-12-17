@@ -29,7 +29,7 @@ METRICS_COMMANDS = (*DISPATCH, "run", "resume", "unblock", "handoff", "parallel"
 
 DEFAULT_ROUTING_POLICY = "balanced"
 DEFAULT_DISPATCH_ATTEMPTS = 1
-DEFAULT_DISPATCH_TIMEOUT = 900
+DEFAULT_DISPATCH_TIMEOUT = 7200
 DEFAULT_PARALLEL_WORKERS = 2
 DEFAULT_RECORD_METRICS = True
 
@@ -122,7 +122,7 @@ def view() -> dict[str, Any]:
         "--model": "Automatic routing",
         "--effort": "Set by routing",
         "--max-attempts": str(DEFAULT_DISPATCH_ATTEMPTS),
-        "--timeout": str(DEFAULT_DISPATCH_TIMEOUT),
+        "--timeout": f"{DEFAULT_DISPATCH_TIMEOUT} ({DEFAULT_DISPATCH_TIMEOUT // 3600} hours)",
         "--max-job-seconds": "No limit",
         "--max-input-tokens": "No limit",
         "--max-output-tokens": "No limit",
@@ -138,7 +138,7 @@ def view() -> dict[str, Any]:
         "--model": "Use this model for one Plan or Dispatch attempt. A pin takes precedence over task preferences and turns off automatic fallback for that command.",
         "--effort": "Set the reasoning level for the pinned model. Leave this empty to use the task’s routing effort.",
         "--max-attempts": "The maximum number of attempts for one dispatch. Increase this to allow a retry after a failed verification. One attempt can still use an eligible fallback if the preferred model is unavailable.",
-        "--timeout": "The time limit in seconds for each worker attempt.",
+        "--timeout": "The time limit in seconds for each worker attempt. A long plan can need more time. Use Total dispatch time to limit all attempts together.",
         "--max-job-seconds": "The total time budget in seconds for dispatch, including worker attempts and verification.",
         "--max-input-tokens": "The cumulative input token limit for a dispatch. The runner checks reported usage before it starts a retry.",
         "--max-output-tokens": "The cumulative output token limit for a dispatch. The runner checks reported usage before it starts a retry.",

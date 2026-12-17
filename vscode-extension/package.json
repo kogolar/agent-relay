@@ -1,7 +1,7 @@
 {
   "name": "relay-agents",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
-  "description": "Send coding tasks to Claude Code, Codex or Gemini. Run tests and review diffs. Relay makes snapshot commits only under refs/relay/workflows/ and deletes the refs at the end of the run.",
+  "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay makes snapshot commits only under refs/relay/workflows/ and deletes the refs at the end of the run.",
   "version": "1.2.0",
   "private": true,
   "publisher": "kogolar",
@@ -131,6 +131,15 @@
           "exclusiveMinimum": 0,
           "scope": "application",
           "markdownDescription": "The cost limit for each job, in US dollars. Leave it empty for no limit. Only your user settings can set it, so a workspace cannot remove your limit."
+        },
+        "agentRelay.attemptTimeoutMinutes": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "default": null,
+            "minimum": 1,
+            "markdownDescription": "The time limit for each try of a job, in minutes. Leave it empty to use the timeout saved in the dashboard settings, or the runner default of 120 minutes."
         },
         "agentRelay.preferredModel": {
           "type": "string",
