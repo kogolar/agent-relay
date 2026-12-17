@@ -885,3 +885,23 @@ class SnapshotTests(unittest.TestCase):
         delete_workflow_refs(self.repo, "a" * 32)
         refs = git(self.repo, "for-each-ref", "--format=%(refname)", "refs/relay/").split()
         self.assertEqual(refs, [other])
+
+
+class WorkerStdinTests(unittest.TestCase):
+    def test_worker_gets_no_stdin_from_the_runner(self):
+        # A worker such as `codex exec` reads stdin when it is not a TTY. An open
+        # pipe from the parent then blocks the worker until the timeout.
+        import job_state
+        read_fd, write_fd = os.pipe()
+        saved = os.dup(0)
+        try:
+            os.dup2(read_fd, 0)
+            result = job_state.run_process(
+                [sys.executable, "-c", "import sys; sys.stdout.write(repr(sys.stdin.read()))"],
+                Path.cwd(), None, 10, None)
+        finally:
+            os.dup2(saved, 0)
+            for fd in (saved, read_fd, write_fd):
+                os.close(fd)
+        self.assertEqual(result["stdout"], "''")
+        self.assertFalse(result.get("timed_out"))

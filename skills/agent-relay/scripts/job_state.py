@@ -175,7 +175,7 @@ def run_process(cmd: list[str], cwd: Path, env: dict[str, str] | None,
     code = 127
     if not reason:
         try:
-            process = subprocess.Popen(cmd, cwd=cwd, env=env, stdout=subprocess.PIPE,
+            process = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                                        stderr=subprocess.PIPE, start_new_session=True,
                                        text=True, errors="replace")
         except OSError as exc:
