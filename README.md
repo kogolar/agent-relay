@@ -15,6 +15,10 @@ Relay was called Model Orchestrator before. See [ADR-0016](docs/adr/0016-rename-
 
 A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
 
+## Documentation
+
+Read the full [Relay user guide](skills/agent-relay/GUIDE.md). It explains how Relay works, how to start a job from VS Code and from the terminal, each dashboard tab, every dashboard setting and VS Code extension setting, and which setting takes precedence. The live dashboard shows the same guide in its **Guide** tab.
+
 **Not only for Antigravity.** The runner is a standalone Python CLI. Claude Code and Codex CLI users can install the skill with `./install.sh --all-clis` and route work across the CLIs that are signed in. See [Working Outside Antigravity](#working-outside-antigravity-backup-orchestrator-mode).
 
 ## Economy defaults

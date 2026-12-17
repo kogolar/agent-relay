@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- The dashboard has a **Guide** tab with the full Relay user guide. The extension package includes the guide.
+- The descriptions of **Max Attempts**, **Max Job Cost Usd** and **Preferred Model** now say that an empty value uses the dashboard settings.
+
 ## 1.2.0
 
 - The Jobs view shows worktree steps under the workspace folder that started them.

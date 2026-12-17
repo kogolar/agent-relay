@@ -6,6 +6,8 @@ You decide which agents can receive the task. You see the plan before anything r
 
 ![The Relay Jobs view with a finished job, its attempt and changed files, and the diff of a changed file](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
 
+For the full documentation, read the [Relay user guide](https://github.com/kogolar/agent-relay/blob/main/skills/agent-relay/GUIDE.md). The dashboard also shows it in its **Guide** tab.
+
 ## What you can do
 
 - **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
@@ -132,11 +134,11 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 |---|---|---|
 | **Providers** | Claude, Codex | The agents that are selected first for a new job. |
 | **Task Type** | `coding` | The kind of work. The router uses it to select the model. |
-| **Max Attempts** | runner default | The number of tries: 1, 2, or 3. A failed check starts the next try. |
-| **Max Job Cost Usd** | no limit | The cost limit for each job, in US dollars. Only your user settings can set it, so a project cannot remove your limit. |
+| **Max Attempts** | empty | The number of tries: 1, 2, or 3. A failed check starts the next try. Empty uses **Dispatch attempts** from the dashboard settings, or 1. |
+| **Max Job Cost Usd** | empty | The cost limit for each job, in US dollars. Empty uses **Job cost limit (USD)** from the dashboard settings, or no limit. Only your user settings can set it, so a project cannot remove your limit. |
 | **Attempt Timeout Minutes** | runner default | The time limit for each try, in minutes. Empty uses the timeout saved in the dashboard settings, or 120 minutes. |
-| **Preferred Model** | router choice | The model that the router tries first, for example `claude-sonnet-5-5`. |
-| **Preferred Effort** | router choice | The reasoning effort for the preferred model. |
+| **Preferred Model** | empty | The model that the router tries first, for example `claude-sonnet-5-5`. Empty uses the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence. |
+| **Preferred Effort** | empty | The reasoning effort for the preferred model. It applies only when **Preferred Model** is set. |
 | **Host Provider** | none | The agent that you use at the same time as Relay, for example Claude Code in VS Code. Relay keeps part of its quota for you. See [Protect the quota of your own agent](#protect-the-quota-of-your-own-agent). Only your user settings can set it. |
 | **Host Reserve Percent** | empty | The part of each host quota window that Relay does not use. Empty uses the reserve saved in the dashboard settings, or 20%. Only your user settings can set it. |
 | **Allow Unknown Host Quota** | off | Let Relay use the host provider when it cannot read the host's quota. Only your user settings can set it. |
@@ -155,7 +157,7 @@ You can use an agent yourself while Relay runs jobs, for example Claude Code in 
 | `claude` | Relay prefers the other agents. Claude Code does not report its quota, so Relay does not use Claude. To let Relay use Claude anyway, select **Allow Unknown Host Quota**. Then Relay cannot keep the reserve. |
 | `gemini` | You also use Gemini in Antigravity. Relay prefers the other agents. In VS Code, Relay sends work to Gemini through `agy` only while more than **Host Reserve Percent** of each Gemini quota window is left. If the Gemini quota is unknown, select **Allow Unknown Host Quota**. When the extension runs in the Antigravity editor, Relay does not use `agy`, because Antigravity runs Gemini itself. |
 
-The extension settings take precedence over the dashboard settings and the environment variable. The plan shows the host provider and the reserve that the job uses, from all three sources. Relay checks the quota when the job starts, so the plan can show a model that the job then skips.
+The extension settings take precedence over the dashboard settings and the environment variable. An empty extension setting sends nothing, so the dashboard setting or the built-in default applies. For every setting, see [Which setting wins](https://github.com/kogolar/agent-relay/blob/main/skills/agent-relay/GUIDE.md#which-setting-wins) in the user guide. The plan shows the host provider and the reserve that the job uses, from all three sources. Relay checks the quota when the job starts, so the plan can show a model that the job then skips.
 
 ## Privacy and safety
 

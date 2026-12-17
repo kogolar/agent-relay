@@ -123,14 +123,14 @@
           "type": ["integer", "null"],
           "default": null,
           "enum": [null, 1, 2, 3],
-          "markdownDescription": "The number of tries for each job: 1, 2, or 3. When the check command fails, Relay starts the next try. Leave it empty to use the runner default."
+          "markdownDescription": "The number of tries for each job: 1, 2, or 3. When the check command fails, Relay starts the next try. Leave it empty to use **Dispatch attempts** from the dashboard settings, or 1."
         },
         "agentRelay.maxJobCostUsd": {
           "type": ["number", "null"],
           "default": null,
           "exclusiveMinimum": 0,
           "scope": "application",
-          "markdownDescription": "The cost limit for each job, in US dollars. Leave it empty for no limit. Only your user settings can set it, so a workspace cannot remove your limit."
+          "markdownDescription": "The cost limit for each job, in US dollars. Leave it empty to use **Job cost limit (USD)** from the dashboard settings, or no limit. Only your user settings can set it, so a workspace cannot remove your limit."
         },
         "agentRelay.attemptTimeoutMinutes": {
             "type": [
@@ -144,7 +144,7 @@
         "agentRelay.preferredModel": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model that the router tries first, for example `claude-sonnet-5-5`. The router uses it only when it passes the routing and quota checks. Leave it empty to let the router choose."
+          "markdownDescription": "The model that the router tries first, for example `claude-sonnet-5-5`. The router uses it only when it passes the routing and quota checks. Leave it empty to use the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence over this setting."
         },
         "agentRelay.preferredEffort": {
           "type": "string",
