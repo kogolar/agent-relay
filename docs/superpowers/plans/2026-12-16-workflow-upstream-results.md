@@ -334,9 +334,9 @@ Start phase 2 only after phase 1 is merged.
 - Live detail **Workflow** list adds: Starts from (step link), Base commit, Input commit and Snapshot (first 12 characters, with the full ID in `title`), Started in (`origin_cwd`).
 - Terminal dashboard and HTML snapshot add the same commit IDs (first 12 characters). The HTML snapshot still shows no paths.
 
-- [ ] **Step 1: Write the failing tests.** `test_dashboards_show_commit_fields_without_verify_args` (live JSON, terminal text and HTML snapshot).
-- [ ] **Step 2: Run, implement, run again.** Expected: PASS.
-- [ ] **Step 3: Commit** `Show workflow snapshots in the dashboards`.
+- [x] **Step 1: Write the failing tests.** `test_dashboards_show_commit_fields_without_verify_args` (live JSON, terminal text and HTML snapshot).
+- [x] **Step 2: Run, implement, run again.** Expected: PASS.
+- [x] **Step 3: Commit** `Show workflow snapshots in the dashboards`.
 
 ### Task 14: VS Code extension support for worktree steps
 
