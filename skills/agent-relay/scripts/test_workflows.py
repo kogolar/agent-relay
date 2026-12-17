@@ -4,6 +4,7 @@ from http.client import HTTPConnection
 import io
 import json
 from pathlib import Path
+import subprocess
 import sys
 from threading import Thread
 from unittest.mock import patch
@@ -31,6 +32,13 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def dispatch(self, code: str = "pass") -> list[str]:
         return ["--task-type", "coding", "--allow-provider", "claude", "--prompt", "fixture",
                 "--cwd", str(self.repo), "--verify-json", json.dumps([sys.executable, "-c", code])]
+
+    def advance_head(self) -> None:
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "-m", "advance HEAD")
+
+    def head(self, cwd: Path) -> str:
+        return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
 
     def test_saved_settings_apply_to_cli_with_explicit_overrides(self) -> None:
         settings.save({"--allow-provider": ["claude", "codex"], "--host-provider": "codex",
@@ -199,6 +207,29 @@ class WorkflowTests(test_execution.ExecutionFixture):
             self.cli(*args, "--suite", self.manifest(suite), expected=2)
         self.assertFalse(self.cache.exists())
 
+    def test_benchmark_commit_still_applies(self) -> None:
+        base = self.head(self.repo)
+        run = oj.execute_subprocess
+
+        def move_head_after_first_worker(command, cwd, **kwargs):
+            result = run(command, cwd, **kwargs)
+            if kwargs.get("mark_as_worker") and self.head(self.repo) == base:
+                self.advance_head()
+            return result
+
+        cases = [{"prompt": f"case {i}", "verify": ["true"]} for i in range(2)]
+        with patch.object(oj, "execute_subprocess", side_effect=move_head_after_first_worker):
+            report = self.cli("benchmark", "--task-type", "coding", "--allow-provider", "claude",
+                              "--models", "claude-sonnet-5-5", "--efforts", "medium", "--suite", self.manifest(cases),
+                              "--cwd", str(self.repo), "--execute")
+        self.assertNotEqual(self.head(self.repo), base)
+        self.assertEqual(report["commit"], base)
+        self.assertEqual(len(report["trials"]), 2)
+        for trial in report["trials"]:
+            self.assertTrue(trial["verified"])
+            self.assertEqual(self.head(Path(trial["cwd"])), base)
+            self.assertEqual(oj.load_job(trial["job_id"])["benchmark_commit"], base)
+
     def test_performance_includes_supervisor_decision(self) -> None:
         result = self.cli("dispatch", *self.dispatch())
         self.assertIsNone(self.cli("performance")[0]["acceptance_rate"])
@@ -271,11 +302,78 @@ class WorkflowTests(test_execution.ExecutionFixture):
             with self.subTest(consumer=consumer):
                 self.reject_specs([{"id": "a"}, {"id": "b", **consumer}], message)
 
-    def test_phase_two_fields_are_rejected(self) -> None:
-        for field in ({"base_from": "a"}, {"verify": ["true"]}):
-            with self.subTest(field=field):
-                self.reject_specs([{"id": "a"}, {"id": "b", "depends_on": ["a"], **field}],
-                                  "base_from and verify need runner 1.4.0.")
+    def test_base_from_rules(self) -> None:
+        self.git("init", str(self.repo.parent / "other"))
+        producer = {"id": "a", "worktree": "producer", "verify": ["true"]}
+        consumer = {"id": "b", "worktree": "consumer", "depends_on": ["a"], "base_from": "a"}
+        checks = (
+            ("missing dependency", {}, {"depends_on": []}, "depends_on"),
+            ("indirect dependency", {}, {"depends_on": ["c"]}, "depends_on"),
+            ("multiple bases", {}, {"base_from": ["a"]}, "base_from of b must be a job ID"),
+            ("null base", {}, {"base_from": None}, "base_from of b must be a job ID"),
+            ("consumer worktree", {}, {"worktree": None}, "Job b needs a worktree label"),
+            ("producer worktree", {"worktree": None}, {}, "Job a needs a worktree label"),
+            ("different repositories", {}, {"cwd": str(self.repo.parent / "other")}, "same Git repository"),
+            ("outside Git", {"cwd": str(self.repo.parent)}, {"cwd": str(self.repo.parent)}, "same Git repository"),
+            ("producer resume", {"resume": "local"}, {}, "Job a cannot use resume"),
+            ("consumer resume", {}, {"resume": "local"}, "Job b cannot use resume"),
+            ("producer flags", {"extra_args": ["--output-format=text"]}, {}, "--output-format=text"),
+            ("consumer flags", {}, {"provider": "codex", "extra_args": ["resume", "local"]}, "resume"),
+        )
+        for name, producer_changes, consumer_changes, message in checks:
+            with self.subTest(rule=name):
+                self.reject_specs([{**producer, **producer_changes}, {**consumer, **consumer_changes},
+                                   {"id": "c", "depends_on": ["a"]}], message)
+        with self.subTest(rule="missing check"):
+            self.reject_specs([{"id": "a", "worktree": "producer"}, consumer], "Job a needs verify")
+        for argv in (None, "true", [], [False], [""], ["  "], ["bad\0arg"]):
+            with self.subTest(verify=argv):
+                self.reject_specs([{**producer, "verify": argv}, consumer], "non-empty JSON array")
+        with self.subTest(rule="standalone verify worktree"):
+            self.reject_specs([{"id": "a", "verify": ["true"]}], "Job a needs a worktree label")
+        with self.subTest(rule="standalone verify flags"):
+            self.reject_specs([{**producer, "extra_args": ["--continue"]}], "--continue")
+        with self.subTest(rule="valid linked worktree"):
+            linked = self.repo.parent / "linked"
+            self.git("worktree", "add", "--detach", str(linked))
+            report = self.parallel([producer, {**consumer, "cwd": str(linked)}], "--dry-run")
+            self.assertEqual(len(report["jobs"]), 2)
+            self.assertFalse(self.cache.exists())
+
+    def test_worktrees_start_at_one_base_commit_per_repository(self) -> None:
+        base = self.head(self.repo)
+        linked = self.repo.parent / "linked"
+        self.git("worktree", "add", "--detach", str(linked))
+        self.git("-C", str(linked), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "-m", "linked worktree commit")
+        self.assertNotEqual(base, self.head(linked))
+        other = self.repo.parent / "other"
+        self.git("init", str(other))
+        self.git("-C", str(other), "-c", "user.name=Test", "-c", "user.email=test@example.com",
+                 "commit", "--allow-empty", "-m", "other repository")
+        other_base = self.head(other)
+        self.assertNotEqual(base, other_base)
+        run = oj.execute_subprocess
+
+        def move_head_during_first_step(command, cwd, **kwargs):
+            if cwd.name.startswith("first-"):
+                self.advance_head()
+            return run(command, cwd, **kwargs)
+
+        specs = [{"id": "first", "worktree": "first"},
+                 {"id": "second", "worktree": "second", "depends_on": ["first"]},
+                 {"id": "linked", "worktree": "linked", "cwd": str(linked), "depends_on": ["first"]},
+                 {"id": "other", "worktree": "other", "cwd": str(other)}]
+        with patch.object(oj, "execute_subprocess", side_effect=move_head_during_first_step):
+            report = self.parallel(specs, "--max-workers", "1")
+        self.assertNotEqual(self.head(self.repo), base)
+        for entry in report["jobs"]:
+            with self.subTest(step=entry["id"]):
+                expected = other_base if entry["id"] == "other" else base
+                self.assertEqual(self.head(Path(entry["cwd"])), expected)
+                job = oj.load_job(entry["job_id"])
+                self.assertEqual(job["base_commit"], expected)
+                self.assertEqual(job["input_commit"], expected)
 
     def test_producer_and_consumer_reject_continuation_and_output_flags(self) -> None:
         forms = [("claude", [flag]) for flag in (

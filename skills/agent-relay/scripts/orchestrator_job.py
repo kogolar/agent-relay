@@ -23,8 +23,9 @@ import dashboard
 import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
-from workflow import (CONTEXT_LIMIT, BaselineStopped, check_summary, compare_checks, compose_prompt,
-                      dependencies, producers, read_manifest, render_context, result_sources, schedule, with_context)
+from workflow import (CONTEXT_LIMIT, BaselineStopped, base_sources, check_summary, compare_checks, compose_prompt,
+                      dependencies, producers, read_manifest, render_context, repository_key, result_sources,
+                      schedule, with_context)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
@@ -52,7 +53,7 @@ from worker_output import (
 )
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
-from verification import attempt_record, metrics_report, save_metrics, verification_command
+from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
     CAPABILITIES, POLICIES, REVIEWS, RISKS, capabilities, require_features,
@@ -1443,6 +1444,7 @@ def execute_single_run(
     lean: bool,
     include_default_guardrails: bool,
     worktree: str | bool | None = None,
+    commit: str = "HEAD",
     add_dirs: list[str] | None = None,
     restricted: bool = False,
     resume: str | None = None,
@@ -1564,8 +1566,7 @@ def execute_single_run(
         if worktree:
             if resume or continue_last:
                 raise ValueError("Resume in the existing worktree.")
-            commit = job.data.get("benchmark_commit") if job else None
-            cwd = prepare_tree(cwd, worktree, dry_run, commit=commit or "HEAD")
+            cwd = prepare_tree(cwd, worktree, dry_run, commit=commit)
             worktree = None
 
         skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
@@ -2141,6 +2142,36 @@ def cmd_bg(args: argparse.Namespace) -> int:
     return 0 if effective_ok else int(result["returncode"] or 1)
 
 
+def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace) -> None:
+    graph = dependencies(specs)
+    bases = base_sources(specs, graph)
+    producing = set(bases.values())
+    involved = producing | bases.keys()
+    repositories: dict[str, Path | None] = {}
+    for key, spec in zip(graph, specs):
+        verifies = "verify" in spec
+        if key not in involved and not verifies:
+            continue
+        label = spec.get("worktree")
+        if label is not True and not (isinstance(label, str) and label.strip()):
+            raise ValueError(f"Job {key} needs a worktree label.")
+        if key in producing and not verifies:
+            raise ValueError(f"Job {key} needs verify to provide a base.")
+        if verifies:
+            verification_arguments(spec["verify"], field=f"verify of {key}")
+        if key in involved and spec.get("resume"):
+            raise ValueError(f"Job {key} cannot use resume with base_from.")
+        provider = validate_provider(str(spec.get("provider") or args.provider))
+        flags = continuation_or_output_flags(provider, normalize_str_list(spec.get("extra_args")))
+        if flags:
+            raise ValueError(f"Job {key} must remove these extra_args: {', '.join(flags)}")
+        if key in involved:
+            repositories[key] = repository_key(resolve_dir(spec.get("cwd") or args.default_cwd))
+    for key, source in bases.items():
+        if repositories[key] is None or repositories[key] != repositories[source]:
+            raise ValueError(f"Job {key} and its base_from job {source} must use the same Git repository.")
+
+
 def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
     if bool(args.jobs_file) == bool(args.jobs_json):
         raise ValueError("Provide exactly one of --jobs-file or --jobs-json.")
@@ -2164,12 +2195,12 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
             raise ValueError(f"Job at index {idx} needs an integer timeout.")
         validate_positive(item.get("timeout"), "timeout")
         validate_positive(item.get("max_budget_usd"), "max_budget_usd")
-        if "base_from" in item or "verify" in item:
-            raise ValueError("base_from and verify need runner 1.4.0.")
         if not item.get("prompt") and not item.get("prompt_file") and not item.get("resume"):
             raise ValueError(
                 f"Job at index {idx} must include 'prompt', 'prompt_file', or 'resume'."
             )
+    if any("base_from" in item or "verify" in item for item in data):
+        check_base_jobs(data, args)
     return data
 
 
@@ -2251,8 +2282,19 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             }
         )
 
+    base_commits: dict[Path, str] = {}
     queues: dict[Path, threading.Lock] = {}
     for plan in plans:
+        if plan["worktree"]:
+            repo = repository_key(plan["cwd"])
+            if repo is not None:
+                if repo not in base_commits:
+                    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=plan["cwd"],
+                                          capture_output=True, text=True, timeout=10)
+                    if head.returncode:
+                        raise RuntimeError(f"Cannot read HEAD in {plan['cwd']}. {head.stderr.strip()}")
+                    base_commits[repo] = head.stdout.strip()
+                plan["base_commit"] = plan["input_commit"] = base_commits[repo]
         # A planned step can become interrupted before execute_single_run restores its policy.
         saved = session_settings(plan["provider"], plan["resume"])
         plan["host_reserve"], plan["allowed"] = restore_policy(saved, args.host_reserve)
@@ -2282,6 +2324,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             lean=plan["lean"],
             include_default_guardrails=plan["include_default_guardrails"],
             worktree=plan["worktree"],
+            commit=plan.get("input_commit", "HEAD"),
             add_dirs=plan["add_dirs"],
             restricted=plan["restricted"],
             resume=plan["resume"],
@@ -2472,6 +2515,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                       required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
             if plan["worktree"]:
                 job.data["origin_cwd"] = cwd
+            if "base_commit" in plan:
+                job.data.update(base_commit=plan["base_commit"], input_commit=plan["input_commit"])
             if plan["result_schema"]:
                 plan["result_sink"] = {}
             stacks[job.key] = controller.enter_context(ExitStack())
@@ -2839,12 +2884,13 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                    "baseline": args.baseline, "routing_policy": args.routing_policy, "risk": args.risk,
                    "limits": limits, "max_job_seconds": args.max_job_seconds,
                    **policy_fields(args.host_reserve, args.allow_provider)}
+    benchmark_commit = getattr(args, "benchmark_commit", None)
     job = Job(task=args.task_type, author=args.author_provider, complexity=args.complexity,
               restricted=args.restricted or args.task_type in REVIEWS, cwd=str(cwd),
               plan=plan, selection=args.selection, limits=limits, max_job_seconds=args.max_job_seconds,
               risk=args.risk, routing_policy=args.routing_policy, required=args.require_capability,
               benchmark_id=args.benchmark_id, record_metrics=args.record_metrics,
-              benchmark_commit=getattr(args, "benchmark_commit", None),
+              benchmark_commit=benchmark_commit,
               parent_job=getattr(args, "parent_job", None), **policy_fields(args.host_reserve, args.allow_provider))
     job.start = started
     attempts: list[dict[str, Any]] = []
@@ -2877,6 +2923,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     risk=args.risk, policy=args.routing_policy, required=args.require_capability,
                     resume=resume, skills=[] if resume else args.skill, allow_claude_only_skill=False, lean=True,
                     worktree=args.worktree if not attempts else None,
+                    commit=benchmark_commit or "HEAD",
                     baseline_command=verify if args.baseline and not attempts else None,
                     route_quota=quota_reads.get(provider) if not attempts else None,
                     host_reserve=args.host_reserve, allowed=args.allow_provider, job=job,

@@ -4,8 +4,10 @@ from __future__ import annotations
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from graphlib import TopologicalSorter
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 from typing import Any, Callable
 
 from verification import check_failure
@@ -89,6 +91,31 @@ def result_sources(specs: list[dict[str, Any]], graph: dict[str, list[str]]) -> 
             raise ValueError(f"Each results_from ID of {key} must be another job in its depends_on.")
         sources[key] = list(dict.fromkeys(listed))
     return sources
+
+
+def base_sources(specs: list[dict[str, Any]], graph: dict[str, list[str]]) -> dict[str, str]:
+    sources: dict[str, str] = {}
+    for key, spec in zip(graph, specs):
+        if "base_from" not in spec:
+            continue
+        source = spec["base_from"]
+        if not isinstance(source, str):
+            raise ValueError(f"base_from of {key} must be a job ID.")
+        if source not in graph[key]:
+            raise ValueError(f"base_from of {key} must be a job in its depends_on.")
+        sources[key] = source
+    return sources
+
+
+def repository_key(cwd: Path) -> Path | None:
+    result = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=cwd,
+                            capture_output=True, timeout=10, env={**os.environ, "LC_ALL": "C"})
+    if result.returncode:
+        if result.stderr.startswith(b"fatal: not a git repository"):
+            return None
+        detail = result.stderr.decode(errors="replace").strip()
+        raise RuntimeError(f"Cannot find the Git repository for {cwd}. {detail}")
+    return (cwd / os.fsdecode(result.stdout.removesuffix(b"\n"))).resolve()
 
 
 def producers(sources: dict[str, list[str]]) -> set[str]:

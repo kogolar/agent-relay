@@ -74,11 +74,14 @@ def budget_stop(attempts: list[dict[str, Any]], limits: dict[str, float]) -> str
 
 
 def verification_command(raw: str) -> list[str]:
-    argv = json.loads(raw)
+    return verification_arguments(json.loads(raw), field="--verify-json")
+
+
+def verification_arguments(argv: object, *, field: str) -> list[str]:
     if not isinstance(argv, list) or not argv or not all(
         isinstance(arg, str) and arg.strip() and "\0" not in arg for arg in argv
     ):
-        raise ValueError("--verify-json requires a non-empty JSON array of command arguments.")
+        raise ValueError(f"{field} requires a non-empty JSON array of command arguments.")
     return argv
 
 
