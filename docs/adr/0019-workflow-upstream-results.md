@@ -54,4 +54,6 @@ The runner already controls the order of the jobs and the context limit. A fixed
 - An extension older than this change shows a `skipped` job with the error icon.
 - If the controller stops, the results in memory are lost. Steps that did not start become `interrupted`. The runner never runs them again automatically.
 - A workflow budget is a separate decision.
+- Real run on 2026-12-17 with runner 1.3.0: read-only producers on Claude (`claude-haiku-5-5`), Codex (`gpt-6-luna`) and agy (`gemini-4-hydrogen`) all gave `result_status: valid`. The consumer got all three results (1,761 characters). No producer result appeared in the printed output, the `--out-dir` meta files or the job records.
+- The runner cannot read Claude quota. With a Claude host, a Claude step therefore stops before launch with `provider_stopped`, and its consumers skip with `result_missing`. Add `--allow-unknown-host-quota` to approve shared use.
 - **Rollback**: Remove `results_from` from the jobs files and go back to runner 1.2.0. Old runners ignore the new record fields and the `skipped` status.
