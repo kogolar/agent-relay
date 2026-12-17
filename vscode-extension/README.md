@@ -87,9 +87,12 @@ Each job in the **Relay Jobs** view has an icon:
 | Cross | rejected | You rejected the result in the dashboard. |
 | Slash | cancelled | The job was stopped. |
 | Warning | quota blocked, rate limited | The agent reached a usage limit. Try again later or permit another agent. |
+| Skip | skipped | The workflow step did not start. Check the skip reason. |
 | Error | failed, authentication required, budget blocked, timed out | The job stopped with a problem. Open the logs. See [Troubleshooting](#troubleshooting). |
 
 Expand a job to see its attempts and the changed files.
+
+For a step from `parallel`, the job details show the short workflow ID, the exact step ID, the prerequisites, the result sources and the result status. The upstream size shows the character count and an estimate of the token count. A skipped step shows the skip reason and any steps that blocked it. You cannot recover or retry a skipped step. Run the workflow again.
 
 The buttons on a job:
 

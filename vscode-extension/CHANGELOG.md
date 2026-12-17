@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.1.0
+
+- The Jobs view shows workflow IDs, exact step IDs, prerequisites, result status, upstream size and skip reasons.
+- A skipped step has its own icon. Run the workflow again to run a skipped step.
+- The extension includes runner 1.3.0.
+
 ## 1.0.2
 
 - With **Host Provider** set to `gemini`, Relay now sends work to Gemini through `agy` in VS Code. It uses Gemini only while more than **Host Reserve Percent** of each Gemini quota window is left. In the Antigravity editor, Relay still does not use `agy`.
