@@ -223,6 +223,7 @@ function dispatchArgs(command, cwd, providers, verify, options = {}) {
     const flags = [];
     if (options.maxAttempts !== undefined) flags.push('--max-attempts', String(options.maxAttempts));
     if (options.maxCostUsd !== undefined) flags.push('--max-job-cost-usd', String(options.maxCostUsd));
+    if (options.attemptTimeoutMinutes !== undefined) flags.push('--timeout', String(options.attemptTimeoutMinutes * 60));
     if (options.preferredModel) {
         flags.push('--preferred-model', options.preferredModel);
         if (options.preferredEffort) flags.push('--preferred-effort', options.preferredEffort);

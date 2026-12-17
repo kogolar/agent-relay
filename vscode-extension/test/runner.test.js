@@ -104,6 +104,14 @@ test('adds job options as runner flags before the prompt', () => {
     assert.ok(!dispatchArgs('plan', '/w', ['claude'], ['make'], { preferredEffort: 'max' }).includes('--preferred-effort'));
 });
 
+test('sends the attempt timeout to the runner in seconds', () => {
+    const { dispatchArgs } = require('../runner');
+    const args = dispatchArgs('dispatch', '/w', ['claude'], ['make'], { taskType: 'coding', attemptTimeoutMinutes: 180 });
+    assert.deepEqual(args.slice(args.indexOf('--timeout'), args.indexOf('--timeout') + 2), ['--timeout', '10800']);
+    assert.ok(!dispatchArgs('dispatch', '/w', ['claude'], ['make'], { taskType: 'coding' }).includes('--timeout'),
+        'without the setting, the runner keeps the dashboard setting or its default');
+});
+
 test('adds the host provider and its reserve as runner flags', () => {
     const { dispatchArgs } = require('../runner');
     assert.deepEqual(dispatchArgs('plan', '/w', ['codex'], ['make'], {

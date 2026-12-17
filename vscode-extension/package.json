@@ -129,6 +129,15 @@
           "scope": "application",
           "markdownDescription": "The cost limit for each job, in US dollars. Leave it empty for no limit. Only your user settings can set it, so a workspace cannot remove your limit."
         },
+        "agentRelay.attemptTimeoutMinutes": {
+            "type": [
+                "integer",
+                "null"
+            ],
+            "default": null,
+            "minimum": 1,
+            "markdownDescription": "The time limit for each try of a job, in minutes. Leave it empty to use the timeout saved in the dashboard settings, or the runner default of 120 minutes."
+        },
         "agentRelay.preferredModel": {
           "type": "string",
           "default": "",

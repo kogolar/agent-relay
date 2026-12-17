@@ -525,5 +525,22 @@ class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
                 self.assertEqual(rep2["selected"]["model"], "claude-sonnet-5-5")
 
 
+class DispatchTimeoutDefaultTests(unittest.TestCase):
+    # A plan of several tasks needs more than the old 15 minutes for one attempt.
+    def test_dispatch_attempt_gets_two_hours_by_default(self) -> None:
+        for command in ("dispatch", "plan"):
+            args = oj.build_parser().parse_args([command, "--task-type", "coding", "--allow-provider", "claude",
+                                                 "--verify-json", '["true"]', "--prompt", "x"])
+            self.assertEqual(args.timeout, 7200, command)
+
+    def test_dashboard_shows_the_default_and_accepts_a_change(self) -> None:
+        import orchestrator_settings
+        field = next(item for item in orchestrator_settings.view()["fields"] if item["name"] == "--timeout")
+        self.assertEqual(field["default_label"], "7200 (2 hours)")
+        self.assertEqual(orchestrator_settings.validate({"--timeout": 10800}), {"--timeout": 10800})
+        with self.assertRaises(ValueError):
+            orchestrator_settings.validate({"--timeout": 0})
+
+
 if __name__ == "__main__":
     unittest.main()

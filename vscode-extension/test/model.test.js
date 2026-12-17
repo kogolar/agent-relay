@@ -115,6 +115,18 @@ test('validates job options from settings', () => {
     assert.throws(() => model.normalizeOptions({ preferredModel: 'm', preferredEffort: 'low' }, tasks), /Preferred Effort/);
 });
 
+test('validates the attempt timeout in minutes', () => {
+    const tasks = ['coding'];
+    assert.deepEqual(model.normalizeOptions({ attemptTimeoutMinutes: 180 }, tasks), { taskType: 'coding', attemptTimeoutMinutes: 180 });
+    assert.deepEqual(model.normalizeOptions({ attemptTimeoutMinutes: null }, tasks), { taskType: 'coding' },
+        'an empty setting keeps the runner default or the dashboard setting');
+    for (const minutes of [0, -5, 1.5, Number.NaN, '60']) {
+        assert.throws(() => model.normalizeOptions({ attemptTimeoutMinutes: minutes }, tasks), /Attempt Timeout Minutes/);
+    }
+    assert.ok(model.describeOptions({ taskType: 'coding' }).includes('Attempt timeout: runner default'));
+    assert.ok(model.describeOptions({ taskType: 'coding', attemptTimeoutMinutes: 90 }).includes('Attempt timeout: 90 minutes'));
+});
+
 test('validates the host provider and its quota reserve', () => {
     const tasks = ['coding'];
     assert.deepEqual(model.normalizeOptions({ hostProvider: '', hostReservePercent: 50, allowUnknownHostQuota: true }, tasks),

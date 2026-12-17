@@ -507,7 +507,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--gemini-model": "gemini-4-neon",
                     "--gemini-effort": "Medium",
                     "--max-attempts": "1",
-                    "--timeout": "900",
+                    "--timeout": "7200 (2 hours)",
                     "--max-job-seconds": "No limit",
                     "--max-input-tokens": "No limit",
                     "--max-output-tokens": "No limit",

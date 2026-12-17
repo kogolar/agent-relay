@@ -46,6 +46,7 @@ function settingsOptions(catalog, runner) {
         taskType: settings.get('taskType'),
         maxAttempts: settings.get('maxAttempts'),
         maxCostUsd: settings.get('maxJobCostUsd'),
+        attemptTimeoutMinutes: settings.get('attemptTimeoutMinutes'),
         preferredModel: settings.get('preferredModel'),
         preferredEffort: settings.get('preferredEffort'),
         hostProvider: settings.get('hostProvider'),
@@ -211,6 +212,10 @@ async function editOptions(options, catalog, runner, providers) {
                 label: 'Max job cost (USD)', key: 'maxCostUsd',
                 description: current.maxCostUsd === undefined ? 'no limit' : `$${current.maxCostUsd}`,
             },
+            {
+                label: 'Attempt timeout (minutes)', key: 'attemptTimeoutMinutes',
+                description: current.attemptTimeoutMinutes === undefined ? 'runner default' : `${current.attemptTimeoutMinutes} minutes`,
+            },
             { label: 'Preferred model', description: current.preferredModel ?? 'router choice', key: 'preferredModel' },
             ...(current.preferredModel
                 ? [{ label: 'Preferred effort', description: current.preferredEffort ?? 'model default', key: 'preferredEffort' }]
@@ -242,6 +247,15 @@ async function editOptions(options, catalog, runner, providers) {
                     ? undefined : 'Enter a positive number, or leave it empty.',
             });
             if (cost !== undefined) current.maxCostUsd = cost.trim() ? Number(cost) : undefined;
+        } else if (choice.key === 'attemptTimeoutMinutes') {
+            const minutes = await vscode.window.showInputBox({
+                title: 'Attempt timeout (minutes)',
+                prompt: 'The time limit for each try. Leave empty to use the dashboard setting or the runner default of 120 minutes.',
+                value: current.attemptTimeoutMinutes === undefined ? '' : String(current.attemptTimeoutMinutes),
+                validateInput: value => !value.trim() || (Number.isInteger(Number(value)) && Number(value) >= 1)
+                    ? undefined : 'Enter a whole number of 1 or more, or leave it empty.',
+            });
+            if (minutes !== undefined) current.attemptTimeoutMinutes = minutes.trim() ? Number(minutes) : undefined;
         } else if (choice.key === 'preferredModel') {
             models ??= await modelCatalog(runner);
             const picked = await vscode.window.showQuickPick([
