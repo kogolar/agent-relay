@@ -243,7 +243,7 @@
 - [x] **Step 2: Run** the Python suite, `npm --prefix vscode-extension test`, `npm --prefix vscode-extension run check-package` and `bash -n install.sh`. Expected: PASS.
 - [x] **Step 3: Real run (ask the user first, because it uses quota).** One `parallel` file: a Claude producer, a Codex producer and an agy producer, then one consumer with `results_from` for all three. All read-only (`restricted: true`). Record for each provider whether `result_status` is `valid`. If agy is not `valid`, write that in the PR and in ADR-0019's Consequences. The host validator still protects the consumer.
 - [x] **Step 4: Commit** `Document upstream results and release runner 1.3.0`. Then a separate commit `Release the VS Code extension 1.1.0`.
-- [ ] **Step 5: Release (ask the user first).** Push the tag `vscode-v1.1.0` (CONTRIBUTING.md, "Release it"). The workflow builds the `.vsix` file. The upload to the Marketplace is a manual step for the user.
+- [x] **Step 5: Release (ask the user first).** Replaced by `vscode-v1.2.0` (Task 15): the user chose to ship phase 1 and phase 2 together, so 1.1.0 was not published. Original step: push the tag `vscode-v1.1.0` (CONTRIBUTING.md, "Release it"). The workflow builds the `.vsix` file. The upload to the Marketplace is a manual step for the user.
 
 ---
 
