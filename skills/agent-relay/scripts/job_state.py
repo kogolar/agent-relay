@@ -19,6 +19,7 @@ from uuid import uuid4
 from runtime_state import RUNNER_VERSION, atomic_json, get_cache_dir
 
 ACTIVE = {"planned", "running", "verifying", "retry_pending"}
+SKIPPED = "skipped"
 
 
 def record_activity(data: dict[str, Any]) -> None:

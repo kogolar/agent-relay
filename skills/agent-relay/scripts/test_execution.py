@@ -184,6 +184,13 @@ class ProducerResultTests(ExecutionFixture):
     def test_claude_structured_output_is_valid(self) -> None:
         self.assert_valid(*self.produce("claude", self.claude_output(structured_output=self.RESULT)))
 
+    def test_reused_sink_drops_previous_result(self) -> None:
+        sink = {"result": self.RESULT}
+        oj.execute_single_run(provider="claude", cwd=self.repo, prompt="edit", model=None, effort="medium",
+                              skills=[], allow_claude_only_skill=False, lean=True, include_default_guardrails=False,
+                              result_schema=True, result_sink=sink)
+        self.assertNotIn("result", sink)
+
     def test_codex_final_message_json_is_valid(self) -> None:
         self.assert_valid(*self.produce("codex", self.codex_output("I start now.", json.dumps(self.RESULT))))
 
@@ -459,6 +466,7 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual(result["succeeded"], 1)
         self.assertEqual(result["rate_limited_jobs"][0]["failure_stage"], "before_start")
         self.assertTrue(result["jobs"][0]["skipped"])
+        self.assertEqual(oj.load_job(result["jobs"][0]["job_id"])["stop_reason"], "provider_stopped")
         self.assertFalse((self.repo / "codex-started").exists())
 
     def test_route_skips_exhausted_antigravity_gemini_pool(self) -> None:
@@ -687,7 +695,8 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual(result["jobs_without_cost"], 0)
         self.assertTrue(all("stdout" not in job for job in result["jobs"]))
         self.assertEqual(metrics_report()[0]["attempts"], 2)
-        entries = [(0, {"provider": "claude", "ok": True, "total_cost_usd": value})
+        entries = [(0, {"provider": "claude", "ok": True, "total_cost_usd": value, "usage": None,
+                        "model": "claude-sonnet-5-5", "effort": "medium", "duration_sec": 0.1})
                    for value in (0.2, None)]
         with patch.object(oj, "execute_single_run", side_effect=entries):
             mixed = self.cli("parallel", "--jobs-json", json.dumps(jobs))

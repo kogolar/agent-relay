@@ -1,4 +1,6 @@
 """Supervisor tests use the same local providers as the execution suite."""
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 from pathlib import Path
 import subprocess
@@ -79,6 +81,20 @@ class SupervisorTests(test_execution.ExecutionFixture):
         self.assertEqual(result["succeeded"], 2)
         self.assertEqual(len({j["job_id"] for j in result["jobs"]}), 2)
 
+    def test_same_checkout_steps_do_not_deadlock(self) -> None:
+        jobs = [{"id": "a", "prompt": "edit"}, {"id": "b", "prompt": "edit", "depends_on": ["a"]}]
+        result = subprocess.run([sys.executable, oj.__file__, "parallel", "--max-workers", "2",
+                                 "--provider", "claude", "--default-cwd", str(self.repo),
+                                 "--jobs-json", json.dumps(jobs)], timeout=10, text=True, capture_output=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)["succeeded"], 2)
+
+    def test_planned_steps_become_interrupted_without_controller(self) -> None:
+        job = Job(workflow_id="a" * 32, step_id="pending")
+        job.update("planned")
+        self.assertEqual(self.cli("jobs")[0]["status"], "interrupted")
+        self.assertEqual(load_job(job.key)["activity"][-1]["status"], "interrupted")
+
     def test_unknown_cost_blocks_paid_retry(self) -> None:
         self.install_codex_fixture(10)
         args = self.args("raise SystemExit(1)")
@@ -153,6 +169,38 @@ class SupervisorTests(test_execution.ExecutionFixture):
         retry = self.cli("retry", resumed["job_id"], *followup)
         self.assertFalse(retry["worker"]["resumed"])
         self.assertEqual(load_job(retry["job_id"])["allowed_providers"], ["claude"])
+
+    def test_recover_and_retry_reject_skipped(self) -> None:
+        job = Job(workflow_id="a" * 32, step_id="pending")
+        job.update("skipped")
+        for action in ("recover", "retry"):
+            err = io.StringIO()
+            with self.subTest(action=action), redirect_stdout(io.StringIO()), redirect_stderr(err):
+                self.assertEqual(oj.main([action, job.key, "--prompt", "repair", "--verify-json", '["true"]']), 2)
+                self.assertIn("A skipped workflow step cannot be recovered. Run the workflow again.", err.getvalue())
+
+    def test_recover_of_producer_or_consumer_starts_fresh(self) -> None:
+        jobs = [{"id": "a", "prompt": "plan"},
+                {"id": "b", "prompt": "edit", "depends_on": ["a"], "results_from": ["a"]}]
+        fake = self.repo.parent / "claude"
+        result = test_execution.ProducerResultTests.RESULT
+        fake.write_text("#!" + sys.executable + "\nimport json, sys\n"
+                        "print(json.dumps({'session_id': 'local', 'result': 'done', "
+                        f"'structured_output': {result!r}}}))\n", encoding="utf-8")
+        report = self.cli("parallel", "--provider", "claude", "--default-cwd", str(self.repo),
+                          "--jobs-json", json.dumps(jobs))
+        for row in report["jobs"]:
+            self.assertTrue(row["resumable"])
+            self.cli("reject", row["job_id"])
+            for action in ("recover", "retry"):
+                with self.subTest(step=row["id"], action=action), \
+                        patch.object(oj, "execute_subprocess", wraps=oj.execute_subprocess) as run:
+                    self.cli(action, row["job_id"], "--prompt", "repair", "--verify-json", '["true"]')
+                    command = run.call_args_list[0].args[0]
+                    self.assertNotIn("--resume", command)
+                    self.assertIn("repair", command[-1])
+                    self.assertNotIn("Upstream results", command[-1])
+                    self.assertNotIn(oj.PRODUCER_INSTRUCTION, command[-1])
 
     def test_orphan_and_timeout(self) -> None:
         job = Job()

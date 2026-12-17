@@ -326,7 +326,34 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(sources, {"a": [], "b": [], "c": ["b", "a"]})
         self.assertEqual(producers(sources), {"a", "b"})
 
-    def test_dependency_order_and_skip_propagation(self) -> None:
+    def parallel(self, specs: list[dict], *args: str, expected: int = 0) -> dict:
+        return self.cli("parallel", "--provider", "claude", "--default-cwd", str(self.repo),
+                        "--jobs-json", json.dumps([dict(s, prompt=s["id"]) for s in specs]),
+                        *args, expected=expected)
+
+    def test_every_step_gets_a_record_with_one_workflow_id(self) -> None:
+        specs = [{"id": "a", "worktree": "left"}, {"id": "b", "depends_on": ["a"]},
+                 {"id": "c"}, {"id": "d", "depends_on": ["b", "c"]}]
+        report = self.parallel(specs)
+        jobs = self.cli("jobs")
+        self.assertEqual(len(jobs), 4)
+        self.assertRegex(report["workflow_id"], "^[a-f0-9]{32}$")
+        self.assertEqual({j["workflow_id"] for j in jobs}, {report["workflow_id"]})
+        self.assertEqual({j["job_id"] for j in jobs}, {j["job_id"] for j in report["jobs"]})
+        for job in jobs:
+            self.assertTrue(Path(job["cwd"]).is_absolute())
+            self.assertEqual(job["depends_on"], dependencies(specs)[job["step_id"]])
+            self.assertEqual(job["results_from"], [])
+            self.assertEqual(job["status"], "awaiting_acceptance")
+            self.assertEqual(len(job["attempts"]), 1)
+            self.assertTrue(job["resumable"])
+            self.assertEqual(job["session_id"], "local")
+            if job["step_id"] == "a":
+                self.assertEqual(job["origin_cwd"], str(self.repo.resolve()))
+                self.assertNotEqual(job["cwd"], job["origin_cwd"])
+                self.assertIn(" M app.py", job["changed_files"])
+
+    def failed_workflow(self) -> tuple[dict, list[str]]:
         specs = [{"id": "last", "depends_on": ["bad"]}, {"id": "bad", "depends_on": ["first"]},
                  {"id": "first"}, {"id": "other"}]
         launched = []
@@ -334,15 +361,142 @@ class WorkflowTests(test_execution.ExecutionFixture):
         def run(**kwargs):
             launched.append(kwargs["prompt"])
             ok = kwargs["prompt"] != "bad"
-            return int(not ok), {"ok": ok, "provider": "claude"}
+            return int(not ok), {"ok": ok, "provider": "claude", "model": kwargs["model"],
+                                 "effort": kwargs["effort"], "duration_sec": 0.1, "usage": None}
 
         with patch.object(oj, "execute_single_run", side_effect=run):
-            report = self.cli("parallel", "--max-workers", "1", "--jobs-json",
-                              json.dumps([dict(s, prompt=s["id"]) for s in specs]), expected=1)
+            report = self.parallel(specs, "--max-workers", "1", expected=1)
+        return report, launched
+
+    def test_dependency_order_and_skip_propagation(self) -> None:
+        report, launched = self.failed_workflow()
         self.assertLess(launched.index("first"), launched.index("bad"))
         self.assertIn("other", launched)
         self.assertNotIn("last", launched)
         self.assertEqual(report["jobs"][0]["blocked_by"], ["bad"])
+
+    def test_skipped_step_has_record_and_reason(self) -> None:
+        report, _ = self.failed_workflow()
+        skipped = oj.load_job(report["jobs"][0]["job_id"])
+        self.assertEqual(skipped["step_id"], "last")
+        self.assertEqual(skipped["status"], "skipped")
+        self.assertEqual(skipped["stop_reason"], "prerequisite_failed")
+        self.assertEqual(skipped["blocked_by"], ["bad"])
+        self.assertEqual(skipped["attempts"], [])
+
+    def test_summary_counts_skipped_apart_from_failed(self) -> None:
+        report, _ = self.failed_workflow()
+        for counts in (report, report["by_provider"]["claude"]):
+            self.assertEqual(counts["failed"], 1)
+            self.assertEqual(counts["succeeded"], 2)
+            self.assertEqual(counts["skipped"], 1)
+            self.assertEqual(counts["cancelled"], 0)
+
+    def test_cancel_before_launch_skips_descendants(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]}]
+        schedule = oj.schedule
+
+        def cancel_first(*args):
+            planned = oj.recent_jobs()
+            self.assertEqual([j["status"] for j in planned], ["planned"] * 3)
+            oj.control(next(j["job_id"] for j in planned if j["step_id"] == "a"), "cancel")
+            return schedule(*args)
+
+        with patch.object(oj, "schedule", side_effect=cancel_first), patch.object(oj, "execute_single_run") as run:
+            report = self.parallel(specs, expected=1)
+        run.assert_not_called()
+        for counts in (report, report["by_provider"]["claude"]):
+            self.assertEqual((counts["cancelled"], counts["skipped"], counts["failed"]), (1, 2, 0))
+        jobs = [oj.load_job(row["job_id"]) for row in report["jobs"]]
+        self.assertEqual(jobs[0]["status"], "cancelled")
+        self.assertEqual(jobs[0]["attempts"], [])
+        for job in jobs[1:]:
+            self.assertEqual(job["status"], "skipped")
+            self.assertEqual(job["stop_reason"], "prerequisite_cancelled")
+
+    def test_prose_around_json_skips_only_the_consumer(self) -> None:
+        specs = [{"id": "source", "provider": "codex"},
+                 {"id": "consumer", "depends_on": ["source"], "results_from": ["source"]},
+                 {"id": "other"}]
+        fixtures = test_execution.ProducerResultTests
+        text = "Here is the result: " + json.dumps(fixtures.RESULT)
+        output = fixtures.codex_output(text)
+        self.install_codex_fixture(10)
+        fake = self.repo.parent / "codex"
+        fake.write_text("#!" + sys.executable + "\n" + f"print({output!r})\n", encoding="utf-8")
+        with patch.object(oj, "read_provider_quota", return_value=oj.ProviderQuota()):
+            report = self.parallel(specs, expected=1)
+        source, consumer, other = report["jobs"]
+        self.assertEqual(source["result_status"], "invalid")
+        self.assertEqual(oj.load_job(source["job_id"])["result_status"], "invalid")
+        self.assertEqual(consumer["status"], "skipped")
+        self.assertEqual(consumer["stop_reason"], "result_invalid")
+        self.assertEqual(consumer["blocked_by"], ["source"])
+        self.assertTrue(other["ok"])
+        self.assertEqual(report["failed"], 0)
+
+    def test_planned_resume_keeps_the_saved_policy(self) -> None:
+        self.cli("dispatch", *self.dispatch(), "--host-provider", "codex", "--host-reserve-percent", "40",
+                 "--restricted", "--require-capability", "cost_cap")
+        schedule = oj.schedule
+
+        def check_policy(*args):
+            step = next(row for row in oj.recent_jobs() if row.get("workflow_id"))
+            self.assertEqual(step["status"], "planned")
+            self.assertEqual(step["host_provider"], "codex")
+            self.assertEqual(step["host_reserve_percent"], 40)
+            self.assertEqual(step["allowed_providers"], ["claude"])
+            self.assertEqual(step["required"], ["cost_cap"])
+            self.assertTrue(step["restricted"])
+            return schedule(*args)
+
+        with patch.object(oj, "schedule", side_effect=check_policy):
+            row = self.parallel([{"id": "a", "resume": "local"}])["jobs"][0]
+        self.assertTrue(row["resumed"])
+        self.cli("reject", row["job_id"])
+        recovery = self.cli("recover", row["job_id"], "--prompt", "repair", "--verify-json", '["true"]')
+        self.assertTrue(recovery["worker"]["resumed"])
+
+    def test_producer_exception_means_missing_result(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        with patch.object(oj, "execute_single_run", side_effect=RuntimeError("worker failed")) as run:
+            source, consumer = self.parallel(specs, expected=1)["jobs"]
+        run.assert_called_once()
+        self.assertEqual(oj.load_job(source["job_id"])["result_status"], "missing")
+        self.assertEqual(consumer["stop_reason"], "result_missing")
+
+    def test_only_requested_results_reach_run_in_source_order(self) -> None:
+        specs = [{"id": "a"}, {"id": "b"}, {"id": "other"},
+                 {"id": "c", "depends_on": ["a", "b", "other"], "results_from": ["b", "a"]}]
+        schedule = oj.schedule
+        received = {}
+
+        def observe(plans, graph, workers, run, on_skip, sources):
+            def capture(plan, results):
+                received[plan["index"]] = results
+                return run(plan, results)
+            return schedule(plans, graph, workers, capture, on_skip, sources)
+
+        def worker(**kwargs):
+            entry = {"ok": True, "provider": "claude", "model": kwargs["model"],
+                     "effort": kwargs["effort"], "duration_sec": 0.1, "usage": None}
+            if kwargs.get("result_schema"):
+                kwargs["result_sink"]["result"] = {"decisions": ["private-" + kwargs["prompt"]],
+                                                   "interfaces": [], "open_questions": [], "warnings": []}
+                entry["result_status"] = "valid"
+            return 0, entry
+
+        with patch.object(oj, "schedule", side_effect=observe), patch.object(oj, "execute_single_run", side_effect=worker):
+            report = self.parallel(specs)
+        self.assertEqual(list(received[3]), ["b", "a"])
+        self.assertEqual([r["decisions"] for r in received[3].values()], [["private-b"], ["private-a"]])
+        self.assertEqual(received[2], {})
+        self.assertNotIn("private-", json.dumps([report, self.cli("jobs")]))
+
+    def test_performance_ignores_skipped(self) -> None:
+        result = self.cli("dispatch", *self.dispatch())
+        job = oj.load_job(result["job_id"])
+        self.assertEqual(oj.performance([job, {**job, "status": "skipped"}]), oj.performance([job]))
 
     def test_context_is_bounded_and_not_reinjected(self) -> None:
         path = self.manifest({"files": ["app.py", "app.py"], "acceptance": ["unique condition"]})

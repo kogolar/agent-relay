@@ -26,8 +26,8 @@ from costs import cost_estimate, cost_totals
 from workflow import (BaselineStopped, check_summary, compare_checks, dependencies, producers, read_manifest,
                       result_sources, schedule, with_context)
 from collections.abc import Iterator
-from contextlib import contextmanager, nullcontext
-from job_state import ACTIVE, Job, control, load_job, run_process, workspace_root
+from contextlib import ExitStack, contextmanager, nullcontext
+from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
 from verification import budget_stop, check_failure, job_status, outcome, worker_failure
 from datetime import datetime, timedelta, timezone
 import json
@@ -1479,6 +1479,8 @@ def execute_single_run(
     result_sink: dict[str, Any] | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
+    if result_sink is not None:
+        result_sink.clear()
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
     if result_schema and (json_schema or output_schema or output_format not in (None, "json")):
@@ -1521,11 +1523,16 @@ def execute_single_run(
     guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
                                lean=lean, dry_run=dry_run, route_quota=route_quota)
     independent = job is None
-    if not job and not dry_run:
-        job = Job(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
-                  author=author, complexity=complexity, record_metrics=bool(record_as),
-                  risk=risk, routing_policy=policy, required=required,
-                  **policy_fields(host_reserve, allowed))
+    if not dry_run and (job is None or job.data.get("workflow_id")):
+        # A resumed step must retain the effective policy from the saved session.
+        metadata = dict(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
+                        author=author, complexity=complexity, record_metrics=bool(record_as),
+                        risk=risk, routing_policy=policy, required=required,
+                        **policy_fields(host_reserve, allowed))
+        if job is None:
+            job = Job(**metadata)
+        else:
+            job.data.update(metadata)
     with guard, (job.track() if job and independent else nullcontext()), (
             codex_schema_file(dry_run) if result_schema and prov == "codex"
             else nullcontext(output_schema)) as codex_schema:
@@ -2142,7 +2149,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     default_effort = args.effort
     specs = load_jobs_spec(args)
     graph = dependencies(specs)
-    check_result_jobs(specs, result_sources(specs, graph), args.provider)
+    sources = result_sources(specs, graph)
+    check_result_jobs(specs, sources, args.provider)
+    producing = producers(sources)
     keys = list(graph)
 
     plans: list[dict[str, Any]] = []
@@ -2175,6 +2184,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         plans.append(
             {
                 "index": idx,
+                "result_schema": keys[idx] in producing,
                 "name": str(spec.get("name") or f"{prov}-job-{idx + 1}"),
                 "provider": prov,
                 "model": selected,
@@ -2209,114 +2219,24 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
     queues: dict[Path, threading.Lock] = {}
     for plan in plans:
+        # A planned step can become interrupted before execute_single_run restores its policy.
+        saved = session_settings(plan["provider"], plan["resume"])
+        plan["host_reserve"], plan["allowed"] = restore_policy(saved, args.host_reserve)
+        plan["required"] = saved.get("required") or []
+        if saved:
+            for field in ("task", "author", "complexity", "risk"):
+                plan[field] = saved.get(field) or plan[field]
+            plan["policy"] = saved.get("routing_policy") or plan["policy"]
+            plan["restricted"] = plan["restricted"] or saved.get("restricted") == "yes" or plan["task"] in REVIEWS
         if not plan["restricted"] and not plan["worktree"]:
             root = workspace_root(plan["cwd"])
             plan["queue"] = queues.setdefault(root, threading.Lock())
-    if args.dry_run:
-        previews = []
-        for plan in plans:
-            _, preview = execute_single_run(
-                provider=plan["provider"],
-                task=plan["task"], author=plan["author"], complexity=plan["complexity"],
-                risk=plan["risk"], policy=plan["policy"],
-                host_reserve=args.host_reserve,
-                cwd=plan["cwd"],
-                prompt=plan["prompt"],
-                model=plan["model"],
-                effort=plan["effort"],
-                skills=plan["skills"],
-                allow_claude_only_skill=plan["allow_claude_only_skill"],
-                lean=plan["lean"],
-                include_default_guardrails=plan["include_default_guardrails"],
-                worktree=plan["worktree"],
-                add_dirs=plan["add_dirs"],
-                restricted=plan["restricted"],
-                resume=plan["resume"],
-                permission_mode=plan["permission_mode"],
-                permission_mode_explicit=plan["permission_mode_explicit"],
-                allowed_tools=plan["allowed_tools"],
-                disallowed_tools=plan["disallowed_tools"],
-                tools=plan["tools"],
-                max_budget_usd=plan["max_budget_usd"],
-                sandbox=plan["sandbox"],
-                approval_policy=plan["approval_policy"],
-                skip_git_repo_check=plan["skip_git_repo_check"],
-                gemini_backend=plan["gemini_backend"],
-                allow_nested=args.allow_nested,
-                extra_args=plan["extra_args"],
-                dry_run=True,
-            )
-            preview["serialized_workspace"] = "queue" in plan
-            preview["id"] = keys[plan["index"]]
-            preview["depends_on"] = graph[preview["id"]]
-            preview["index"] = plan["index"]
-            preview["name"] = plan["name"]
-            previews.append(preview)
-        print(json.dumps({"dry_run": True, "jobs": previews}, indent=2))
-        return 0
 
-    out_dir: Path | None = None
-    if args.out_dir:
-        out_dir = Path(args.out_dir).expanduser().resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
-
-    # Per-provider circuit breakers: a Claude rate limit pauses only queued Claude jobs!
-    breakers: dict[str, threading.Event] = {p: threading.Event() for p in VALID_PROVIDERS}
-    breaker_lock = threading.Lock()
-    breaker_info: dict[str, dict[str, Any]] = {}
-
-    def trip_breaker(prov: str, kind: str, reason: str | None) -> None:
-        with breaker_lock:
-            if prov not in breaker_info:
-                breaker_info[prov] = {"kind": kind, "reason": reason}
-            breakers[prov].set()
-
-    def run_one(plan: dict[str, Any]) -> dict[str, Any]:
-        with plan.get("queue", nullcontext()):
-            return run_queued(plan)
-
-    def run_queued(plan: dict[str, Any]) -> dict[str, Any]:
-        prov = plan["provider"]
-        if breakers[prov].is_set():
-            with breaker_lock:
-                info = breaker_info.get(prov, {"kind": "rate_limited", "reason": None})
-            return {
-                "index": plan["index"],
-                "name": plan["name"],
-                "provider": prov,
-                "model": plan["model"],
-                "effort": plan["effort"],
-                "cwd": str(plan["cwd"]),
-                "ok": False,
-                "returncode": None,
-                "timed_out": False,
-                "duration_sec": 0.0,
-                "skipped": True,
-                "skip_reason": f"Aborted before launch because an earlier {prov} job hit {info['kind']}.",
-                "session_id": None,
-                "resumable": False,
-                "blocked": False,
-                "permission_denials": [],
-                "budget_exceeded": False,
-                "total_cost_usd": None,
-                "num_turns": None,
-                "models_used": [],
-                "usage": None,
-                "dirty_files": None,
-                "partial_work": False,
-                "failure_stage": "before_start",
-                "rate_limited": info["kind"] == "rate_limited",
-                "rate_limit_reason": info["reason"] if info["kind"] == "rate_limited" else None,
-                "auth_error": info["kind"] == "auth_error",
-                "auth_error_reason": info["reason"] if info["kind"] == "auth_error" else None,
-                "recommended_action": "fallback_now" if info["kind"] == "rate_limited" else None,
-                "handoff_file": None,
-            }
-
-        _, entry = execute_single_run(
-            provider=prov, task=plan["task"], author=plan["author"], complexity=plan["complexity"],
+    def execute_plan(plan: dict[str, Any]) -> dict[str, Any]:
+        rc, entry = execute_single_run(
+            provider=plan["provider"], task=plan["task"], author=plan["author"], complexity=plan["complexity"],
             risk=plan["risk"], policy=plan["policy"],
-            host_reserve=args.host_reserve,
+            host_reserve=plan["host_reserve"], allowed=plan["allowed"], required=plan["required"],
             cwd=plan["cwd"],
             prompt=plan["prompt"],
             model=plan["model"],
@@ -2343,55 +2263,163 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             allow_nested=args.allow_nested,
             extra_args=plan["extra_args"],
             record_as="parallel" if args.record_metrics else None,
-            dry_run=False,
+            job=plan.get("job"), result_schema=plan["result_schema"], result_sink=plan.get("result_sink"),
+            dry_run=args.dry_run,
         )
-        entry["index"] = plan["index"]
-        entry["name"] = plan["name"]
-        entry["skipped"] = False
+        if not args.dry_run:
+            entry.setdefault("returncode", rc)
+        return entry
 
+    if args.dry_run:
+        previews = []
+        for plan in plans:
+            preview = execute_plan(plan)
+            preview["serialized_workspace"] = "queue" in plan
+            preview["id"] = keys[plan["index"]]
+            preview["depends_on"] = graph[preview["id"]]
+            preview["index"] = plan["index"]
+            preview["name"] = plan["name"]
+            previews.append(preview)
+        print(json.dumps({"dry_run": True, "jobs": previews}, indent=2))
+        return 0
+
+    out_dir: Path | None = None
+    if args.out_dir:
+        out_dir = Path(args.out_dir).expanduser().resolve()
+        out_dir.mkdir(parents=True, exist_ok=True)
+
+    # Per-provider circuit breakers: a Claude rate limit pauses only queued Claude jobs!
+    breakers: dict[str, threading.Event] = {p: threading.Event() for p in VALID_PROVIDERS}
+    breaker_lock = threading.Lock()
+    breaker_info: dict[str, dict[str, Any]] = {}
+
+    def trip_breaker(prov: str, kind: str, reason: str | None) -> None:
+        with breaker_lock:
+            if prov not in breaker_info:
+                breaker_info[prov] = {"kind": kind, "reason": reason}
+            breakers[prov].set()
+
+    stacks: dict[str, ExitStack] = {}
+
+    def finish_step(job: Job, entry: dict[str, Any]) -> None:
+        launched = entry["returncode"] is not None
+        reason = worker_failure(entry) if launched else entry["stop_reason"]
+        status = SKIPPED if entry["skipped"] else job_status(reason)
+        entry.update(job_id=job.key, status=status, stop_reason=reason)
+        if job.data["step_id"] in producing:
+            entry.setdefault("result_status", "missing")
+        job.update(status, attempts=[attempt_record(entry, None)] if launched else [],
+                   stop_reason=reason, blocked_by=entry.get("blocked_by", []),
+                   result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
+                   session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
+                   handoff_file=entry.get("handoff_file"))
+        # Release the workspace before the next editor leaves the queue.
+        stacks[job.key].close()
+
+    def on_skip(plan: dict[str, Any], reason: str, blocked_by: list[str]) -> dict[str, Any]:
+        cancelled = reason == "cancelled"
+        entry = {
+            "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
+            "model": plan["model"], "effort": plan["effort"], "cwd": str(plan["cwd"]),
+            "ok": False, "returncode": None, "skipped": not cancelled, "cancelled": cancelled,
+            "stop_reason": reason, "blocked_by": blocked_by, "skip_reason": reason,
+            "failure_stage": "before_start", "duration_sec": 0.0, "timed_out": False,
+            "session_id": None, "resumable": False, "blocked": False, "permission_denials": [],
+            "budget_exceeded": False, "total_cost_usd": None, "num_turns": None,
+            "models_used": [], "usage": None, "dirty_files": None, "partial_work": False,
+            "handoff_file": None,
+        }
+        finish_step(plan["job"], entry)
+        return entry
+
+    def guarded_run(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
+        with plan.get("queue", nullcontext()):
+            return run_queued(plan, results)
+
+    def run_queued(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
+        job = plan["job"]
+        if job.stop_reason() == "cancelled":
+            return on_skip(plan, "cancelled", [])
+        prov = plan["provider"]
+        if breakers[prov].is_set():
+            with breaker_lock:
+                info = breaker_info[prov]
+            return {
+                **on_skip(plan, "provider_stopped", []),
+                "skip_reason": f"Aborted before launch because an earlier {prov} job hit {info['kind']}.",
+                "rate_limited": info["kind"] == "rate_limited",
+                "rate_limit_reason": info["reason"] if info["kind"] == "rate_limited" else None,
+                "auth_error": info["kind"] == "auth_error",
+                "auth_error_reason": info["reason"] if info["kind"] == "auth_error" else None,
+                "recommended_action": "fallback_now" if info["kind"] == "rate_limited" else None,
+            }
+
+        start = time.monotonic()
+        try:
+            entry = execute_plan(plan)
+        except (QuotaExhausted, HostQuotaBlocked) as exc:
+            exhausted = isinstance(exc, QuotaExhausted)
+            return {
+                **on_skip(plan, "provider_stopped", []), "skip_reason": str(exc),
+                "rate_limited": exhausted, "rate_limit_reason": str(exc) if exhausted else None,
+                "host_quota_blocked": not exhausted, "recommended_action": "fallback_now",
+            }
+        except Exception as exc:
+            entry = {
+                "provider": prov, "model": plan["model"], "effort": plan["effort"],
+                "cwd": job.data["cwd"], "ok": False, "returncode": 1, "usage": None,
+                "duration_sec": round(time.monotonic() - start, 3),
+                "stderr": f"Worker error: {exc}", "rate_limited": False, "auth_error": False,
+                "blocked": False,
+            }
+        entry.update(index=plan["index"], name=plan["name"], skipped=False)
         if entry.get("rate_limited"):
             trip_breaker(prov, "rate_limited", entry.get("rate_limit_reason"))
         elif entry.get("auth_error"):
             trip_breaker(prov, "auth_error", entry.get("auth_error_reason"))
 
+        finish_step(job, entry)
         if out_dir is not None:
+            streams = plan.get("result_sink", entry)
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
             stdout_path = out_dir / f"{prefix}.stdout.txt"
             stderr_path = out_dir / f"{prefix}.stderr.txt"
             meta_path = out_dir / f"{prefix}.meta.json"
-            stdout_path.write_text(str(entry.get("stdout") or ""), encoding="utf-8")
-            stderr_path.write_text(str(entry.get("stderr") or ""), encoding="utf-8")
+            stdout_path.write_text(str(streams.get("stdout") or ""), encoding="utf-8")
+            stderr_path.write_text(str(streams.get("stderr") or ""), encoding="utf-8")
             meta_path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
             entry["stdout_file"] = str(stdout_path)
             entry["stderr_file"] = str(stderr_path)
         return entry
 
-    def guarded_run(plan: dict[str, Any]) -> dict[str, Any]:
-        try:
-            return run_one(plan)
-        except (QuotaExhausted, HostQuotaBlocked) as exc:
-            exhausted = isinstance(exc, QuotaExhausted)
-            return {
-                "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
-                "model": plan["model"], "effort": plan["effort"], "cwd": str(plan["cwd"]),
-                "ok": False, "returncode": None, "skipped": True, "skip_reason": str(exc),
-                "rate_limited": exhausted, "rate_limit_reason": str(exc) if exhausted else None,
-                "host_quota_blocked": not exhausted, "failure_stage": "before_start",
-                "recommended_action": "fallback_now",
-            }
-        except Exception as exc:
-            return {
-                "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
-                "cwd": str(plan["cwd"]), "ok": False, "returncode": 1, "skipped": False,
-                "stderr": f"Worker error: {exc}", "rate_limited": False, "auth_error": False,
-                "blocked": False,
-            }
-
     started = time.monotonic()
-    results = schedule(plans, graph, min(args.max_workers, len(plans)), guarded_run)
+    workflow_id = uuid4().hex
+    with ExitStack() as controller:
+        for key, plan in zip(keys, plans):
+            cwd = str(plan["cwd"])
+            job = Job(workflow_id=workflow_id, step_id=key, depends_on=graph[key], results_from=sources[key],
+                      cwd=cwd, provider=plan["provider"], model=plan["model"], effort=plan["effort"],
+                      task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
+                      risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
+                      restricted=plan["restricted"] or plan["sandbox"] == "read-only",
+                      result_status="missing" if plan["result_schema"] else None,
+                      upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
+                      required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
+            if plan["worktree"]:
+                job.data["origin_cwd"] = cwd
+            if plan["result_schema"]:
+                plan["result_sink"] = {}
+            stacks[job.key] = controller.enter_context(ExitStack())
+            plan["job"] = stacks[job.key].enter_context(job.track())
+        results = schedule(plans, graph, min(args.max_workers, len(plans)), guarded_run, on_skip, sources)
     results.sort(key=lambda item: item["index"])
-    succeeded = sum(1 for r in results if r.get("ok"))
-    failed = len(results) - succeeded
+
+    def counts(items: list[dict[str, Any]]) -> dict[str, int]:
+        succeeded = sum(bool(row["ok"]) for row in items)
+        skipped = sum(row["status"] == SKIPPED for row in items)
+        cancelled = sum(row["status"] == "cancelled" for row in items)
+        return {"total": len(items), "succeeded": succeeded, "cancelled": cancelled, "skipped": skipped,
+                "failed": len(items) - succeeded - skipped - cancelled}
 
     def _agg_usage(items: list[dict[str, Any]]) -> dict[str, int] | None:
         usages = [r["usage"] for r in items if isinstance(r.get("usage"), dict)]
@@ -2413,10 +2441,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         if not group:
             continue
         by_provider[prov] = {
-            "total": len(group),
-            "succeeded": sum(1 for r in group if r.get("ok")),
-            "failed": sum(1 for r in group if not r.get("ok")),
-            "skipped": sum(1 for r in group if r.get("skipped")),
+            **counts(group),
             "circuit_broken": breakers[prov].is_set(),
             "usage_totals": _agg_usage(group),
         }
@@ -2427,13 +2452,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         if isinstance(r.get("total_cost_usd"), (int, float))
         and not isinstance(r.get("total_cost_usd"), bool)
     ]
-    started_jobs = sum(not row.get("skipped") for row in results)
-    estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")}
-                             for row in results if not row.get("skipped")])
+    started_jobs = [row for row in results if row["returncode"] is not None]
+    estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")} for row in started_jobs])
     summary = {
-        "total": len(results),
-        "succeeded": succeeded,
-        "failed": failed,
+        "workflow_id": workflow_id,
+        **counts(results),
         "by_provider": by_provider,
         "blocked_jobs": [
             {
@@ -2475,15 +2498,15 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             for r in results
             if r.get("auth_error")
         ],
-        "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == started_jobs else None,
-        "jobs_without_cost": started_jobs - len(costs),
+        "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == len(started_jobs) else None,
+        "jobs_without_cost": len(started_jobs) - len(costs),
         **estimated,
         "usage_totals": _agg_usage(results),
         "duration_sec": round(time.monotonic() - started, 3),
         "jobs": [compact_result(job) for job in results] if args.compact else results,
     }
     print(json.dumps(summary, indent=2))
-    return 0 if failed == 0 else 1
+    return 0 if summary["succeeded"] == len(results) else 1
 
 
 def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> dict[str, Any]:
@@ -2875,6 +2898,8 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         return 0
     if args.subcommand in ("recover", "retry"):
         previous = load_job(args.job_id)
+        if previous["status"] == SKIPPED:
+            raise ValueError("A skipped workflow step cannot be recovered. Run the workflow again.")
         if previous["status"] in ACTIVE or previous["status"] in ("completed", "awaiting_acceptance"):
             raise ValueError("This job is not eligible for recovery.")
         if not previous.get("model") or not previous.get("cwd"):
@@ -2908,7 +2933,8 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         continuation.max_job_seconds = previous.get("max_job_seconds")
         for field in ("input_tokens", "output_tokens", "cost_usd"):
             setattr(continuation, "max_" + field, previous.get("limits", {}).get(field))
-        if args.subcommand == "recover" and previous.get("resumable"):
+        result_step = previous.get("workflow_id") and (previous.get("results_from") or previous.get("result_status"))
+        if args.subcommand == "recover" and previous.get("resumable") and not result_step:
             continuation.recovery_session = previous.get("session_id")
         return cmd_dispatch(continuation)
     last = None

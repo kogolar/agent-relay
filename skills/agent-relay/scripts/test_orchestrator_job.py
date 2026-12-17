@@ -411,12 +411,14 @@ class ParallelPerProviderCircuitBreakerTests(unittest.TestCase):
                 {"name": "x1", "provider": "codex", "cwd": tmp, "prompt": "x1"},
             ]
             buf = io.StringIO()
-            with mock.patch.object(oj, "execute_single_run", side_effect=fake_execute_single_run), mock.patch(
-                "sys.stdout", buf
-            ):
+            with mock.patch.object(oj, "execute_single_run", side_effect=fake_execute_single_run), \
+                    mock.patch("sys.stdout", buf), \
+                    mock.patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(Path(tmp) / "cache")}):
                 rc = oj.main(["parallel", "--max-workers", "1", "--jobs-json", json.dumps(jobs)])
+                summary = json.loads(buf.getvalue())
+                skipped = oj.load_job(summary["jobs"][1]["job_id"])
+                self.assertEqual(skipped["stop_reason"], "provider_stopped")
             self.assertEqual(rc, 1)
-            summary = json.loads(buf.getvalue())
             self.assertTrue(summary["by_provider"]["claude"]["circuit_broken"])
             self.assertEqual(summary["by_provider"]["claude"]["skipped"], 1)
             self.assertFalse(summary["by_provider"]["codex"]["circuit_broken"])

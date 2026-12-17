@@ -96,7 +96,9 @@ def producers(sources: dict[str, list[str]]) -> set[str]:
 
 
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
-             run: Callable[[dict[str, Any]], dict[str, Any]]) -> list[dict[str, Any]]:
+             run: Callable[[dict[str, Any], dict[str, dict]], dict[str, Any]],
+             on_skip: Callable[[dict[str, Any], str, list[str]], dict[str, Any]],
+             sources: dict[str, list[str]]) -> list[dict[str, Any]]:
     tasks = dict(zip(graph, plans))
     order = TopologicalSorter(graph)
     order.prepare()
@@ -114,13 +116,20 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
             while ready and len(active) < workers:
                 key = ready.pop(0)
                 failed = [dep for dep in graph[key] if not done[dep]["ok"]]
-                if failed:
-                    plan = tasks[key]
-                    finish(key, {"index": plan["index"], "name": plan["name"], "provider": plan["provider"],
-                                 "ok": False, "skipped": True, "returncode": None, "blocked_by": failed,
-                                 "skip_reason": "Prerequisite failed or was skipped."})
+                unavailable = [src for src in sources[key] if done[src].get("result_status") != "valid"]
+                if any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled")
+                       for dep in failed):
+                    finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
+                elif unavailable:
+                    status = done[unavailable[0]].get("result_status")
+                    reason = "result_invalid" if status == "invalid" else "result_missing"
+                    finish(key, on_skip(tasks[key], reason, unavailable))
+                elif failed:
+                    finish(key, on_skip(tasks[key], "prerequisite_failed", failed))
                 else:
-                    active[pool.submit(run, tasks[key])] = key
+                    # The plans own the private sinks. Only public entries go into done.
+                    results = {src: tasks[src]["result_sink"]["result"] for src in sources[key]}
+                    active[pool.submit(run, tasks[key], results)] = key
             if active:
                 for future in wait(active, return_when=FIRST_COMPLETED).done:
                     finish(active.pop(future), future.result())

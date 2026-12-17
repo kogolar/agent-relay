@@ -10,7 +10,7 @@ from statistics import median
 from typing import Any
 
 from costs import cost_totals
-from job_state import ACTIVE, load_job
+from job_state import ACTIVE, SKIPPED, load_job
 from runtime_state import get_cache_dir
 
 
@@ -23,7 +23,7 @@ def performance(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:
     # Attribute end-to-end costs to the initial selection, including later rescue attempts.
     groups: dict[tuple[str, ...], list[dict[str, Any]]] = defaultdict(list)
     for job in jobs:
-        if job["status"] in ACTIVE or not job.get("attempts"):
+        if job["status"] in ACTIVE or job["status"] == SKIPPED or not job.get("attempts"):
             continue
         first = job["attempts"][0]
         groups[(job["task"], job.get("complexity", "standard"), job.get("risk", "standard"),
