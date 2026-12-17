@@ -439,6 +439,166 @@ class WorkflowTests(test_execution.ExecutionFixture):
                         "print(reply.pop('stderr', ''), file=sys.stderr)\n"
                         "print(json.dumps({'num_turns': 2, **reply}))\n", encoding="utf-8")
 
+    def snapshot_steps(self) -> list[dict]:
+        fake = self.repo.parent / "claude"
+        fake.write_text("#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
+                        "step = sys.argv[-1].splitlines()[0]\n"
+                        "Path(step + '.txt').write_text(step)\n"
+                        f"answer = {test_execution.ProducerResultTests.RESULT!r}\n"
+                        "print(json.dumps({'structured_output': answer} if '--json-schema' in sys.argv "
+                        "else {'result': 'done'}))\n", encoding="utf-8")
+        verify = [sys.executable, "-c", "from pathlib import Path; Path('checked').touch()"]
+        return [{"id": "A", "worktree": "first", "verify": verify},
+                {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A"}]
+
+    def test_consumer_starts_from_verified_snapshot(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["results_from"] = ["A"]
+        out = self.repo.parent / "streams"
+        report = self.parallel(specs, "--out-dir", str(out), "--compact")
+        a, b = [oj.load_job(row["job_id"]) for row in report["jobs"]]
+        tree = Path(b["cwd"])
+        self.assertTrue((tree / "A.txt").is_file())
+        self.assertTrue(a["verified"])
+        self.assertEqual(self.head(tree), b["input_commit"])
+        self.assertEqual(b["input_commit"], a["snapshot_commit"])
+        self.assertEqual(b["base_commit"], self.head(self.repo))
+        self.assertEqual(b["base_from"], "A")
+        self.assertEqual(b["origin_cwd"], str(self.repo.resolve()))
+        self.assertEqual(b["upstream_sources"], ["A"])
+        checks = list((self.cache / "worktrees").glob("*/checked"))
+        self.assertEqual(len(checks), 1)
+        check_tree = checks[0].parent
+        self.assertNotIn(check_tree.resolve(), (tree, Path(a["cwd"])))
+        self.assertEqual(self.head(check_tree), a["snapshot_commit"])
+        self.assertEqual(self.head(Path(a["cwd"])), a["input_commit"])
+        marker = test_execution.ProducerResultTests.RESULT["decisions"][0]
+        self.assertNotIn(marker, json.dumps([a, b, report]))
+        for path in out.glob("*.meta.json"):
+            self.assertNotIn(marker, path.read_text())
+
+    def test_three_step_chain(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["verify"] = specs[0]["verify"]
+        specs.append({"id": "C", "worktree": True, "depends_on": ["B"], "base_from": "B"})
+        a, b, c = [oj.load_job(row["job_id"]) for row in self.parallel(specs)["jobs"]]
+        tree = Path(c["cwd"])
+        self.assertTrue(all((tree / name).is_file() for name in ("A.txt", "B.txt")))
+        self.assertEqual(self.head(tree), c["input_commit"])
+        self.assertEqual(c["input_commit"], b["snapshot_commit"])
+        self.assertEqual(test_execution.git(tree, "rev-parse", "HEAD^").strip(), a["snapshot_commit"])
+        self.assertEqual(b["input_commit"], a["snapshot_commit"])
+        self.assertEqual(c["base_commit"], a["base_commit"])
+
+    def test_failed_check_skips_consumer(self) -> None:
+        specs = self.snapshot_steps()
+        specs[0]["verify"] = [sys.executable, "-c", "raise SystemExit(1)"]
+        specs.extend([{"id": "plain", "depends_on": ["A"]}, {"id": "independent"}])
+        a, b, plain, other = self.parallel(specs, expected=1)["jobs"]
+        self.assertFalse(a["ok"])
+        self.assertEqual(a["stop_reason"], "verification_failed")
+        self.assertTrue(Path(a["cwd"]).is_dir())
+        self.assertFalse(oj.load_job(a["job_id"])["verified"])
+        skipped = oj.load_job(b["job_id"])
+        self.assertEqual((skipped["status"], skipped["stop_reason"]), ("skipped", "base_unverified"))
+        self.assertEqual(skipped["blocked_by"], ["A"])
+        self.assertEqual(skipped["attempts"], [])
+        self.assertEqual(plain["stop_reason"], "prerequisite_failed")
+        self.assertTrue(other["ok"])
+
+    def test_rejected_snapshot_skips_consumer(self) -> None:
+        specs = self.snapshot_steps()
+        fake = self.repo.parent / "claude"
+        with fake.open("a", encoding="utf-8") as script:
+            script.write("Path('outside').symlink_to('../outside')\n")
+        a, b = self.parallel(specs, expected=1)["jobs"]
+        self.assertFalse(a["ok"])
+        self.assertEqual(a["stop_reason"], "snapshot_rejected")
+        self.assertEqual(oj.load_job(a["job_id"])["snapshot_rejection"], "outside_link")
+        self.assertEqual((b["status"], b["stop_reason"]), ("skipped", "snapshot_rejected"))
+        self.assertEqual(oj.load_job(b["job_id"])["blocked_by"], ["A"])
+        self.assertFalse(list((self.cache / "worktrees").glob("*/checked")))
+
+    def test_interrupted_check_blocks_inheritance(self) -> None:
+        specs = self.snapshot_steps()
+        specs[0].update(timeout=2, verify=[sys.executable, "-c", "import time; time.sleep(10)"])
+        run = oj.execute_subprocess
+
+        def cancel_check(cmd, cwd, **kwargs):
+            if not kwargs.get("mark_as_worker"):
+                oj.control(kwargs["job"].key, "cancel")
+            return run(cmd, cwd, **kwargs)
+
+        for reason, status, code in (("cancelled", "cancelled", 130), ("timeout", "timed_out", 124)):
+            execute = cancel_check if reason == "cancelled" else run
+            with self.subTest(reason=reason), patch.object(oj, "execute_subprocess", side_effect=execute):
+                a, b = self.parallel(specs, expected=1)["jobs"]
+                job = oj.load_job(a["job_id"])
+                self.assertEqual((job["status"], job["stop_reason"]), (status, reason))
+                self.assertFalse(a["ok"])
+                self.assertTrue(a[status])
+                attempt, = job["attempts"]
+                self.assertEqual((attempt["failure"], attempt["check_exit"]), (reason, code))
+                self.assertFalse(attempt["verified"])
+                self.assertEqual(b["stop_reason"], "base_unverified")
+
+    def test_failed_worker_does_not_snapshot_or_verify(self) -> None:
+        specs = self.snapshot_steps()
+        with (self.repo.parent / "claude").open("a", encoding="utf-8") as script:
+            script.write("sys.exit(1)\n")
+        a, b = self.parallel(specs, expected=1)["jobs"]
+        job = oj.load_job(a["job_id"])
+        self.assertNotIn("snapshot_commit", job)
+        attempt, = job["attempts"]
+        self.assertTrue(attempt["verification_expected"])
+        self.assertFalse(attempt["worker_ok"])
+        self.assertIsNone(attempt["check_exit"])
+        self.assertEqual(b["stop_reason"], "base_unverified")
+
+    def test_verify_runs_for_a_step_without_consumers(self) -> None:
+        row, = self.parallel(self.snapshot_steps()[:1], "--no-record-metrics")["jobs"]
+        self.assertTrue((Path(row["cwd"]) / "checked").exists())
+        job = oj.load_job(row["job_id"])
+        self.assertTrue(job["verified"])
+        self.assertNotIn("snapshot_commit", job)
+        self.assertFalse(list((self.cache / "metrics").glob("*.json")))
+
+    def test_refs_are_deleted_after_success_and_error(self) -> None:
+        other = self.repo.parent / "other"
+        self.git("clone", "--local", str(self.repo), str(other))
+        specs = self.snapshot_steps()
+        specs.extend([dict(specs[0], id="C", cwd=str(other)),
+                      dict(specs[1], id="D", cwd=str(other), depends_on=["C"], base_from="C")])
+        run = oj.execute_subprocess
+        for fail in (False, True):
+            seen = []
+
+            def observe(cmd, cwd, **kwargs):
+                if not kwargs.get("mark_as_worker"):
+                    job = kwargs["job"]
+                    ref = runtime_state.workflow_ref(job.data["workflow_id"], job.key)
+                    self.assertEqual(test_execution.git(cwd, "rev-parse", ref).strip(), self.head(cwd))
+                    seen.append(job.data["step_id"])
+                    if fail and len(seen) == 2:
+                        raise RuntimeError("check interrupted")
+                return run(cmd, cwd, **kwargs)
+
+            with self.subTest(fail=fail), patch.object(oj, "execute_subprocess", side_effect=observe):
+                self.parallel(specs, "--max-workers", "1", expected=2 if fail else 0)
+                self.assertEqual(seen, ["A", "C"])
+                for repo in (self.repo, other):
+                    self.assertEqual(test_execution.git(repo, "for-each-ref", "refs/relay/workflows/"), "")
+
+    def test_two_consumers_share_one_snapshot(self) -> None:
+        specs = self.snapshot_steps()
+        specs.append(dict(specs[1], id="C", worktree="third"))
+        a, b, c = [oj.load_job(row["job_id"]) for row in self.parallel(specs)["jobs"]]
+        self.assertIn("snapshot_commit", a)
+        self.assertEqual(len(list((self.cache / "worktrees").glob("*/checked"))), 1)
+        self.assertNotEqual(b["cwd"], c["cwd"])
+        for job in (b, c):
+            self.assertEqual(self.head(Path(job["cwd"])), a["snapshot_commit"])
+
     def test_consumer_prompt_contains_source_results_in_order(self) -> None:
         # Force b to finish first without relying on process timings.
         specs = [{"id": "a", "depends_on": ["b"]}, {"id": "b"},

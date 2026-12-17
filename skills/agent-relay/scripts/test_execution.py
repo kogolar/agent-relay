@@ -684,6 +684,25 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual(metrics_report()[0]["attempts"], 1)
         self.assertEqual(oj.build_parser().parse_args(["parallel"]).max_workers, 2)
 
+    def test_metrics_are_saved_once_after_the_check(self) -> None:
+        for code in (0, 1):
+            verify = [sys.executable, "-c", f"raise SystemExit({code})"]
+            specs = [{"prompt": "edit", "worktree": True, "verify": verify}]
+            with self.subTest(code=code), patch.object(oj, "save_metrics", wraps=oj.save_metrics) as save:
+                report = self.cli("parallel", "--provider", "claude", "--default-cwd", str(self.repo),
+                                  "--jobs-json", json.dumps(specs), "--record-metrics", expected=code)
+                job = oj.load_job(report["jobs"][0]["job_id"])
+                save.assert_called_once_with("parallel", job["attempts"], job_id=job["job_id"])
+                metric = self.cache / "metrics" / (job["job_id"] + ".json")
+                self.assertEqual(json.loads(metric.read_text())["attempts"], job["attempts"])
+                attempt, = job["attempts"]
+                self.assertTrue(attempt["verification_expected"])
+                self.assertTrue(attempt["worker_ok"])
+                self.assertEqual(attempt["verified"], code == 0)
+                self.assertEqual(attempt["check_exit"], code)
+                self.assertGreater(attempt["check_seconds"], 0)
+                self.assertEqual(attempt["seconds"], report["jobs"][0]["duration_sec"] + attempt["check_seconds"])
+
     def test_foreground_metrics_do_not_count_unverified_work_as_failed_checks(self) -> None:
         common = ["--provider", "claude", "--cwd", str(self.repo), "--compact"]
         self.cli("run", *common, "--prompt", "original-marker")

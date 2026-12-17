@@ -142,10 +142,14 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
             ready.extend(order.get_ready())
             while ready and len(active) < workers:
                 key = ready.pop(0)
+                base = tasks[key].get("base_from")
                 failed = [dep for dep in graph[key] if not done[dep]["ok"]]
                 unavailable = [src for src in sources[key] if done[src].get("result_status") != "valid"]
-                if any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled")
-                       for dep in failed):
+                if base and (base in failed or not done[base].get("verified") or not done[base].get("snapshot_commit")):
+                    rejected = done[base].get("stop_reason") == "snapshot_rejected"
+                    finish(key, on_skip(tasks[key], "snapshot_rejected" if rejected else "base_unverified", [base]))
+                elif any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled")
+                         for dep in failed):
                     finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
                 elif unavailable:
                     status = done[unavailable[0]].get("result_status")
@@ -154,6 +158,8 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                 elif failed:
                     finish(key, on_skip(tasks[key], "prerequisite_failed", failed))
                 else:
+                    if base:
+                        tasks[key]["input_commit"] = done[base]["snapshot_commit"]
                     # The plans own the private sinks. Only public entries go into done.
                     results = {src: tasks[src]["result_sink"]["result"] for src in sources[key]}
                     active[pool.submit(run, tasks[key], results)] = key

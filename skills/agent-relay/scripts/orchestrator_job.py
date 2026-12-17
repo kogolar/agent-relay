@@ -62,9 +62,9 @@ from routing import (
     check_model, routing_chain, validate_effort, infer_task,
 )
 from runtime_state import (
-    CACHE_FORMAT, RUNNER_VERSION, Snapshot, atomic_json, changed_files, check_cache_format,
-    cooldown_lock, get_cache_dir, host_worker_lock, prepare_tree, session_file, session_settings,
-    snapshot,
+    CACHE_FORMAT, RUNNER_VERSION, Snapshot, SnapshotRejected, atomic_json, changed_files, check_cache_format,
+    cooldown_lock, delete_workflow_refs, get_cache_dir, host_worker_lock, prepare_tree, session_file,
+    session_settings, snapshot, snapshot_worktree, workflow_ref,
 )
 
 VALID_PROVIDERS = orchestrator_settings.PROVIDERS
@@ -1088,7 +1088,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "result_status", "upstream_sources", "upstream_chars", "upstream_estimated_tokens", "blocked_by",
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
-    "partial_work", "failure_stage",
+    "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -1761,8 +1761,8 @@ def execute_single_run(
             job.update(payload["status"], attempts=[record], stop_reason=reason,
                        session_id=diag["session_id"], resumable=diag["resumable"],
                        changed_files=diag["dirty_files"], handoff_file=diag["handoff_file"])
-        if record_as:
-            save_metrics(record_as, [attempt_record(payload, None)])
+            if record_as:
+                save_metrics(record_as, [record])
         rc = 0 if effective_ok else int(result["returncode"] or 1)
         return rc, payload
 
@@ -2204,6 +2204,16 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
     return data
 
 
+def verify_in_tree(job: Job, worker: dict, verify: list[str], cwd: Path, timeout: int) -> dict:
+    """Run the check for the current attempt before the caller decides how to proceed."""
+    check = execute_subprocess(verify, cwd, timeout=timeout, job=job)
+    record = job.data["attempts"][-1]
+    record.update(attempt_record(worker, check), verification_expected=True, check_seconds=check["duration_sec"])
+    if "outcome" in worker:
+        worker["outcome"]["checks"].append({"exit_code": check["returncode"], "passed": check["ok"]})
+    return check
+
+
 def cmd_parallel(args: argparse.Namespace) -> int:
     """Execute mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently."""
     enforce_not_nested_worker(allow_nested=args.allow_nested)
@@ -2213,6 +2223,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     specs = load_jobs_spec(args)
     graph = dependencies(specs)
     sources = result_sources(specs, graph)
+    bases = base_sources(specs, graph)
+    snapshot_sources = set(bases.values())
     check_result_jobs(specs, sources, args.provider)
     producing = producers(sources)
     keys = list(graph)
@@ -2249,6 +2261,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             {
                 "index": idx,
                 "result_schema": keys[idx] in producing,
+                "base_from": bases.get(keys[idx]),
+                "verify": spec.get("verify"),
                 "name": str(spec.get("name") or f"{prov}-job-{idx + 1}"),
                 "provider": prov,
                 "model": selected,
@@ -2294,7 +2308,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                     if head.returncode:
                         raise RuntimeError(f"Cannot read HEAD in {plan['cwd']}. {head.stderr.strip()}")
                     base_commits[repo] = head.stdout.strip()
-                plan["base_commit"] = plan["input_commit"] = base_commits[repo]
+                plan["base_commit"] = base_commits[repo]
+                if plan["base_from"] is None:
+                    plan["input_commit"] = base_commits[repo]
         # A planned step can become interrupted before execute_single_run restores its policy.
         saved = session_settings(plan["provider"], plan["resume"])
         plan["host_reserve"], plan["allowed"] = restore_policy(saved, args.host_reserve)
@@ -2388,9 +2404,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
     def finish_step(job: Job, entry: dict[str, Any]) -> dict[str, Any]:
         launched = entry["returncode"] is not None
-        reason = worker_failure(entry) if launched else entry["stop_reason"]
+        reason = entry["stop_reason"]
         status = SKIPPED if entry["skipped"] else job_status(reason)
-        entry.update(job_id=job.key, status=status, stop_reason=reason, step_id=job.data["step_id"],
+        entry.update(job_id=job.key, status=status, step_id=job.data["step_id"],
                      upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         entry = public_entry(entry)
@@ -2398,11 +2414,12 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
         elif launched and entry.get("auth_error"):
             trip_breaker(job.data["provider"], "auth_error", entry.get("auth_error_reason"))
-        job.update(status, attempts=[attempt_record(entry, None)] if launched else [],
-                   stop_reason=reason, blocked_by=entry.get("blocked_by", []),
+        job.update(status, stop_reason=reason, blocked_by=entry.get("blocked_by", []),
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
                    session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
                    handoff_file=entry.get("handoff_file"))
+        if launched and job.data["record_metrics"]:
+            save_metrics("parallel", job.data["attempts"], job_id=job.key)
         # Release the workspace before the next editor leaves the queue.
         stacks[job.key].close()
         return entry
@@ -2426,8 +2443,27 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         with plan.get("queue", nullcontext()):
             return run_queued(plan, results)
 
+    def verify_step(job: Job, entry: dict[str, Any], verify: list[str], timeout: int) -> str | None:
+        tree = Path(entry["cwd"])
+        if job.data["step_id"] in snapshot_sources:
+            ref = workflow_ref(workflow_id, job.key)
+            try:
+                commit = snapshot_worktree(tree, job.data["input_commit"], ref)
+            except SnapshotRejected as exc:
+                job.data["snapshot_rejection"] = exc.reason
+                entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
+                return "snapshot_rejected"
+            entry["snapshot_commit"] = commit
+            job.update("verifying", snapshot_commit=commit)
+            tree = prepare_tree(tree, "check", False, commit=commit)
+        check = verify_in_tree(job, entry, verify, tree, timeout)
+        entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
+        return check_failure(check)[0]
+
     def run_queued(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         job = plan["job"]
+        if plan["base_from"] is not None:
+            job.data["input_commit"] = plan["input_commit"]
         if job.stop_reason() == "cancelled":
             return on_skip(plan, "cancelled", [])
         prov = plan["provider"]
@@ -2485,6 +2521,22 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                     message = f"Worker error: {type(exc).__name__}. {hint}"
                 entry["runner_error"] = message
         entry.update(index=plan["index"], name=plan["name"], skipped=False)
+        reason = worker_failure(entry)
+        record = attempt_record(entry, None)
+        job.data["attempts"] = [record]
+        if plan["verify"]:
+            record["verification_expected"] = True
+            if reason is None:
+                job.update("verifying", phase="verification")
+                reason = verify_step(job, entry, plan["verify"], plan["timeout"] or 0)
+                if reason:
+                    entry.update(ok=False, failure_stage="verification")
+                    if "outcome" in entry:
+                        entry["outcome"].update(status="failed", failure=reason)
+            record["failure"] = reason
+            job.data.update(verification_expected=True, verified=record["verified"])
+            entry.update(verification_expected=True, verified=record["verified"])
+        entry["stop_reason"] = reason
         entry = finish_step(job, entry)
 
         if out_dir is not None:
@@ -2516,12 +2568,20 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             if plan["worktree"]:
                 job.data["origin_cwd"] = cwd
             if "base_commit" in plan:
-                job.data.update(base_commit=plan["base_commit"], input_commit=plan["input_commit"])
+                job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
+            if plan["base_from"] is not None:
+                job.data["base_from"] = plan["base_from"]
             if plan["result_schema"]:
                 plan["result_sink"] = {}
             stacks[job.key] = controller.enter_context(ExitStack())
             plan["job"] = stacks[job.key].enter_context(job.track())
-        results = schedule(plans, graph, min(args.max_workers, len(plans)), guarded_run, on_skip, sources)
+        try:
+            results = schedule(plans, graph, min(args.max_workers, len(plans)), guarded_run, on_skip, sources)
+        finally:
+            # Run every cleanup even if another repository reports an error.
+            with ExitStack() as cleanup:
+                for repo in base_commits:
+                    cleanup.callback(delete_workflow_refs, repo, workflow_id)
     results.sort(key=lambda item: item["index"])
 
     def counts(items: list[dict[str, Any]]) -> dict[str, int]:
@@ -2952,10 +3012,9 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                        phase="verification" if rc == 0 else "worker",
                        session_id=worker.get("session_id"), resumable=worker.get("resumable"),
                        changed_files=changed, handoff_file=worker.get("handoff_file"))
-            check = execute_subprocess(verify, cwd, timeout=args.timeout, job=job) if rc == 0 else None
+            check = verify_in_tree(job, worker, verify, cwd, args.timeout) if rc == 0 else None
             reason = worker_failure(worker)
             if check:
-                record.update(attempt_record(worker, check), verification_expected=True)
                 reason, fingerprint, note = check_failure(check)
                 if args.baseline:
                     record["comparison"] = compare_checks(job.data["baseline"], check)
@@ -2964,8 +3023,6 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     if fingerprint in seen:
                         reason = "repeated_failure"
                     seen.add(fingerprint)
-                if "outcome" in worker:
-                    worker["outcome"]["checks"].append({"exit_code": check["returncode"], "passed": check["ok"]})
             record["failure"] = reason
             record["budget_status"] = budget_stop(attempts, limits)
             if args.record_metrics:
