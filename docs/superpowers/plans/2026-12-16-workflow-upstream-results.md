@@ -221,11 +221,11 @@
 - `jobWorkspace(job) -> string | undefined`: `origin_cwd` when it is a non-empty string, else `cwd`. The job list, `readJob`, the logs and **Cancel** all use `roots.some(root => containsPath(root, jobWorkspace(job)))`.
 - No runner version gate, because the extension only reads these fields (ADR-0019, point 11).
 
-- [ ] **Step 1: Write the failing tests.** `test('shows skipped steps with their own icon')`, `test('titles start with the step id')`, `test('workflow facts ignore malformed fields')` (`depends_on: "a"` and `upstream_chars: "x"` give no line), `test('legacy jobs have no workflow facts')`, `test('jobWorkspace prefers origin_cwd and falls back to cwd')`.
-- [ ] **Step 2: Run them.** `npm --prefix vscode-extension test`. Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run `npm --prefix vscode-extension test` and `npm --prefix vscode-extension run check`.** Expected: PASS. Then run `vscode-extension/test/smoke.sh` and check the tree item, the details and the logs of the skipped step.
-- [ ] **Step 5: Commit** `Show workflow steps in the VS Code extension`.
+- [x] **Step 1: Write the failing tests.** `test('shows skipped steps with their own icon')`, `test('titles start with the step id')`, `test('workflow facts ignore malformed fields')` (`depends_on: "a"` and `upstream_chars: "x"` give no line), `test('legacy jobs have no workflow facts')`, `test('jobWorkspace prefers origin_cwd and falls back to cwd')`.
+- [x] **Step 2: Run them.** `npm --prefix vscode-extension test`. Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run `npm --prefix vscode-extension test` and `npm --prefix vscode-extension run check`.** Expected: PASS. Then run `vscode-extension/test/smoke.sh` and check the tree item, the details and the logs of the skipped step.
+- [x] **Step 5: Commit** `Show workflow steps in the VS Code extension`.
 
 ### Task 9: Phase 1 docs, versions and a real run
 
