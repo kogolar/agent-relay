@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -16,7 +17,8 @@ from unittest.mock import patch
 
 import orchestrator_job as oj
 from provider_quota import parse_codex_quota
-from runtime_state import snapshot
+from runtime_state import (SnapshotRejected, delete_workflow_refs, snapshot, snapshot_worktree,
+                           workflow_ref)
 from costs import cost_estimate, cost_totals
 from verification import budget_stop, metrics_report
 
@@ -752,3 +754,134 @@ class ExecutionTests(ExecutionFixture):
             diag = oj.extract_run_diagnostics({"total_cost_usd": value}, provider="claude",
                                               model="claude-sonnet-5-5", effort="medium", ok=True)
             self.assertIsNone(diag["total_cost_usd"])
+
+
+def git(cwd: Path, *args: str) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, text=True, check=True)
+    return proc.stdout
+
+
+class SnapshotTests(unittest.TestCase):
+    def setUp(self) -> None:
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.base = Path(tmp.name)
+        self.repo = self.base / "repo"
+        self.repo.mkdir()
+        git(self.repo, "init", "-q")
+        git(self.repo, "config", "user.email", "t@example.invalid")
+        git(self.repo, "config", "user.name", "T")
+        (self.repo / ".gitignore").write_text("ignored.log\n")
+        (self.repo / "keep.txt").write_text("keep\n")
+        (self.repo / "gone.txt").write_text("gone\n")
+        self.commit_all("base")
+        self.head = git(self.repo, "rev-parse", "HEAD").strip()
+        self.ref = workflow_ref("a" * 32, "b" * 32)
+
+    def commit_all(self, message: str) -> None:
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-q", "-m", message)
+
+    def rejected(self, reason: str) -> None:
+        with self.assertRaises(SnapshotRejected) as ctx:
+            snapshot_worktree(self.repo, self.head, self.ref)
+        self.assertEqual(ctx.exception.reason, reason)
+
+    def test_snapshot_keeps_new_deleted_and_executable_files(self) -> None:
+        (self.repo / "new.txt").write_text("new\n")
+        (self.repo / "run.sh").write_text("#!/bin/sh\n")
+        (self.repo / "run.sh").chmod(0o755)
+        (self.repo / "gone.txt").unlink()
+        commit = snapshot_worktree(self.repo, self.head, self.ref)
+        tree = git(self.repo, "ls-tree", "-r", commit)
+        self.assertIn("100644 blob", tree)
+        self.assertIn("new.txt", tree)
+        self.assertNotIn("gone.txt", tree)
+        self.assertRegex(tree, r"100755 blob \w+\trun\.sh")
+        self.assertEqual(git(self.repo, "rev-parse", self.ref).strip(), commit)
+
+    def test_snapshot_leaves_real_index_and_head(self) -> None:
+        (self.repo / "new.txt").write_text("new\n")
+        (self.repo / "keep.txt").write_text("changed\n")
+        git(self.repo, "add", "keep.txt")
+        status = git(self.repo, "status", "--porcelain")
+        snapshot_worktree(self.repo, self.head, self.ref)
+        self.assertEqual(git(self.repo, "status", "--porcelain"), status)
+        self.assertEqual(git(self.repo, "rev-parse", "HEAD").strip(), self.head)
+
+    def test_snapshot_skips_ignored_files(self) -> None:
+        (self.repo / "ignored.log").write_text("noise\n")
+        commit = snapshot_worktree(self.repo, self.head, self.ref)
+        self.assertNotIn("ignored.log", git(self.repo, "ls-tree", "-r", commit))
+
+    def test_snapshot_rejects_unignored_secret_file(self) -> None:
+        (self.repo / ".env.example").write_text("A=\n")
+        snapshot_worktree(self.repo, self.head, self.ref)
+        (self.repo / ".env").write_text("A=1\n")
+        self.rejected("secret_path")
+
+    def test_snapshot_rejects_existing_conflict(self) -> None:
+        git(self.repo, "checkout", "-q", "-b", "other")
+        (self.repo / "keep.txt").write_text("other\n")
+        self.commit_all("other")
+        git(self.repo, "checkout", "-q", "-")
+        (self.repo / "keep.txt").write_text("main\n")
+        self.commit_all("main")
+        self.head = git(self.repo, "rev-parse", "HEAD").strip()
+        subprocess.run(["git", "merge", "other"], cwd=self.repo, capture_output=True, text=True)
+        self.rejected("conflict")
+
+    def test_snapshot_rejects_submodule_and_link_chain_outside(self) -> None:
+        sub = self.base / "sub"
+        sub.mkdir()
+        git(sub, "init", "-q")
+        git(sub, "config", "user.email", "t@example.invalid")
+        git(sub, "config", "user.name", "T")
+        (sub / "f").write_text("x\n")
+        git(sub, "add", "-A")
+        git(sub, "commit", "-q", "-m", "s")
+        git(self.repo, "-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod")
+        self.rejected("submodule")
+        git(self.repo, "rm", "-q", "-f", "--cached", "mod")
+        shutil.rmtree(self.repo / "mod")
+        (self.repo / ".gitmodules").unlink()
+        git(self.repo, "rm", "-q", "-f", "--cached", "--ignore-unmatch", ".gitmodules")
+        outside = self.base / "outside"
+        outside.mkdir()
+        (self.repo / "hop").symlink_to(outside)
+        (self.repo / "link").symlink_to("hop")
+        self.rejected("outside_link")
+
+    def test_snapshot_rejects_unchanged_link_outside(self) -> None:
+        (self.repo / "abs").symlink_to(self.base)
+        self.commit_all("link")
+        self.head = git(self.repo, "rev-parse", "HEAD").strip()
+        self.rejected("outside_link")
+
+    def test_snapshot_rejects_moved_head(self) -> None:
+        (self.repo / "keep.txt").write_text("more\n")
+        self.commit_all("moved")
+        self.rejected("head_moved")
+
+    def test_snapshot_parent_is_input_commit(self) -> None:
+        (self.repo / "new.txt").write_text("new\n")
+        commit = snapshot_worktree(self.repo, self.head, self.ref)
+        self.assertEqual(git(self.repo, "rev-parse", f"{commit}^").strip(), self.head)
+        self.assertEqual(git(self.repo, "log", "-1", "--format=%an <%ae>", commit).strip(),
+                         "Relay workflow <relay@localhost>")
+
+    def test_workflow_ref_rejects_unsafe_ids(self) -> None:
+        for bad in ("a..b", "a.lock", "A" * 32, "a" * 31):
+            with self.assertRaises(ValueError):
+                workflow_ref(bad, "b" * 32)
+            with self.assertRaises(ValueError):
+                workflow_ref("a" * 32, bad)
+        self.assertEqual(self.ref, f"refs/relay/workflows/{'a' * 32}/{'b' * 32}")
+
+    def test_delete_workflow_refs_keeps_other_workflows(self) -> None:
+        other = workflow_ref("c" * 32, "d" * 32)
+        git(self.repo, "update-ref", self.ref, self.head)
+        git(self.repo, "update-ref", other, self.head)
+        delete_workflow_refs(self.repo, "a" * 32)
+        refs = git(self.repo, "for-each-ref", "--format=%(refname)", "refs/relay/").split()
+        self.assertEqual(refs, [other])

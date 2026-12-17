@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterator
 from contextlib import contextmanager
 import fcntl
+import fnmatch
 import hashlib
 import json
 import os
@@ -118,6 +119,92 @@ def prepare_tree(cwd: Path, name: str | bool, dry_run: bool, *, commit: str = "H
         if proc.returncode:
             raise RuntimeError(f"Cannot create worktree at {path}: {proc.stderr.strip()}")
     return path
+
+
+SECRET_PATTERNS: tuple[str, ...] = (
+    ".env*", "*.pem", "*.p12", "*.keystore", "id_rsa*", "id_ed25519*", "serviceAccount*.json")
+_SECRET_EXCEPTIONS = (".env.example", ".env.ai", ".env.local")
+_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
+_RELAY_IDENTITY = {"GIT_AUTHOR_NAME": "Relay workflow", "GIT_COMMITTER_NAME": "Relay workflow",
+                   "GIT_AUTHOR_EMAIL": "relay@localhost", "GIT_COMMITTER_EMAIL": "relay@localhost"}
+
+
+class SnapshotRejected(ValueError):
+    """A worktree cannot become a verified snapshot; `reason` names the cause."""
+
+    def __init__(self, reason: str, detail: str) -> None:
+        super().__init__(f"Snapshot rejected ({reason}): {detail}")
+        self.reason = reason
+
+
+def _git(cwd: Path, *args: str, env: dict[str, str] | None = None) -> str:
+    proc = subprocess.run(["git", *args], cwd=cwd, capture_output=True, timeout=120,
+                          env={**os.environ, **env} if env else None)
+    if proc.returncode:
+        raise RuntimeError(f"git {args[0]} failed: {proc.stderr.decode(errors='replace').strip()}")
+    return proc.stdout.decode(errors="surrogateescape")
+
+
+def _is_secret_path(path: str) -> bool:
+    name = path.rsplit("/", 1)[-1]
+    if name in _SECRET_EXCEPTIONS:
+        return False
+    return any(fnmatch.fnmatchcase(name, pattern) for pattern in SECRET_PATTERNS)
+
+
+def snapshot_worktree(worktree: Path, input_commit: str, ref: str) -> str:
+    """Commit the worktree state on top of input_commit and point ref at it.
+
+    A temporary index keeps the real index and HEAD untouched.
+    """
+    if _git(worktree, "ls-files", "-u", "-z"):
+        raise SnapshotRejected("conflict", "the index has unmerged entries")
+    head = _git(worktree, "rev-parse", "HEAD").strip()
+    if head != input_commit:
+        raise SnapshotRejected("head_moved", f"HEAD is {head}, expected {input_commit}")
+    listed = _git(worktree, "ls-files", "-z", "--cached", "--others", "--exclude-standard")
+    for path in filter(None, listed.split("\0")):
+        if _is_secret_path(path):
+            raise SnapshotRejected("secret_path", f"{path} looks like a secret file")
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        _git(worktree, "read-tree", input_commit, env=env)
+        _git(worktree, "add", "-A", env=env)
+        fields = _git(worktree, "diff", "--cached", "--raw", "-z", input_commit, env=env).split("\0")
+        for meta in fields:
+            if meta.startswith(":") and meta.split(" ")[1] == "160000":
+                raise SnapshotRejected("submodule", "a submodule entry changed")
+        tree = _git(worktree, "write-tree", env=env).strip()
+    root = worktree.resolve()
+    for entry in filter(None, _git(worktree, "ls-tree", "-r", "-z", tree).split("\0")):
+        info, path = entry.split("\t", 1)
+        if info.split(" ")[0] != "120000":
+            continue
+        try:
+            target = (root / path).resolve()
+        except (OSError, RuntimeError) as exc:
+            raise SnapshotRejected("outside_link", f"cannot resolve link {path}: {exc}") from exc
+        if target != root and root not in target.parents:
+            raise SnapshotRejected("outside_link", f"link {path} leads outside the worktree")
+    commit = _git(worktree, "commit-tree", tree, "-p", input_commit,
+                  "-m", "Relay workflow snapshot", env=_RELAY_IDENTITY).strip()
+    _git(worktree, "update-ref", ref, commit)
+    return commit
+
+
+def workflow_ref(workflow_id: str, job_id: str) -> str:
+    for value in (workflow_id, job_id):
+        if not isinstance(value, str) or not _ID_PATTERN.fullmatch(value):
+            raise ValueError("Workflow and job IDs must be 32 lowercase hexadecimal characters.")
+    return f"refs/relay/workflows/{workflow_id}/{job_id}"
+
+
+def delete_workflow_refs(repo: Path, workflow_id: str) -> None:
+    prefix = workflow_ref(workflow_id, "0" * 32).rsplit("/", 1)[0] + "/"
+    # This Git has no for-each-ref -z; ref names cannot contain a newline, so lines are safe.
+    listed = _git(repo, "for-each-ref", "--format=%(refname)", prefix)
+    for name in listed.splitlines():
+        _git(repo, "update-ref", "-d", name)
 
 
 # Status alone misses further edits to files that already had local changes.

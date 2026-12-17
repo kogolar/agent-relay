@@ -1,7 +1,7 @@
 # ADR-0020 Start a workflow job from a verified snapshot of its prerequisite
 
 - **Date** 2026-12-16
-- **Status** Proposed. Change to Accepted when the snapshot tests in the plan pass (Task 10 of [the plan](../superpowers/plans/2026-12-16-workflow-upstream-results.md)).
+- **Status** Accepted. The snapshot tests in the plan pass (Task 10 of [the plan](../superpowers/plans/2026-12-16-workflow-upstream-results.md)).
 - **Decider** The user approved this design after a review by Claude and GPT-6.3 Astra (Codex).
 
 This ADR builds on [ADR-0019](0019-workflow-upstream-results.md). It changes one consequence of [ADR-0009](0009-local-workflows.md) and answers an open point in [ADR-0014](0014-vscode-extension-excluded-options.md).
