@@ -1,9 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.0
 
 - The dashboard has a **Guide** tab with the full Relay user guide. The extension package includes the guide.
 - The descriptions of **Max Attempts**, **Max Job Cost Usd** and **Preferred Model** now say that an empty value uses the dashboard settings.
+- The extension includes runner 1.5.0.
 
 ## 1.2.0
 
