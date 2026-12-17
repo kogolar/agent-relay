@@ -233,6 +233,50 @@ class ProducerResultTests(ExecutionFixture):
         self.assertEqual(entry["result_status"], "missing")
         self.assertNotIn("result", sink)
 
+    def test_producer_diagnostics_never_repeat_worker_text(self) -> None:
+        marker = "private-diagnostic-037d"
+        for error, flag in (("authentication_error", "auth_error"), ("rate_limit_error", "rate_limited")):
+            with self.subTest(error=error):
+                stdout = self.claude_output(result=marker, is_error=True, error=error,
+                                            permission_denials=[{"reason": marker}])
+                entry, sink = self.produce("claude", stdout, stderr=marker, code=1)
+                self.assertTrue(entry[flag])
+                self.assertTrue(entry["blocked"])
+                self.assertIn(marker, sink["stdout"])
+                self.assertNotIn(marker, json.dumps(entry))
+                self.assertNotIn(marker, json.dumps(oj.compact_result(entry)))
+                if flag == "rate_limited":
+                    packet = json.loads(Path(entry["handoff_file"]).read_text())
+                    self.assertEqual(packet["failure_reason"], "rate_limited")
+                    self.assertEqual(oj.load_active_cooldowns()["claude"]["reason"], "rate_limited")
+
+    def test_producer_rate_limit_excerpts_use_only_the_status(self) -> None:
+        detail = "Rate limit exceeded on fixture-97"
+        for parsed, stderr in (({"error": "rate_limit_error", "result": detail}, ""),
+                               ({"error": {"type": "rate_limit_error", "message": detail}}, ""),
+                               ({"api_error_status": 429, "message": detail}, ""), ({}, detail)):
+            with self.subTest(parsed=parsed):
+                self.assertEqual(oj.detect_rate_limit(parsed, stderr=stderr)["rate_limit_reason"], detail)
+                self.assertEqual(oj.detect_rate_limit(parsed, stderr=stderr, producer=True),
+                                 {"rate_limited": True, "rate_limit_reason": "rate_limited"})
+
+    def test_producer_rejects_text_in_usage_metadata(self) -> None:
+        marker = "unexpected-worker-text-924"
+        stdout = self.claude_output(structured_output=self.RESULT, num_turns={"result": marker},
+                                    modelUsage={marker: {}})
+        entry, sink = self.produce("claude", stdout)
+        self.assert_valid(entry, sink)
+        self.assertNotIn(marker, json.dumps(entry))
+
+    def test_public_entry_uses_an_allowlist_for_producers_only(self) -> None:
+        entry = {"ok": True, "result_status": "valid", "unexpected": "private",
+                 "outcome": {"summary": "private"}, "parsed": {"result": "private"}}
+        self.assertEqual(oj.public_entry(entry), {"ok": True, "result_status": "valid"})
+        self.assertNotIn("private", json.dumps(oj.compact_result(entry)))
+        ordinary = dict(entry, result_status=None)
+        self.assertEqual(oj.public_entry(ordinary), ordinary)
+        self.assertEqual(oj.compact_result(ordinary)["result"], "private")
+
     def test_result_is_only_in_the_sink(self) -> None:
         answer = json.dumps(self.RESULT)
         cases = (("claude", self.claude_output(result=answer, structured_output=self.RESULT)),

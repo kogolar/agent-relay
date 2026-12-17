@@ -12,12 +12,14 @@ import dashboard
 from dashboard_commands import CommandPanel, FormParser
 import orchestrator_job as oj
 import orchestrator_settings as settings
+import runtime_state
 from job_state import Job
 from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
 from workflow import dependencies, producers, result_sources, compose_prompt, render_context, with_context
+from workflow_results import PRODUCER_INSTRUCTION, render_upstream
 
 
 class WorkflowTests(test_execution.ExecutionFixture):
@@ -330,6 +332,141 @@ class WorkflowTests(test_execution.ExecutionFixture):
         return self.cli("parallel", "--provider", "claude", "--default-cwd", str(self.repo),
                         "--jobs-json", json.dumps([dict(s, prompt=s["id"]) for s in specs]),
                         *args, expected=expected)
+
+    def install_workflow_worker(self, replies: dict[str, dict]) -> None:
+        fake = self.repo.parent / "claude"
+        fake.write_text("#!" + sys.executable + "\nimport json, sys\n"
+                        f"replies = {replies!r}\n"
+                        "reply = replies.get(sys.argv[-1].splitlines()[0], {'result': 'done'})\n"
+                        "print(reply.pop('stderr', ''), file=sys.stderr)\n"
+                        "print(json.dumps({'num_turns': 2, **reply}))\n", encoding="utf-8")
+
+    def test_consumer_prompt_contains_source_results_in_order(self) -> None:
+        # Force b to finish first without relying on process timings.
+        specs = [{"id": "a", "depends_on": ["b"]}, {"id": "b"},
+                 {"id": "c", "depends_on": ["b", "a"], "results_from": ["a", "b"]}]
+        answers = {key: dict(test_execution.ProducerResultTests.RESULT, decisions=["from-" + key])
+                   for key in ("a", "b")}
+        self.install_workflow_worker({key: {"structured_output": value} for key, value in answers.items()})
+        with patch.object(oj, "execute_subprocess", wraps=oj.execute_subprocess) as run:
+            report = self.parallel(specs)
+        prompts = [call.args[0][-1] for call in run.call_args_list]
+        self.assertEqual([p.splitlines()[0] for p in prompts], ["b", "a", "c"])
+        self.assertNotIn("Upstream results", prompts[1])
+        block = render_upstream(list(answers.items()))
+        self.assertEqual(prompts[2], "c\n\n" + block)
+        self.assertLess(prompts[2].index("source a"), prompts[2].index("source b"))
+        row = report["jobs"][2]
+        job = oj.load_job(row["job_id"])
+        self.assertEqual(job["upstream_sources"], ["a", "b"])
+        self.assertEqual(job["upstream_chars"], len(block))
+        self.assertEqual(job["upstream_estimated_tokens"], (len(block) + 3) // 4)
+        self.assertEqual(row["upstream_chars"], len(block))
+
+    def test_producer_result_stays_private(self) -> None:
+        marker = "private-answer-239b"
+        result = dict(test_execution.ProducerResultTests.RESULT, decisions=[marker])
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]},
+                 {"id": "queued"}]
+        for compact in (False, True):
+            for failed in (False, True):
+                with self.subTest(compact=compact, failed=failed):
+                    oj.clear_cooldowns()
+                    reply = {"structured_output": result, "result": marker, "stderr": marker}
+                    if failed:
+                        reply.update(is_error=True, error="rate_limit_error", stderr=f"Unauthorized {marker}",
+                                     permission_denials=[{"reason": marker}])
+                    self.install_workflow_worker({"a": reply})
+                    out = self.repo.parent / f"streams-{compact}-{failed}"
+                    flags = ["--compact"] if compact else []
+                    report = self.parallel(specs, "--out-dir", str(out), "--max-workers", "1",
+                                           *flags, expected=int(failed))
+                    self.assertNotIn(marker, json.dumps(report))
+                    self.assertNotIn(marker, json.dumps(self.cli("jobs")))
+                    self.assertIn(marker, next(out.glob("01_*.stdout.txt")).read_text())
+                    self.assertIn(marker, next(out.glob("01_*.stderr.txt")).read_text())
+                    self.assertTrue(list(out.glob("01_*.meta.json")))
+                    for path in out.glob("*.meta.json"):
+                        self.assertNotIn(marker, path.read_text())
+                    if failed:
+                        self.assertIn("claude", oj.load_active_cooldowns())
+                        self.assertTrue(list((self.cache / "handoffs").glob("*.json")))
+                    for path in self.cache.rglob("*.json"):
+                        self.assertNotIn(marker, path.read_text())
+                    self.assertEqual(report["runner_version"], runtime_state.RUNNER_VERSION)
+                    for row in report["jobs"]:
+                        job = oj.load_job(row["job_id"])
+                        self.assertEqual(job["workflow_id"], report["workflow_id"])
+                        for field in ("step_id", "status", "stop_reason", "result_status", "upstream_chars"):
+                            self.assertEqual(row[field], job[field])
+                    source, consumer, queued = report["jobs"]
+                    for entry in (source, json.loads(next(out.glob("01_*.meta.json")).read_text())):
+                        for key in ("stdout", "stderr", "result", "parsed", "permission_denials",
+                                    "rate_limit_reason", "auth_error_reason", "failure_reason"):
+                            self.assertNotIn(key, entry)
+                        self.assertNotIn("summary", entry.get("outcome", {}))
+                    if failed:
+                        self.assertEqual(queued["stop_reason"], "provider_stopped")
+                        self.assertNotIn("permission_denials", report["blocked_jobs"][0])
+                        self.assertNotIn("rate_limit_reason", report["rate_limited_jobs"][0])
+                        self.assertNotIn("auth_error_reason", report["auth_error_jobs"][0])
+                    else:
+                        self.assertEqual(consumer["result"] if compact else consumer["parsed"]["result"], "done")
+
+    def test_recovery_packet_keeps_static_context(self) -> None:
+        manifest = {"objective": "keep the manifest"}
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"], "context": manifest},
+                 {"id": "c", "depends_on": ["b"], "results_from": ["b"]}]
+        self.install_workflow_worker({"a": {"structured_output": test_execution.ProducerResultTests.RESULT},
+                                      "b": {"is_error": True, "error": "rate_limit_error"}})
+        with patch.object(oj, "execute_subprocess", wraps=oj.execute_subprocess) as run:
+            row = self.parallel(specs, expected=1)["jobs"][1]
+        prompt = run.call_args_list[-1].args[0][-1]
+        self.assertIn("Upstream results", prompt)
+        self.assertIn(PRODUCER_INSTRUCTION, prompt)
+        packet = json.loads(Path(row["handoff_file"]).read_text())
+        self.assertEqual(packet["original_prompt"], with_context("b", manifest))
+        self.assertNotIn("marker-7f3a", json.dumps(packet))
+
+    def test_oversized_upstream_skips_consumer(self) -> None:
+        for count, context in ((8, None), (1, {"objective": "x" * 15500})):
+            with self.subTest(count=count):
+                result = dict(test_execution.ProducerResultTests.RESULT, decisions=["y" * 500] * count)
+                self.install_workflow_worker({"a": {"structured_output": result}})
+                specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"],
+                                       "context": context}, {"id": "other"}]
+                with patch.object(oj, "execute_subprocess", wraps=oj.execute_subprocess) as run:
+                    report = self.parallel(specs, expected=1)
+                self.assertEqual(run.call_count, 2)
+                source, consumer, other = report["jobs"]
+                self.assertTrue(source["ok"] and other["ok"])
+                job = oj.load_job(consumer["job_id"])
+                self.assertEqual(job["attempts"], [])
+                for entry in (job, consumer):
+                    self.assertEqual(entry["status"], "skipped")
+                    self.assertEqual(entry["stop_reason"], "upstream_too_large")
+                    self.assertEqual(entry["blocked_by"], ["a"])
+                    self.assertEqual(entry["upstream_chars"], 0)
+
+    def test_dry_run_shows_upstream_budget_and_runner_version(self) -> None:
+        context = {"objective": "x" * 13000}
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"], "context": context}]
+        report = self.parallel(specs, "--dry-run")
+        self.assertEqual(report["runner_version"], runtime_state.RUNNER_VERSION)
+        free = 16000 - len(render_context(context))
+        for row, sources, produces, budget in zip(report["jobs"], ([], ["a"]), (True, False), (4000, free)):
+            self.assertEqual(row["results_from"], sources)
+            self.assertIs(row["produces_result"], produces)
+            self.assertEqual(row["upstream_limit_chars"], 4000)
+            self.assertEqual(row["upstream_free_chars"], budget)
+            self.assertEqual(row["upstream_max_estimated_tokens"], (budget + 3) // 4)
+            self.assertNotIn("Upstream results", row["cmd"][-1])
+
+    def test_dry_run_writes_nothing_to_existing_cache(self) -> None:
+        self.cache.mkdir()
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        self.parallel(specs, "--dry-run")
+        self.assertEqual(list(self.cache.iterdir()), [])
 
     def test_every_step_gets_a_record_with_one_workflow_id(self) -> None:
         specs = [{"id": "a", "worktree": "left"}, {"id": "b", "depends_on": ["a"]},

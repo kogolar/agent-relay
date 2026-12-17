@@ -28,14 +28,14 @@ def get_cache_dir() -> Path:
     return Path(override or "~/.cache/agy-orchestrator").expanduser().resolve()
 
 
-def check_cache_format() -> None:
+def check_cache_format(write: bool = True) -> None:
     """Stop when a newer runner changed the cache format; record the format in a new cache."""
     cache = get_cache_dir()
     path = cache / "format.json"
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
-        if cache.is_dir():
+        if write and cache.is_dir():
             atomic_json(path, {"cache_format": CACHE_FORMAT})
         return
     except json.JSONDecodeError as exc:
@@ -47,7 +47,7 @@ def check_cache_format() -> None:
         raise RuntimeError(
             f"The cache at {cache} uses format {found}, but this runner ({RUNNER_VERSION}) supports "
             f"format {CACHE_FORMAT}. Update Relay: run install.sh again, or update the extension.")
-    if found < CACHE_FORMAT:
+    if write and found < CACHE_FORMAT:
         atomic_json(path, {"cache_format": CACHE_FORMAT})
 
 

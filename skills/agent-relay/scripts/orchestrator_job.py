@@ -23,8 +23,8 @@ import dashboard
 import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
-from workflow import (BaselineStopped, check_summary, compare_checks, dependencies, producers, read_manifest,
-                      result_sources, schedule, with_context)
+from workflow import (CONTEXT_LIMIT, BaselineStopped, check_summary, compare_checks, compose_prompt,
+                      dependencies, producers, read_manifest, render_context, result_sources, schedule, with_context)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
@@ -50,7 +50,8 @@ from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
     extract_claude_usage, extract_result, maybe_parse_json, parse_agy_json, parse_codex_jsonl,
 )
-from workflow_results import PRODUCER_INSTRUCTION, RESULT_SCHEMA, ResultError, validate_result
+from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
+                              estimate_tokens, render_upstream, validate_result)
 from verification import attempt_record, metrics_report, save_metrics, verification_command
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
@@ -1081,6 +1082,25 @@ def save_handoff_packet(
     return str(path)
 
 
+PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
+    "index", "id", "name", "job_id", "workflow_id", "step_id", "depends_on", "results_from",
+    "result_status", "upstream_sources", "upstream_chars", "upstream_estimated_tokens", "blocked_by",
+    "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
+    "skipped", "cancelled", "timed_out", "invalid_response", "duration_sec", "partial_work", "failure_stage",
+    "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
+    "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
+    "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
+    "recommended_action",
+)
+
+
+def public_entry(entry: dict) -> dict:
+    """Only producers have a non-null result status, even on failure or skip."""
+    if entry.get("result_status") is None:
+        return entry
+    return {key: entry[key] for key in PUBLIC_PRODUCER_FIELDS if key in entry}
+
+
 def extract_run_diagnostics(
     parsed: Any,
     *,
@@ -1104,10 +1124,11 @@ def extract_run_diagnostics(
     host_reserve: HostReserve = HostReserve(),
     allowed: list[str] | None = None,
     plain_text: bool = False,
+    producer: bool = False,
     risk: str = "standard", policy: str = "balanced", required: list[str] | None = None,
 ) -> dict[str, Any]:
     """Normalize diagnostics across Claude and Codex runs, recording cooldowns and Handoff Packets."""
-    rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr)
+    rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr, producer=producer)
     auth_info = detect_auth_error(parsed, ok=ok, stdout=stdout, stderr=stderr)
     budget_exceeded = detect_budget_exceeded(parsed)
     parsed_is_error = isinstance(parsed, dict) and (
@@ -1146,6 +1167,8 @@ def extract_run_diagnostics(
         if not isinstance(session_id, str) or not session_id.strip():
             session_id = None
         num_turns = parsed.get("num_turns")
+        if producer and type(num_turns) is not int:
+            num_turns = None
         if provider == "claude":
             raw_denials = parsed.get("permission_denials")
             denials = raw_denials if isinstance(raw_denials, list) else []
@@ -1199,9 +1222,19 @@ def extract_run_diagnostics(
     handoff_file: str | None = None
     resumable = bool(session_id and not no_session_persistence)
 
-    if rate_info["rate_limited"]:
+    # This runs before result validation. Filter at the first write, including failed producers.
+    details = {
+        "session_id": session_id, "resumable": resumable, "dirty_files": dirty_files,
+        "permission_denials": denials, **rate_info, **auth_info,
+    }
+    if producer:
+        details["result_status"] = "missing"
+        details = public_entry(details)
+    rate_reason = details.get("rate_limit_reason")
+    if details["rate_limited"]:
+        rate_reason = rate_reason or "rate_limited"
         reset_source = "\n".join(
-            part for part in (rate_info.get("rate_limit_reason") or "", stderr, stdout) if part
+            part for part in (rate_reason, stderr, stdout) if part
         )
         reset_at, reset_in_minutes = parse_reset_time(reset_source)
         recommended_action = recommend_limit_action(
@@ -1212,7 +1245,7 @@ def extract_run_diagnostics(
         if persist_state:
             record_cooldown(
                 provider,
-                reason=rate_info.get("rate_limit_reason"),
+                reason=rate_reason,
                 reset_at=reset_at,
                 reset_in_minutes=reset_in_minutes,
             )
@@ -1235,15 +1268,14 @@ def extract_run_diagnostics(
             cwd=cwd,
             original_prompt=original_prompt,
             skills=skills or [],
-            session_id=session_id,
-            resumable=resumable,
-            dirty_files=dirty_files,
+            session_id=details["session_id"],
+            resumable=details["resumable"],
+            dirty_files=details["dirty_files"],
             fallbacks=fallbacks, task=task, author=author, complexity=complexity, baseline=baseline,
             policy={**policy_fields(host_reserve, allowed), "routing_policy": policy,
                     "risk": risk, "required": required or []},
             restricted=restricted,
-            failure_reason=rate_info.get("rate_limit_reason")
-            or ("budget_exceeded" if budget_exceeded else "timed_out"),
+            failure_reason=rate_reason or ("budget_exceeded" if budget_exceeded else "timed_out"),
             reset_at=reset_at,
             reset_in_minutes=reset_in_minutes,
             recommended_action=recommended_action,
@@ -1261,17 +1293,14 @@ def extract_run_diagnostics(
         "provider": provider,
         "model": model,
         "effort": effort,
-        "session_id": session_id,
-        "resumable": resumable,
+        **details,
         "blocked": blocked,
-        "permission_denials": denials,
         "budget_exceeded": budget_exceeded,
         "total_cost_usd": total_cost_usd,
         **estimate,
         "num_turns": num_turns,
         "models_used": models_used,
         "usage": usage,
-        "dirty_files": dirty_files,
         "partial_work": partial_work,
         "failure_stage": failure_stage,
         "reset_at": reset_at,
@@ -1279,8 +1308,6 @@ def extract_run_diagnostics(
         "recommended_action": recommended_action,
         "handoff_file": handoff_file,
         "suggested_fallbacks": fallbacks,
-        **rate_info,
-        **auth_info,
     }
 
 
@@ -1381,7 +1408,7 @@ def codex_schema_file(dry_run: bool) -> Iterator[str]:
         path.unlink(missing_ok=True)
 
 
-def take_result(payload: dict[str, Any], provider: str, sink: dict[str, Any] | None) -> None:
+def take_result(payload: dict[str, Any], provider: str, sink: dict[str, Any] | None) -> dict[str, Any]:
     """Move a producer's answer out of its entry. Only the sink gets the content and the raw streams."""
     status = "missing"
     if payload["ok"]:
@@ -1396,8 +1423,7 @@ def take_result(payload: dict[str, Any], provider: str, sink: dict[str, Any] | N
     if sink is not None:
         sink["stdout"], sink["stderr"] = payload["stdout"], payload["stderr"]
     payload["result_status"] = status
-    payload["stdout"] = payload["stderr"] = ""
-    payload.pop("parsed", None)
+    return {**public_entry(payload), "stdout": "", "stderr": ""}
 
 
 def require_cli_worker(reserve: HostReserve, provider: str) -> None:
@@ -1689,6 +1715,7 @@ def execute_single_run(
             persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
             host_reserve=host_reserve, allowed=allowed,
             plain_text=prov == "claude" and output_format == "text",
+            producer=result_schema,
             risk=risk, policy=policy, required=required,
             restricted=restricted or sandbox == "read-only",
         )
@@ -1711,15 +1738,16 @@ def execute_single_run(
             payload["skill_warnings"] = skill_warnings
         if parsed is not None:
             payload["parsed"] = parsed
-        if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
-            payload["stdout"] = parsed.get("result") or result["stdout"]
         payload.update(diag)
-        if payload["invalid_response"] and not payload["stderr"]:
-            payload["stderr"] = "Worker returned no complete final response. Inspect the provider output."
         payload["resumed"] = bool(resume or continue_last)
         payload["job_id"] = job.key
         if result_schema:
-            take_result(payload, prov, result_sink)
+            payload = take_result(payload, prov, result_sink)
+        else:
+            if prov == "claude" and not wrap_json and not output_format and isinstance(parsed, dict):
+                payload["stdout"] = parsed.get("result") or result["stdout"]
+            if payload["invalid_response"] and not payload["stderr"]:
+                payload["stderr"] = "Worker returned no complete final response. Inspect the provider output."
         payload["outcome"] = outcome(payload)
         if prov == "claude" and output_format == "text" and effective_ok:
             payload["outcome"]["summary"] = result["stdout"]
@@ -1740,6 +1768,8 @@ def compact_result(payload: dict[str, Any]) -> dict[str, Any]:
     """Keep the final answer and status without echoing the full provider transcript."""
     if payload.get("dry_run"):
         return payload
+    if payload.get("result_status") is not None:
+        return public_entry(payload)
     compact = {key: value for key, value in payload.items() if key not in ("parsed", "stdout")}
     if "outcome" in compact:
         compact["outcome"] = {k: v for k, v in compact["outcome"].items() if k != "summary"}
@@ -2178,7 +2208,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             raise ValueError("Supply task_type with routing options.")
         selected, eff, cwd = execution_settings(prov, model, eff,
                                                 spec.get("resume"), cwd, normalize_str_list(spec.get("extra_args")))
-        prompt = with_context(read_prompt(spec.get("prompt"), spec.get("prompt_file")), spec.get("context"))
+        static_prompt = read_prompt(spec.get("prompt"), spec.get("prompt_file"))
+        context_block = render_context(spec.get("context"))
         skills = normalize_str_list(spec.get("skills") or spec.get("skill"))
         lean = not bool(spec.get("full_context")) if "full_context" in spec else (not args.full_context)
         plans.append(
@@ -2190,7 +2221,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "model": selected,
                 "effort": eff,
                 "cwd": cwd,
-                "prompt": prompt,
+                "static_prompt": static_prompt,
+                "context_block": context_block,
                 "skills": skills,
                 "allow_claude_only_skill": bool(spec.get("allow_claude_only_skill", False)),
                 "lean": lean,
@@ -2232,13 +2264,15 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             root = workspace_root(plan["cwd"])
             plan["queue"] = queues.setdefault(root, threading.Lock())
 
-    def execute_plan(plan: dict[str, Any]) -> dict[str, Any]:
+    def execute_plan(plan: dict[str, Any], prompt: str | None = None) -> dict[str, Any]:
+        recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
         rc, entry = execute_single_run(
             provider=plan["provider"], task=plan["task"], author=plan["author"], complexity=plan["complexity"],
             risk=plan["risk"], policy=plan["policy"],
             host_reserve=plan["host_reserve"], allowed=plan["allowed"], required=plan["required"],
             cwd=plan["cwd"],
-            prompt=plan["prompt"],
+            prompt=recovery_prompt if prompt is None else prompt,
+            recovery_task=(recovery_prompt, plan["skills"]),
             model=plan["model"],
             effort=plan["effort"],
             skills=plan["skills"],
@@ -2277,10 +2311,16 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["serialized_workspace"] = "queue" in plan
             preview["id"] = keys[plan["index"]]
             preview["depends_on"] = graph[preview["id"]]
+            preview["results_from"] = sources[preview["id"]]
+            preview["produces_result"] = plan["result_schema"]
+            free = min(UPSTREAM_LIMIT, CONTEXT_LIMIT - len(plan["context_block"]))
+            preview["upstream_limit_chars"] = UPSTREAM_LIMIT
+            preview["upstream_free_chars"] = free
+            preview["upstream_max_estimated_tokens"] = estimate_tokens(free)
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
             previews.append(preview)
-        print(json.dumps({"dry_run": True, "jobs": previews}, indent=2))
+        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, "jobs": previews}, indent=2))
         return 0
 
     out_dir: Path | None = None
@@ -2301,13 +2341,18 @@ def cmd_parallel(args: argparse.Namespace) -> int:
 
     stacks: dict[str, ExitStack] = {}
 
-    def finish_step(job: Job, entry: dict[str, Any]) -> None:
+    def finish_step(job: Job, entry: dict[str, Any]) -> dict[str, Any]:
         launched = entry["returncode"] is not None
         reason = worker_failure(entry) if launched else entry["stop_reason"]
         status = SKIPPED if entry["skipped"] else job_status(reason)
-        entry.update(job_id=job.key, status=status, stop_reason=reason)
-        if job.data["step_id"] in producing:
-            entry.setdefault("result_status", "missing")
+        entry.update(job_id=job.key, status=status, stop_reason=reason, step_id=job.data["step_id"],
+                     upstream_chars=job.data["upstream_chars"])
+        entry["result_status"] = entry.get("result_status") or job.data["result_status"]
+        entry = public_entry(entry)
+        if launched and entry.get("rate_limited"):
+            trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
+        elif launched and entry.get("auth_error"):
+            trip_breaker(job.data["provider"], "auth_error", entry.get("auth_error_reason"))
         job.update(status, attempts=[attempt_record(entry, None)] if launched else [],
                    stop_reason=reason, blocked_by=entry.get("blocked_by", []),
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
@@ -2315,8 +2360,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                    handoff_file=entry.get("handoff_file"))
         # Release the workspace before the next editor leaves the queue.
         stacks[job.key].close()
+        return entry
 
-    def on_skip(plan: dict[str, Any], reason: str, blocked_by: list[str]) -> dict[str, Any]:
+    def on_skip(plan: dict[str, Any], reason: str, blocked_by: list[str], **details: Any) -> dict[str, Any]:
         cancelled = reason == "cancelled"
         entry = {
             "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
@@ -2327,10 +2373,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             "session_id": None, "resumable": False, "blocked": False, "permission_denials": [],
             "budget_exceeded": False, "total_cost_usd": None, "num_turns": None,
             "models_used": [], "usage": None, "dirty_files": None, "partial_work": False,
-            "handoff_file": None,
+            "handoff_file": None, **details,
         }
-        finish_step(plan["job"], entry)
-        return entry
+        return finish_step(plan["job"], entry)
 
     def guarded_run(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         with plan.get("queue", nullcontext()):
@@ -2344,26 +2389,39 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         if breakers[prov].is_set():
             with breaker_lock:
                 info = breaker_info[prov]
-            return {
-                **on_skip(plan, "provider_stopped", []),
-                "skip_reason": f"Aborted before launch because an earlier {prov} job hit {info['kind']}.",
-                "rate_limited": info["kind"] == "rate_limited",
-                "rate_limit_reason": info["reason"] if info["kind"] == "rate_limited" else None,
-                "auth_error": info["kind"] == "auth_error",
-                "auth_error_reason": info["reason"] if info["kind"] == "auth_error" else None,
-                "recommended_action": "fallback_now" if info["kind"] == "rate_limited" else None,
-            }
+            return on_skip(
+                plan, "provider_stopped", [],
+                skip_reason=f"Aborted before launch because an earlier {prov} job hit {info['kind']}.",
+                rate_limited=info["kind"] == "rate_limited",
+                rate_limit_reason=info["reason"] if info["kind"] == "rate_limited" else None,
+                auth_error=info["kind"] == "auth_error",
+                auth_error_reason=info["reason"] if info["kind"] == "auth_error" else None,
+                recommended_action="fallback_now" if info["kind"] == "rate_limited" else None,
+            )
+
+        requested = sources[job.data["step_id"]]
+        try:
+            block = render_upstream([(source, results[source]) for source in requested])
+        except ResultError as exc:
+            if exc.reason != "too_large":
+                raise
+            return on_skip(plan, "upstream_too_large", requested)
+        try:
+            prompt = compose_prompt(plan["static_prompt"], plan["context_block"], block)
+        except ValueError:
+            return on_skip(plan, "upstream_too_large", requested)
+        if block:
+            job.data.update(upstream_sources=requested, upstream_chars=len(block),
+                            upstream_estimated_tokens=estimate_tokens(len(block)))
 
         start = time.monotonic()
         try:
-            entry = execute_plan(plan)
+            entry = execute_plan(plan, prompt)
         except (QuotaExhausted, HostQuotaBlocked) as exc:
             exhausted = isinstance(exc, QuotaExhausted)
-            return {
-                **on_skip(plan, "provider_stopped", []), "skip_reason": str(exc),
-                "rate_limited": exhausted, "rate_limit_reason": str(exc) if exhausted else None,
-                "host_quota_blocked": not exhausted, "recommended_action": "fallback_now",
-            }
+            return on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
+                           rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
+                           host_quota_blocked=not exhausted, recommended_action="fallback_now")
         except Exception as exc:
             entry = {
                 "provider": prov, "model": plan["model"], "effort": plan["effort"],
@@ -2373,12 +2431,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "blocked": False,
             }
         entry.update(index=plan["index"], name=plan["name"], skipped=False)
-        if entry.get("rate_limited"):
-            trip_breaker(prov, "rate_limited", entry.get("rate_limit_reason"))
-        elif entry.get("auth_error"):
-            trip_breaker(prov, "auth_error", entry.get("auth_error_reason"))
+        entry = finish_step(job, entry)
 
-        finish_step(job, entry)
         if out_dir is not None:
             streams = plan.get("result_sink", entry)
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
@@ -2456,6 +2510,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")} for row in started_jobs])
     summary = {
         "workflow_id": workflow_id,
+        "runner_version": RUNNER_VERSION,
         **counts(results),
         "by_provider": by_provider,
         "blocked_jobs": [
@@ -2464,7 +2519,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "name": r["name"],
                 "provider": r.get("provider"),
                 "session_id": r.get("session_id"),
-                "permission_denials": r.get("permission_denials", []),
+                **({"permission_denials": r.get("permission_denials", [])} if r["result_status"] is None else {}),
             }
             for r in results
             if r.get("blocked")
@@ -2482,7 +2537,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "reset_in_minutes": r.get("reset_in_minutes"),
                 "recommended_action": r.get("recommended_action"),
                 "handoff_file": r.get("handoff_file"),
-                "rate_limit_reason": r.get("rate_limit_reason"),
+                **({"rate_limit_reason": r.get("rate_limit_reason")} if r["result_status"] is None else {}),
             }
             for r in results
             if r.get("rate_limited")
@@ -2493,7 +2548,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "name": r["name"],
                 "provider": r.get("provider"),
                 "skipped": bool(r.get("skipped", False)),
-                "auth_error_reason": r.get("auth_error_reason"),
+                **({"auth_error_reason": r.get("auth_error_reason")} if r["result_status"] is None else {}),
             }
             for r in results
             if r.get("auth_error")
@@ -3844,9 +3899,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         args = orchestrator_settings.parse_args(parser, sys.argv[1:] if argv is None else argv)
-        check_cache_format()
         if args.subcommand == "plan":
             args.dry_run = True
+        check_cache_format(write=not getattr(args, "dry_run", False))
         if hasattr(args, "host_provider"):
             if not args.host_provider:
                 host = os.environ.get("AGY_ORCHESTRATOR_HOST_PROVIDER")

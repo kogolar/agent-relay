@@ -325,22 +325,27 @@ def detect_rate_limit(
     stdout: str = "",
     stderr: str = "",
     logs: str = "",
+    producer: bool = False,
 ) -> dict[str, Any]:
+    def limited(detail: object) -> dict[str, Any]:
+        reason = "rate_limited" if producer else str(detail).strip()[:240]
+        return {"rate_limited": True, "rate_limit_reason": reason}
+
     is_error, structured_texts, api_status = _extract_error_context(parsed, ok=ok)
 
     if isinstance(parsed, dict):
         err_val = parsed.get("error")
         if isinstance(err_val, str) and err_val.strip().lower() in RATE_LIMIT_ERROR_CODES:
             detail = parsed.get("result") or parsed.get("message") or err_val
-            return {"rate_limited": True, "rate_limit_reason": str(detail).strip()[:240]}
+            return limited(detail)
         if isinstance(err_val, dict):
             err_type = str(err_val.get("type") or err_val.get("code") or "").strip().lower()
             err_msg = str(err_val.get("message") or "").strip()
             if err_type in RATE_LIMIT_ERROR_CODES:
-                return {"rate_limited": True, "rate_limit_reason": (err_msg or err_type)[:240]}
+                return limited(err_msg or err_type)
         if api_status in RATE_LIMIT_HTTP_STATUSES:
             detail = parsed.get("result") or parsed.get("message") or f"API error status {api_status}"
-            return {"rate_limited": True, "rate_limit_reason": str(detail).strip()[:240]}
+            return limited(detail)
 
     candidates: list[str] = list(structured_texts)
     if stderr:
@@ -353,7 +358,7 @@ def detect_rate_limit(
     for text in candidates:
         matched = _find_pattern_match(text, RATE_LIMIT_PATTERNS)
         if matched:
-            return {"rate_limited": True, "rate_limit_reason": matched}
+            return limited(matched)
 
     return {"rate_limited": False, "rate_limit_reason": None}
 
