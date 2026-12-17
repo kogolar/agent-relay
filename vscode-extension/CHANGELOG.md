@@ -1,8 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.3.1
 
 - When a job starts, Relay asks for the task type after the providers. The **Task Type** setting is first, so Enter keeps it. Esc stops the job.
+- The dashboard offers **Recover** and **Retry** for rejected jobs.
+- The extension includes runner 1.5.1.
 
 ## 1.3.0
 
