@@ -317,11 +317,11 @@ Start phase 2 only after phase 1 is merged.
 - A consumer gets `input_commit = snapshot_commit` of its `base_from`, and its worktree uses `prepare_tree(commit=input_commit)`. Its record gets `base_from`, `base_commit`, `input_commit` and `origin_cwd`.
 - `cmd_parallel` calls `delete_workflow_refs(repo, workflow_id)` for each repository in a `finally` block.
 
-- [ ] **Step 1: Write the failing tests.** `test_consumer_starts_from_verified_snapshot` (the consumer worktree has the producer's new file; `HEAD == input_commit == producer.snapshot_commit`). `test_three_step_chain` (A → B → C: C's worktree has the edits of A and B; B's snapshot parent is A's snapshot). `test_failed_check_skips_consumer`. `test_rejected_snapshot_skips_consumer`. `test_verify_runs_for_a_step_without_consumers`. `test_metrics_are_saved_once_after_the_check` (verified and failed cases). `test_refs_are_deleted_after_success_and_error`. `test_two_consumers_share_one_snapshot`.
-- [ ] **Step 2: Run them.** Expected: FAIL.
-- [ ] **Step 3: Implement.**
-- [ ] **Step 4: Run the whole suite.** Expected: PASS.
-- [ ] **Step 5: Commit** `Verify workflow steps and start consumers from a snapshot`.
+- [x] **Step 1: Write the failing tests.** `test_consumer_starts_from_verified_snapshot` (the consumer worktree has the producer's new file; `HEAD == input_commit == producer.snapshot_commit`). `test_three_step_chain` (A → B → C: C's worktree has the edits of A and B; B's snapshot parent is A's snapshot). `test_failed_check_skips_consumer`. `test_rejected_snapshot_skips_consumer`. `test_verify_runs_for_a_step_without_consumers`. `test_metrics_are_saved_once_after_the_check` (verified and failed cases). `test_refs_are_deleted_after_success_and_error`. `test_two_consumers_share_one_snapshot`.
+- [x] **Step 2: Run them.** Expected: FAIL.
+- [x] **Step 3: Implement.**
+- [x] **Step 4: Run the whole suite.** Expected: PASS.
+- [x] **Step 5: Commit** `Verify workflow steps and start consumers from a snapshot`.
 
 ### Task 13: Dashboard support for snapshots
 
