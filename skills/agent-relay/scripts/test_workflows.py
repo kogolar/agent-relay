@@ -506,6 +506,42 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(plain["stop_reason"], "prerequisite_failed")
         self.assertTrue(other["ok"])
 
+    def test_failed_check_keeps_its_output_and_worktree(self) -> None:
+        specs = self.snapshot_steps()
+        specs[0]["verify"] = [sys.executable, "-c",
+                              "import sys; print('check-out-5c1e'); print('check-err-5c1e', file=sys.stderr); "
+                              "raise SystemExit(1)"]
+        specs.append({"id": "plain", "worktree": "third", "verify": [sys.executable, "-c", "print('plain-ok')"]})
+        out = self.repo.parent / "out"
+        a, b, plain = self.parallel(specs, "--out-dir", str(out), expected=1)["jobs"]
+
+        self.assertEqual(a["stop_reason"], "verification_failed")
+        self.assertIn("check-out-5c1e", Path(a["check_stdout_file"]).read_text(encoding="utf-8"))
+        self.assertIn("check-err-5c1e", Path(a["check_stderr_file"]).read_text(encoding="utf-8"))
+        self.assertEqual(Path(a["check_stdout_file"]).parent, out.resolve())
+        record = oj.load_job(a["job_id"])
+        check_cwd = Path(record["check_cwd"])
+        self.assertEqual(a["check_cwd"], record["check_cwd"])
+        self.assertTrue(check_cwd.is_dir())
+        self.assertNotEqual(check_cwd, Path(a["cwd"]))
+        self.assertEqual(check_cwd.parent, (self.cache / "worktrees").resolve())
+
+        self.assertTrue(plain["ok"])
+        self.assertEqual(oj.load_job(plain["job_id"])["check_cwd"], plain["cwd"])
+        self.assertIn("plain-ok", Path(plain["check_stdout_file"]).read_text(encoding="utf-8"))
+        self.assertNotIn("check_cwd", b)
+        self.assertNotIn("check_stdout_file", b)
+
+        stored = json.dumps([oj.load_job(job["job_id"]) for job in (a, b, plain)])
+        self.assertNotIn("check-out-5c1e", stored)
+        self.assertNotIn("check-err-5c1e", stored)
+
+    def test_check_output_files_need_out_dir(self) -> None:
+        specs = self.snapshot_steps()
+        a, _ = self.parallel(specs)["jobs"]
+        self.assertNotIn("check_stdout_file", a)
+        self.assertTrue(Path(oj.load_job(a["job_id"])["check_cwd"]).is_dir())
+
     def test_rejected_snapshot_skips_consumer(self) -> None:
         specs = self.snapshot_steps()
         fake = self.repo.parent / "claude"

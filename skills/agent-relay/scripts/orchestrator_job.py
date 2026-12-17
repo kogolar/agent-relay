@@ -1088,7 +1088,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "result_status", "upstream_sources", "upstream_chars", "upstream_estimated_tokens", "blocked_by",
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
-    "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit",
+    "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -2401,6 +2401,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             breakers[prov].set()
 
     stacks: dict[str, ExitStack] = {}
+    # Check output goes only to --out-dir files, never into records or printed rows.
+    check_streams: dict[str, dict[str, str]] = {}
 
     def finish_step(job: Job, entry: dict[str, Any]) -> dict[str, Any]:
         launched = entry["returncode"] is not None
@@ -2453,7 +2455,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 entry["snapshot_commit"] = commit
                 job.update("verifying", snapshot_commit=commit)
                 tree = prepare_tree(tree, "check", False, commit=commit)
+            job.data["check_cwd"] = entry["check_cwd"] = str(tree)
             check = verify_in_tree(job, entry, verify, tree, timeout)
+            check_streams[job.key] = {"stdout": str(check.get("stdout") or ""), "stderr": str(check.get("stderr") or "")}
         except SnapshotRejected as exc:
             job.data["snapshot_rejection"] = exc.reason
             entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
@@ -2558,6 +2562,12 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             meta_path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
             entry["stdout_file"] = str(stdout_path)
             entry["stderr_file"] = str(stderr_path)
+            check = check_streams.pop(job.key, None)
+            if check is not None:
+                for stream in ("stdout", "stderr"):
+                    path = out_dir / f"{prefix}.check.{stream}.txt"
+                    path.write_text(check[stream], encoding="utf-8")
+                    entry[f"check_{stream}_file"] = str(path)
         return entry
 
     started = time.monotonic()
