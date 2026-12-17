@@ -406,7 +406,7 @@ function treeItem(element) {
     item.description = element.change.code;
     item.tooltip = `${element.change.entry}\nSelect to see the diff against HEAD.`;
     item.iconPath = new vscode.ThemeIcon('file');
-    item.contextValue = 'changedFile';
+    item.contextValue = isWorktreeJob(element.job) ? 'changedFile.worktree' : 'changedFile';
     item.command = { command: `${SETTINGS}.openChange`, title: 'Open Change', arguments: [element] };
     return item;
 }

@@ -110,6 +110,8 @@ test('workflow facts show the commit IDs', () => {
         `Input commit: ${commit('b')}`,
         `Snapshot commit: ${commit('c')}`,
     ]);
+    assert.deepEqual(model.workflowFacts(job({ base_commit: commit('d').repeat(1) + 'd'.repeat(24) })),
+        [`Base commit: ${'d'.repeat(64)}`]);
     assert.deepEqual(model.workflowFacts(job({
         base_from: 7, base_commit: 'not a commit', input_commit: 'A'.repeat(40), snapshot_commit: '',
     })), []);

@@ -249,6 +249,10 @@ async function relayWorktree(job, cacheDir, roots) {
         !path.isAbsolute(job.cwd) || !path.isAbsolute(job.origin_cwd)) return undefined;
     const [worktree, origin, cache] = await Promise.all([job.cwd, job.origin_cwd, cacheDir].map(realPathOrUndefined));
     if (!worktree || !origin || !cache) return undefined;
+    // Git cannot run in a file. Refuse before it fails with a raw system error.
+    if (!(await Promise.all([worktree, origin].map(folder => fs.stat(folder)))).every(stat => stat.isDirectory())) {
+        return undefined;
+    }
     const realRoots = (await Promise.all(roots.map(realPathOrUndefined))).filter(root => root !== undefined);
     if (!realRoots.some(root => containsPath(root, origin))) return undefined;
     const folder = path.join(cache, 'worktrees');

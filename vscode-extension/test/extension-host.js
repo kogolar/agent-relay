@@ -18,6 +18,8 @@ async function checkWorkflow(extension) {
     const errors = [];
     const opened = [];
     const refused = [];
+    const worktreeCommands = [];
+    let answer;
     let details;
     let tree;
     let treeChanged;
@@ -44,11 +46,16 @@ async function checkWorkflow(extension) {
                 };
             },
             async showQuickPick(items) { details = items; },
+            async showInformationMessage() { return answer; },
             async showErrorMessage(message) { refused.push(message); },
             async showWarningMessage() {},
         }),
         commands: override(vscode.commands, {
             executeCommand(id, ...args) {
+                if (id === 'agentRelay.openWorktree') {
+                    worktreeCommands.push(args);
+                    return Promise.resolve();
+                }
                 if (id !== 'vscode.openFolder') return vscode.commands.executeCommand(id, ...args);
                 opened.push(args);
                 return Promise.resolve();
@@ -89,7 +96,16 @@ async function checkWorkflow(extension) {
         await handlers.get('agentRelay.openWorktree')({ job_id: '3'.repeat(32) });
         assert.equal(opened.length, 1, 'Refuse a worktree outside the cache.');
         assert.deepEqual(refused, ['Relay cannot open this worktree.']);
-        errors.length = 0;
+        assert.deepEqual(errors, ['Relay cannot open this worktree.']);
+        // The prompt for a file in a worktree starts the command only when the user selects its button.
+        const change = { entry: '?? changed.txt', code: '??' };
+        await handlers.get('agentRelay.openChange')({ job: element.job, change });
+        assert.equal(worktreeCommands.length, 0, 'Do not open a worktree without the button.');
+        answer = 'Open Worktree';
+        await handlers.get('agentRelay.openChange')({ job: element.job, change });
+        assert.equal(worktreeCommands.length, 1, 'Open the worktree when the user selects the button.');
+        assert.equal(worktreeCommands[0][0].job.job_id, '1'.repeat(32));
+        assert.deepEqual(errors, ['Relay cannot open this worktree.'], 'The prompt branch reports no new error.');
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }

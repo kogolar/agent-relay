@@ -79,9 +79,9 @@ test('resolves recorded Git paths from the worktree root and rejects paths outsi
         assert.deepEqual(await resolveChangedFile(cwd, ' D nested/gone/dir/file.txt', [cwd]),
             { path: path.join(cwd, 'gone/dir/file.txt'), deleted: true });
         await assert.rejects(resolveChangedFile(cwd, ' M nested/missing.txt', [cwd]), /could not be opened/);
-        await assert.rejects(resolveChangedFile(cwd, ' D outside-gone.txt', [cwd]), /outside/);
-        await assert.rejects(resolveChangedFile(cwd, '?? outside.txt', [cwd]), /outside/);
-        await assert.rejects(resolveChangedFile(cwd, '?? nested/link.txt', [cwd]), /outside/);
+        for (const entry of [' D outside-gone.txt', '?? outside.txt', '?? nested/link.txt']) {
+            await assert.rejects(resolveChangedFile(cwd, entry, [cwd]), { code: 'OUTSIDE_WORKSPACE' });
+        }
     } finally {
         await fs.rm(temporary, { recursive: true, force: true });
     }
@@ -304,7 +304,7 @@ test('relayWorktree rejects a symbolic link out of the cache', () => withRelayWo
     assert.equal(await relayWorktree({ cwd: toOutside, origin_cwd: origin }, cache, [origin]), undefined);
 }));
 
-test('relayWorktree rejects another repository', () => withRelayWorktree(async ({ temporary, origin, cache, git }) => {
+test('relayWorktree rejects another repository', () => withRelayWorktree(async ({ temporary, origin, cache, worktree, git }) => {
     const { relayWorktree } = require('../runner');
     const other = path.join(temporary, 'other-repo');
     await fs.mkdir(other);
@@ -315,9 +315,10 @@ test('relayWorktree rejects another repository', () => withRelayWorktree(async (
     const foreign = path.join(cache, 'worktrees', 'foreign');
     git(other, 'worktree', 'add', '-q', '--detach', foreign);
     assert.equal(await relayWorktree({ cwd: foreign, origin_cwd: origin }, cache, [origin]), undefined);
-    // A plain folder with a copied .git file is not a worktree of the origin either.
+    // A folder with a copied .git file has the same Git folder, but Git does not list it as a worktree.
     const copy = path.join(cache, 'worktrees', 'copy');
     await fs.mkdir(copy);
+    await fs.copyFile(path.join(worktree, '.git'), path.join(copy, '.git'));
     assert.equal(await relayWorktree({ cwd: copy, origin_cwd: origin }, cache, [origin]), undefined);
 }));
 
@@ -325,4 +326,13 @@ test('relayWorktree rejects a subfolder of a worktree', () => withRelayWorktree(
     const { relayWorktree } = require('../runner');
     await fs.mkdir(path.join(worktree, 'src'));
     assert.equal(await relayWorktree({ cwd: path.join(worktree, 'src'), origin_cwd: origin }, cache, [origin]), undefined);
+}));
+
+test('relayWorktree rejects a regular file in place of a folder', () => withRelayWorktree(async ({ origin, cache }) => {
+    const { relayWorktree } = require('../runner');
+    const file = path.join(cache, 'worktrees', 'file');
+    await fs.writeFile(file, 'not a folder');
+    assert.equal(await relayWorktree({ cwd: file, origin_cwd: origin }, cache, [origin]), undefined);
+    assert.equal(await relayWorktree({ cwd: path.join(cache, 'worktrees', 'step-1'), origin_cwd: path.join(origin, 'a.txt') },
+        cache, [origin]), undefined);
 }));

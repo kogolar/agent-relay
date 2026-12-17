@@ -24,7 +24,8 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   changed_files?: unknown[], started_at?: string, workflow_id?: string, step_id?: string,
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
- *   upstream_chars?: number, upstream_estimated_tokens?: number }} Job
+ *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
+ *   input_commit?: string, snapshot_commit?: string }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
  *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean }} JobOptions
@@ -54,6 +55,7 @@ function jobWorkspace(job) {
 }
 
 const COMMIT_ID = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
+/** @type {readonly (readonly ['base_commit' | 'input_commit' | 'snapshot_commit', string])[]} */
 const COMMIT_FACTS = [['base_commit', 'Base commit'], ['input_commit', 'Input commit'], ['snapshot_commit', 'Snapshot commit']];
 
 /** @param {string[] | undefined} steps */

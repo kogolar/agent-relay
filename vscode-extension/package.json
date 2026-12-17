@@ -63,7 +63,7 @@
         { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@1" },
         { "command": "agentRelay.details", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@2" },
         { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem == job.active", "group": "job@3" },
-        { "command": "agentRelay.openWorktree", "when": "view == agentRelay.jobs && viewItem == changedFile", "group": "file@1" },
+        { "command": "agentRelay.openWorktree", "when": "view == agentRelay.jobs && viewItem == changedFile.worktree", "group": "file@1" },
         { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" }
       ],
       "editor/context": [

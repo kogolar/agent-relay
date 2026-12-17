@@ -80,6 +80,7 @@ record = {
     "started_at": started,
     "activity": [{"status": "skipped", "at": started}],
     "attempts": [],
+    "changed_files": ["?? changed.txt"],
 }
 (jobs / f"{job_id}.json").write_text(json.dumps(record), encoding="utf-8")
 # A forged record: its folder is in the workspace repository, but not in the cache worktree folder.
