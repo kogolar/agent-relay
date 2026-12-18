@@ -5,197 +5,258 @@
   </picture>
 </p>
 
-# Relay for Antigravity
-
-Relay was called Model Orchestrator before. See [ADR-0016](docs/adr/0016-rename-to-agent-relay.md).
-
 [![Tests](https://github.com/kogolar/agent-relay/actions/workflows/test.yml/badge.svg)](https://github.com/kogolar/agent-relay/actions/workflows/test.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/kogolar.relay-agents?label=VS%20Code%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=kogolar.relay-agents)
 
-A zero-dependency Antigravity plugin that orchestrates **native Gemini 4** (`Gemini 4 Neon`, `Gemini 4 Carbon`, `Gemini 4 Hydrogen`), **Claude CLI** (`claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2`), and **Codex CLI** (`gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra`) under one smart routing and safety layer.
+# Relay
+
+**Relay lets one supervising agent route coding tasks to Gemini, Claude Code, and Codex CLI.**
+
+Keep your main session open while workers edit code in separate Git worktrees. Relay can reserve quota for your host agent and run your tests before you review each result. If a worker hits a limit, you can pass the unfinished task to another approved provider.
+
+[Quickstart](#quickstart) · [Install for VS Code](#vs-code) · [User guide](skills/agent-relay/GUIDE.md) · [Formerly Model Orchestrator](docs/adr/0016-rename-to-agent-relay.md)
 
 ## Table of contents
 
-- [Documentation](#documentation)
-- [Economy defaults](#economy-defaults)
-- [Execution policy](#execution-policy)
-- [Verified execution](#verified-execution)
-  - [Supervise foreground jobs](#supervise-foreground-jobs)
-  - [Dispatch limits](#dispatch-limits)
-  - [Choose a model](#choose-a-model)
-  - [Compare models](#compare-models)
-  - [Context and verification](#context-and-verification)
-  - [Dependent jobs](#dependent-jobs)
-  - [VS Code extension](#vs-code-extension)
-  - [Local dashboards](#local-dashboards)
-  - [Single-model comparisons](#single-model-comparisons)
-- [Architecture](#architecture)
-- [Requirements](#requirements)
-- [Installation](#installation)
-  - [Option 1: Install script (recommended)](#option-1-install-script-recommended)
-  - [Option 2: Clone directly into Antigravity's plugins folder](#option-2-clone-directly-into-antigravitys-plugins-folder)
-- [Model Routing Matrix](#model-routing-matrix)
-- [CLI Quickstart](#cli-quickstart)
-- [Working Outside Antigravity (Backup Orchestrator Mode)](#working-outside-antigravity-backup-orchestrator-mode)
-- [Development & Tests](#development--tests)
-- [License](#license)
+- [Why Relay](#why-relay) · [How it works](#how-it-works) · [Feature overview](#feature-overview)
+- [Requirements](#requirements) · [Installation](#installation) · [Quickstart](#quickstart)
+- [Supported models and routing matrix](#supported-models-and-routing-matrix) · [Core concepts](#core-concepts) · [Working outside Antigravity](#working-outside-antigravity)
+- [Documentation](#documentation) · [Development and tests](#development-and-tests) · [Contributing](#contributing) · [License](#license)
 
-## Documentation
+## Why Relay
 
-Read the full [Relay user guide](skills/agent-relay/GUIDE.md). It explains how Relay works, how to start a job from VS Code and from the terminal, each dashboard tab, every dashboard setting and VS Code extension setting, and which setting takes precedence. The live dashboard shows the same guide in its **Guide** tab.
+- **Keep quota for your own work.** Set a host provider. Relay prefers other providers and protects the last 20% of each reported host quota window by default.
+- **Check the result yourself.** Give Relay a test command. See the exit code and the changed files in one job record.
+- **Run independent tasks together.** Give each worker a separate checkout so one edit cannot overwrite another in the same folder.
+- **Get an independent review.** Exclude the provider that wrote the code, even when no other provider is available.
 
-**Not only for Antigravity.** The runner is a standalone Python CLI. Claude Code and Codex CLI users can install the skill with `./install.sh --all-clis` and route work across the CLIs that are signed in. See [Working Outside Antigravity](#working-outside-antigravity-backup-orchestrator-mode).
+## How it works
 
-## Economy defaults
+The host is the agent you work with. A worker does one task. You can also start a job from a terminal or VS Code without a host.
 
-Finish small tasks in the current session. Delegate once when a specialist adds value. Give the worker known files and acceptance checks before it investigates. Avoid a second repository scan. Use independent review for high-risk changes or by request. The host agent follows these instructions. The Python runner enforces the limits below.
+```text
+Host agent, terminal or VS Code
+  → Python runner → Route by task, permissions and quota
+  → Worker CLI (claude, codex or agy)
+  → Local verifier → Result in the terminal, VS Code and dashboard
+```
 
-| Control | Default | Override |
+This is the path for a verified job, called a **dispatch**. Inside Antigravity, the host can also delegate directly to native Gemini after it checks the route.
+
+Relay runs locally. Each CLI sends the task to its own provider with your sign-in. There is no Relay server.
+
+## Feature overview
+
+| Feature | What it does | Command or flag |
 | --- | --- | --- |
-| Dispatch attempts | 1 | `--max-attempts 2` or `3` |
-| Parallel workers | 2 concurrent jobs | `--max-workers N` |
-| Reasoning | Medium for routine work, high for complex and extreme work | Extreme retries can use xhigh |
-| Dispatch output | Final answer and check status | `--full-output` |
-| Local foreground usage records | On | `--no-record-metrics` |
-| Saved prompts and answers for the dashboard | On | `--no-record-job-text` |
+| Readiness | Check CLIs, sign-ins and cooldowns without a model request. | `preflight` |
+| Routing | See the model, effort and fallback order. | `route --task-type coding` |
+| Preview | Inspect the planned attempts without live quota checks. | `plan` or `dispatch --dry-run` |
+| Verification | Run a trusted check after the worker finishes. | `dispatch --verify-json` |
+| Direct work | Start one worker without a verifier or continue a session. | `run`, `resume` |
+| Review | Request a read-only review from Claude or Codex. | `review --author-provider` |
+| Workflows | Run independent jobs or wait for earlier steps. | `parallel --jobs-file jobs.json` |
+| Handoff | Continue a stopped task with another provider. | `handoff` |
+| Supervision | Follow a job and inspect why it stopped. | `watch ID`, `explain ID`, `dashboard --live` |
+| Usage | Compare attempts, time, cost and results. | `metrics --by-task`, `performance`, `benchmark` |
 
-The parallel limit controls concurrency. All queued jobs still run unless a provider stops. For the lowest usage, submit fewer jobs. Use `--compact` for route, run, resume, unblock, parallel, review and handoff to reduce output sent back to the parent.
+## Requirements
 
-## Execution policy
+- macOS or Linux with Python 3.10 or later. The runner uses only the Python standard library.
+- At least one signed-in CLI for terminal jobs. Use [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude auth login`), [Codex CLI](https://github.com/openai/codex) (`codex login`) or the [Antigravity](https://antigravity.google) CLI (`agy`). Native Gemini in Antigravity needs no separate `gemini` CLI.
+- A trusted local check command for dispatch. The quickstart uses Python and Git.
 
-The router checks local CLI availability, the Codex model cache, model effort limits and provider cooldowns. Run `preflight` to check login status. The route table gives preferences. Remote access, prices and comparative quality require separate checks.
+## Installation
 
-- Use `run` for one explicit job. Use `dispatch` for a verified job with bounded retries.
-- Use `--author-provider` for independent reviews. The router excludes that provider even when all other providers are unavailable.
-- Use `resume` with a session ID. The runner restores the saved directory, model and effort. For older sessions, supply the original directory, model and effort.
-- Use `--worktree` for parallel editing. The runner creates a detached Git worktree from HEAD under the local cache. Uncommitted changes stay in the original directory. Keep the reported path until you integrate your changes.
-- Routing checks live included quota through the Codex app server and the Antigravity CLI. It skips a provider that reports exhaustion and selects the next allowed model. An explicit run stops before launch if the provider reports exhaustion. The `route` response includes each candidate's quota status, remaining percentage, and reset time when available.
-- Quota reads use the provider CLI's existing sign-in and time out after five seconds for Codex or 15 seconds for Antigravity. Exact exhaustion blocks a launch. A failed or unsupported read gives `unknown`, so the provider can still run. Claude and native Gemini inside Antigravity use the local cooldown check. Dry runs use local checks. Explicit worker arguments that can change the account or backend skip the live read.
-- Pass `--host-provider gemini` in Antigravity, `--host-provider claude` in Claude Code, or `--host-provider codex` in Codex. Balanced routing prefers an eligible worker from another allowed provider and protects the last 20% of each reported host quota window. Set a different floor with `--host-reserve-percent`. If host quota is unknown, shared workers require explicit approval through `--allow-unknown-host-quota`. The override applies only to unknown quota.
-- The runner permits one shared foreground worker per provider and local state directory. A concurrent shared launch returns a reason. Detached Claude sessions need a different host provider. Inside Antigravity, follow the route result before native Gemini delegation. Keep one native worker active in the supervising session.
-- A rate limit stops the worker. Follow the reported recommendation. Wait only for a resumable session with a known reset under 30 minutes. Review the handoff packet before sharing it with another provider.
+### VS Code
 
-## Verified execution
+Install [Relay from the VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.relay-agents) or run this command.
 
-Preview the plan first. Use only providers that you have permission to use.
-
-```bash
-RUNNER=skills/agent-relay/scripts/orchestrator_job.py
-python3 "$RUNNER" dispatch --task-type coding \
-  --allow-provider claude --allow-provider codex \
-  --verify-json '["python3","-m","unittest","discover","-s","skills/agent-relay/scripts"]' \
-  --prompt "Fix the failing tests and preserve existing behavior." \
-  --dry-run
-python3 "$RUNNER" metrics --by-task
+```sh
+code --install-extension kogolar.relay-agents
 ```
 
-Remove `--dry-run` to execute. The verifier runs locally in the worker directory with your permissions. Supply trusted arguments only. The runner starts the command directly without a shell. Use exit code 0 for success, 1 for a quality failure and another code for a setup failure. If your test tool uses 1 for setup errors, wrap it or set `--max-attempts 1`.
+The extension includes the runner. Open a trusted local folder in desktop VS Code 1.90 or later. Select **Relay** in the Activity Bar. In **Relay Jobs**, select **Preview and Run Job**. Choose the providers, task and check. Read the plan before you select **Run Job**.
 
-With retries enabled, only a successful worker followed by verifier exit code 1 can trigger another attempt. The runner reuses an available session for the same provider, model and directory. It sends a short follow-up and skips skill reinjection. A model change or unavailable session starts a fresh worker with the original task. All attempts use the same directory.
+Expand the finished job to review each diff. See the [extension guide](vscode-extension/README.md) for jobs from a selection, a file or editor text.
 
-For example, an approved three-attempt coding job can use Sonnet medium, Sonnet high and Astra high. Extreme jobs start at high. An explicit pinned benchmark may request a higher effort.
+### Terminal and agent setup
 
-### Supervise foreground jobs
+```sh
+git clone https://github.com/kogolar/agent-relay.git
+cd agent-relay
+```
 
-Set `AGY_ORCHESTRATOR_HOST_PROVIDER` or pass `--host-provider` on each command. The flag takes precedence. A Claude or Codex host selects CLI routes outside Antigravity. A Gemini host uses native Gemini inside Antigravity. When you use Gemini in Antigravity and call the runner from another tool, also pass `--outside-antigravity`. Relay then sends Gemini work through `agy` and keeps the host reserve. The job saves this choice, and a later resume, retry or handoff cannot add it. Without a host, legacy calls have no supervisor reserve. Set the host explicitly in automation.
+For the [terminal quickstart](#quickstart), use this checkout directly. To let an agent find Relay, choose one install command. The installer replaces existing files at its target paths. Keep your source checkout outside those paths.
 
-Use `plan` with the same arguments as `dispatch` to preview a job. It makes no live quota checks. A successful foreground worker returns a job ID in JSON. Use `--compact` for direct runs. A valid final answer is required. A dispatch also requires a passing verifier. Inspect the changes and results before acceptance.
-
-| Command | Action |
+| Command | Effect |
 | --- | --- |
-| `jobs` | List foreground jobs in the current cache. |
-| `status ID`, `watch ID` | Read a snapshot or follow state changes as JSON lines. |
-| `explain ID` | Show the recorded selection, attempts and stop reason. |
-| `cancel ID` | Ask the running controller to stop its worker or verifier. Check the final state. |
-| `accept ID`, `reject ID` | Decide a job in `awaiting_acceptance`. Neither command changes files or merges code. |
-| `recover ID` | Start one linked dispatch. Reuse the saved session when available. |
-| `retry ID` | Start one linked dispatch with a fresh session in the same directory. |
+| `./install.sh` or `./install.sh --copy` | Copy the Antigravity plugin to `~/.gemini/config/plugins/agent-relay`. |
+| `./install.sh --symlink` | Link the plugin to this checkout so `git pull` updates it. |
+| `./install.sh --all-clis` | Also copy the skill to `~/.claude/skills/agent-relay` and `~/.agents/skills/agent-relay` for Claude Code and Codex CLI. |
+| `./install.sh --symlink --all-clis` | Link all three locations to this checkout. |
+| `./install.sh --uninstall` | Remove all three installs and any old `model-orchestrator` installs. |
+| `./install.sh --help` | Show the install options. |
 
-Recovery and retry require a new prompt and a trusted verifier. They keep the saved model, effort, directory, provider limits and review restrictions. A new job gets its own usage allowance. Check the previous spend first. Use `--dry-run` to preview. Inspect the working directory before recovering an interrupted job. Confirm that the old worker has stopped.
+For Antigravity alone, you can also clone directly into `~/.gemini/config/plugins/agent-relay`. Open **Customizations / Plugins** and enable **Relay**. Disable any other plugin with conflicting routing rules, such as `claude-orchestrator`.
 
-```bash
-python3 "$RUNNER" jobs
-python3 "$RUNNER" status "$JOB_ID"
-python3 "$RUNNER" explain "$JOB_ID"
-python3 "$RUNNER" recover "$JOB_ID" --prompt "Finish the remaining test fix." \
-  --verify-json '["python3","-m","unittest","discover","-s","skills/agent-relay/scripts"]' --dry-run
+## Quickstart
+
+Run these five steps in the same Bash or Zsh terminal from the Relay checkout. This example uses one signed-in CLI. Only step 4 sends a task to the provider and uses model quota.
+
+**1. Check your setup.** Find a ready provider in the output.
+
+```sh
+RUNNER="$PWD/skills/agent-relay/scripts/orchestrator_job.py"
+python3 "$RUNNER" preflight
 ```
 
-The runner stores local job records under `AGY_ORCHESTRATOR_CACHE_DIR/jobs`. The default directory is `~/.cache/agy-orchestrator/jobs`. These records contain paths, session IDs, routing decisions, usage and check status. They omit prompts, verifier commands and transcripts. The runner saves each job's prompt and final answer in a separate file under `AGY_ORCHESTRATOR_CACHE_DIR/job-text`, for the dashboard only. A workflow producer's answer is not saved. Use `--no-record-job-text` or the dashboard setting to stop this ([ADR-0022](docs/adr/0022-dashboard-job-text.md)). The separate handoff packets can contain prompts and diffs. Review them before sharing. The `--no-record-metrics` flag affects the metrics report only.
+**2. Check the route.** Set `PROVIDER` to `claude`, `codex` or `gemini`. Choose only a provider you trust with this task.
 
-Foreground editors in one parallel batch queue on the Git worktree root. Separate controllers using the same cache reject an overlapping editor. The dispatch keeps ownership through verification and retries. Give independent editors separate worktrees to run concurrently. Detached sessions and native Gemini use their own lifecycle. Use `wait` for detached Claude jobs. It returns 0 for success, 1 for failure, 3 for blocked, 4 for quota, 5 for authentication, 6 for a missing session and 124 for timeout.
+```sh
+PROVIDER=claude
+python3 "$RUNNER" route --outside-antigravity --task-type coding --allow-provider "$PROVIDER"
+```
 
-### Dispatch limits
+**3. Preview the job.** The worker will read the plugin name and write it to a new file in a separate worktree. The verifier checks the file against the expected name, `Relay`.
 
-Use `--max-job-seconds` to limit the combined worker and verification time across attempts. Planning time counts toward the limit. Setup operations such as quota reads can finish before the runner checks the deadline. The runner requests termination of the process group. If the OS denies this, it stops the direct child and warns you to check descendants. Dispatch returns 130 on cancellation and 124 on timeout.
+```sh
+TASK='Read plugin.json. Write its displayName as one line in relay-demo.txt. Change nothing else.'
+CHECK='["python3","-c","import pathlib, sys; sys.exit(pathlib.Path(\"relay-demo.txt\").read_text().strip() != \"Relay\")"]'
+python3 "$RUNNER" plan --outside-antigravity --task-type coding --allow-provider "$PROVIDER" \
+  --worktree --prompt "$TASK" --verify-json "$CHECK"
+```
 
-Use `--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` to limit retries. The runner checks cumulative reported usage between attempts. Missing usage stops the next attempt. One attempt can exceed a limit. Claude also receives the remaining dollar budget. The verifier can still run after the worker reaches a usage limit.
+If you saved defaults in the dashboard **Settings** tab, add `--ignore-settings` to steps 3 and 4. A saved model pin can conflict with `--allow-provider`.
 
-Retries get a short diagnostic with recognized test names or error codes. Setup failures and repeated nonempty diagnostics stop retries. Inspect `attempts`, `skipped_attempts` and `stop_reason` even if a later provider fails to start.
+**4. Run the verified dispatch.** Check the plan first. A passing check gives `verified: true` and leaves the job in `awaiting_acceptance`.
 
-### Choose a model
+```sh
+python3 "$RUNNER" dispatch --outside-antigravity --task-type coding --allow-provider "$PROVIDER" \
+  --worktree --prompt "$TASK" --verify-json "$CHECK"
+```
 
-Use `capabilities` for the local CLI adapter features and effort levels. The report distinguishes cached Codex levels from local policy. It cannot confirm remote access. Native Gemini features remain unknown. Repeat `--require-capability` to require more than one feature. The filter checks runner support. Supply any actual inputs separately through the applicable worker command.
+**5. Open the live dashboard.** Run the command and open the local URL it prints.
 
-| Routing policy | Selection |
+```sh
+python3 "$RUNNER" dashboard --live
+```
+
+Select **Needs review**. Open the job and check that `relay-demo.txt` contains `Relay` in the reported worktree. Record your decision. Approval and rejection leave the files in place. Press Ctrl+C in the terminal to stop the dashboard.
+
+## Supported models and routing matrix
+
+| Provider | Models |
 | --- | --- |
-| `balanced` (default) | Prefer a different provider from the supervisor. Then use task order. |
-| `economy` | Use smaller models for routine coding, tests and triage. Prefer a different provider and then lower estimated input plus output prices. |
-| `quality` | Use high effort and the task's premium model order. The supervisor quota reserve still applies. |
+| Gemini | Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen |
+| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` |
+| Codex CLI | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
 
-Use `--risk low`, `--risk standard` or `--risk high` independently of `--complexity`. High risk raises automatic effort to high. Low risk keeps the medium effort floor. Extreme complexity retains the task's provider order. On an approved extreme retry, a candidate that lacks xhigh can still use high. Explicit model pins keep priority. All modes enforce provider restrictions, review independence and cooldowns.
+The table shows the starting order for `route --task-type`. Read each row from left to right. Policy, host quota, provider restrictions and local availability can change the selection. For Gemini model flags, use `gemini-4-neon`, `gemini-4-carbon` or `gemini-4-hydrogen`.
 
-```bash
-python3 "$RUNNER" capabilities
-python3 "$RUNNER" route --task-type coding --risk high --routing-policy balanced \
-  --host-provider codex --allow-provider claude --allow-provider codex
-python3 "$RUNNER" performance
-```
+| Task type | First choice | Effort | Fallback order |
+| --- | --- | --- | --- |
+| `orchestration` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.2-sol` |
+| `ui_prototype` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.1-terra` |
+| `coding` | `claude-sonnet-5-5` | `medium` | `gpt-6.2-sol` → Gemini 4 Neon |
+| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-5` → Gemini 4 Hydrogen |
+| `scan_triage` | `claude-haiku-5-5` | `medium` | `gpt-6-luna` → Gemini 4 Hydrogen |
+| `visual_budget` | `gpt-6.1-terra` | `medium` | Gemini 4 Neon → `claude-sonnet-5-5` |
+| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
+| `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` → Gemini 4 Carbon |
+| `long_context` | Gemini 4 Neon | `medium` | `gpt-6.2-sol` → `claude-sonnet-5-5` |
+| `security_review` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
+| `security_long_context` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
+| `review` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
+| `extreme_debug` | `claude-fable-5-2` | `high` | `gpt-6.3-astra` → `claude-opus-5-5` → Gemini 4 Carbon |
 
-The performance report groups jobs by task, complexity, risk and initial model and effort. It attributes retries to the initial selection. Median and 95th percentile times include worker and verification attempts. First-pass rates use verified dispatch checks. Acceptance and rejection rates use explicit supervisor decisions. Unknown costs stay unknown. Benchmark trials use separate reports.
+For `review` and `security_review`, supply `--author-provider`. Relay excludes that provider from the entire row. For example, use `route --task-type review --author-provider claude` for code that Claude wrote.
 
-### Compare models
+## Core concepts
 
-The sample suite contains five small Python tasks. Use an isolated test repository. Review each prompt and command before execution. Verifiers run with your local permissions. This example previews ten trials and uses no model requests.
+### Routing policy and host quota
 
-```bash
-python3 "$RUNNER" benchmark --task-type coding --suite docs/benchmark-coding.json \
-  --models claude-sonnet-5-5,gpt-6.2-sol --efforts medium \
-  --allow-provider claude --allow-provider codex --host-provider codex
-```
+Set `--host-provider gemini` in Antigravity, `--host-provider claude` in Claude Code or `--host-provider codex` in Codex. Without a host, Relay keeps no reserve. Repeat `--allow-provider` to permit more than one provider.
 
-Add `--execute` only after you approve the full workload. Each trial uses the same Git commit, a fresh detached worktree and one pinned attempt. The report lists worktree paths for inspection. The runner keeps these worktrees. A failed quality check counts as a measurement. A provider failure or setup error stops the comparison.
+| `--routing-policy` | How Relay selects a worker |
+| --- | --- |
+| `balanced` (default) | Prefer another provider, then follow the task order. |
+| `economy` | Prefer another provider and smaller models for routine coding, tests and triage. Compare estimated input and output prices. |
+| `quality` | Use high effort and the premium model order for the task. Keep the host reserve. |
 
-Pass `--benchmark-id ID` to `route`, `plan` or `dispatch` to apply one completed report from the same cache. The task, complexity and risk must match. The runner ranks eligible candidates by first-pass rate for the requested effort. It needs at least five distinct cases per candidate and two comparable candidates. It preserves the host preference group in balanced and economy modes. Omit the ID to return to the static policy. The sample demonstrates the workflow. Use representative tasks for model decisions.
+Relay skips providers on cooldown or with confirmed exhaustion. A direct run stops before launch if the provider reports exhaustion. Set `--host-reserve-percent` to change the 20% threshold. Relay blocks a shared worker at or below that threshold in any reported window.
 
-### Context and verification
+Claude and native Gemini use local cooldowns. When host quota is unknown, Relay blocks shared work unless you approve `--allow-unknown-host-quota`. This option cannot override a known limit. Relay allows one shared foreground worker per provider and cache. Detached Claude sessions need a different host if you set one.
 
-Supply `--context-file task.json` on `run` or `dispatch`. Use a JSON object with an optional `objective` string and lists of strings for `files`, `symbols`, `decisions`, `constraints`, `previous_attempts` and `acceptance`. The runner removes duplicate entries. It sends up to 16,000 characters and rejects larger blocks. It does not open the files listed in the manifest. Same-session retries receive only the new diagnostic.
+<details>
+<summary>Quota checks, model preferences and effort</summary>
 
-Use `dispatch --baseline` to run the trusted verifier once before the worker in its actual workspace. The runner reports added, resolved and remaining test identifiers for recognized failure lines. It also compares diagnostic fingerprints. A setup error stops the launch. Existing failures still require a passing final check. Choose a verifier that can safely run twice.
+Relay uses your existing sign-in to read quota from the Codex app server (5-second timeout) and `agy` (15 seconds). The full `route` report shows status, remaining percentage and reset time when available. A failed or unsupported read gives unknown quota. A non-host provider can still run. Dry runs use local checks. Worker arguments that can change the account or backend skip the live read.
+
+The router checks installed CLIs, the Codex model cache and effort limits. `capabilities` distinguishes cached Codex levels from local policy. Native Gemini features remain unknown. Repeat `--require-capability` to filter by runner support. Supply the actual inputs separately. Check remote access, prices and comparative quality separately.
+
+Set `--risk` independently of `--complexity`. Low and standard risk keep a medium effort floor. High risk, complex work and extreme work use at least high effort. Orchestration can therefore use medium or high. Extreme complexity keeps the task provider order. An approved extreme retry can use `xhigh` or stay at high if the model lacks it.
+
+Use `--preferred-model` and `--preferred-effort` to keep fallback available. A dispatch pin (`--model` and `--effort`) takes priority and fixes one attempt. A pinned comparison can request higher effort. All policies keep provider restrictions, review independence and cooldowns.
+
+</details>
+
+### Verified dispatch and retries
+
+A worker must return a valid final answer. For `dispatch`, your check must also pass. Relay runs the JSON argument list directly in the worker folder with your permissions, without a shell. **Use a trusted check.** A worker can change code that the check runs.
+
+| Verifier exit code | Result |
+| --- | --- |
+| `0` | Review the answer and diff. Use `accept ID` or `reject ID` to record your decision. Neither changes files or merges code. |
+| `1` | Only a successful worker followed by this code can trigger a retry. The default is one attempt. Permit more with `--max-attempts 2` or `--max-attempts 3`. |
+| Other | Relay stops for a setup failure. If your tool returns 1 for setup errors, wrap it or keep one attempt. |
+
+Retries use the same directory. With the same provider and model, Relay reuses the session when possible. It sends a short diagnostic without loading skills again. A new session starts with the original task. See [checks and retries](skills/agent-relay/GUIDE.md#how-the-check-and-the-retries-work) and [job recovery](skills/agent-relay/GUIDE.md#recover-or-retry-a-stopped-job).
+
+<details>
+<summary>Context, baselines, limits and recovery</summary>
+
+Use `--context-file task.json` with `run` or `dispatch`. The object can contain an `objective` string and string lists for `files`, `symbols`, `decisions`, `constraints`, `previous_attempts` and `acceptance`. Relay removes duplicates and rejects blocks over 16,000 characters. It does not open the listed files.
+
+`dispatch --baseline` runs a repeatable check before the worker in its workspace. Relay compares diagnostic fingerprints and reports added, resolved and remaining test IDs for recognized failures. A setup error stops launch. The final check must still pass.
+
+An approved three-attempt coding job can use Sonnet medium, Sonnet high and Astra high. Relay sends recognized test names or error codes. Setup errors and repeated nonempty diagnostics stop retries. Inspect `attempts`, `skipped_attempts` and `stop_reason` even if a later launch fails.
+
+`--timeout` limits each worker attempt. `--max-job-seconds` covers planning, workers and checks across attempts. Setup such as quota reads can finish before the next deadline check. Relay requests process group termination. If the OS refuses, Relay stops the direct child and warns you to check descendants. Dispatch returns 130 on cancellation and 124 on timeout.
+
+`--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` check cumulative reported usage before retries. Missing usage stops the next attempt. One attempt can exceed a limit. Claude also gets the remaining dollar budget. The verifier can still run after a worker reaches a usage limit.
+
+Use the returned job ID with `status ID` for a snapshot or `watch ID` for JSON lines. After `cancel ID`, confirm that the worker or verifier stopped. Check the directory and previous spend. Preview `recover ID` or `retry ID` with `--dry-run`, a new prompt and a trusted verifier. Both keep the original restrictions, including review exclusions. Each linked dispatch has a new usage allowance. Recovery can reuse a session. Retry starts fresh.
+
+</details>
+
+### Parallel jobs and worktrees
+
+Run `parallel --jobs-file jobs.json` in the terminal. The default is two concurrent workers. `--max-workers` limits concurrency. Queued jobs still run unless blocked. Submit fewer jobs to reduce total usage.
+
+Give each editor a distinct `worktree` label. Relay reads `HEAD` once per repository as `base_commit`. Detached worktrees start there unless you specify `base_from`. Uncommitted changes stay in the original folder. Keep the reported paths until you integrate your changes.
+
+Editors in one batch queue on the same Git worktree root. Separate controllers with the same cache reject overlapping edits. Dispatch keeps the workspace through verification and retries.
 
 ### Dependent jobs
 
-Use `parallel --jobs-file jobs.json` with unique IDs. Each job can have a `depends_on` list and an inline `context` object. Set the provider for each worker. A task type selects a model inside that provider. You can also supply `risk`, `complexity` and `routing_policy`.
+Use unique step IDs and set each provider. A task type selects a model within that provider. A step can also set `risk`, `complexity`, `routing_policy` and inline `context`. See the [example jobs file](skills/agent-relay/GUIDE.md#workflows-with-many-steps).
 
-Check that `--version` is 1.3.0 or newer before you use `results_from`. The `parallel` output and the dry run show `runner_version`. In this example, `inspect` gets the result from `edit`. Put each ID in `results_from` in the same step's `depends_on` list.
+| Field | What the next step gets |
+| --- | --- |
+| `depends_on` | Wait for worker success. This gives no supervisor approval and merges no files. |
+| `results_from` | Receive structured results as prompt data. Requires runner 1.3.0 or later. |
+| `base_from` | Start from one prerequisite’s verified code snapshot. Set `verify` on the source. Both fields require runner 1.4.0 or later. |
 
-```json
-[
-  {"id":"edit","provider":"claude","task_type":"coding","prompt":"Implement the agreed change."},
-  {"id":"inspect","depends_on":["edit"],"results_from":["edit"],"provider":"codex","task_type":"review",
-   "author_provider":"claude","prompt":"Review the changes in this checkout."}
-]
-```
+Include each source in `depends_on`. Check `--version` first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Run the workflow again for skipped steps.
 
-The runner rejects cycles, missing prerequisites and duplicate IDs before launch. A failed prerequisite skips its dependents. If a source result is missing, invalid or too large to pass on, the runner skips the consumer. Independent branches continue. A dependency in `depends_on` waits for worker success. It does not imply supervisor acceptance or merge worktrees. Use a shared checkout for sequential jobs that inspect the same files, or use `base_from` and `verify` to start a worktree step from a prerequisite's verified code.
+<details>
+<summary>Result limits, snapshot checks and Git cleanup</summary>
 
-The runner adds the result to the consumer's prompt as data. The block can have at most 4,000 characters. The static context and the block together can have at most 16,000 characters. The block cost is an estimate of about one token per four characters, rounded up.
+`parallel` and its dry run show `runner_version`. Relay rejects duplicate IDs, missing prerequisites and cycles before launch. Use a shared checkout for sequential steps that inspect the same files. Producers, result consumers and steps that pass or receive code start fresh sessions.
 
-The runner never stores or prints a producer's result directly. Only the `--out-dir` stream files keep raw producer output. A consumer's own answer can repeat parts of the result.
-
-A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Check that `--version` is 1.4.0 or newer before you use `base_from` or `verify`. Runner 1.3.0 rejects both fields with an error. Runners older than 1.3.0 ignore both fields.
+Missing, invalid or oversized results skip the consumer. The upstream block can contain 4,000 characters. The combined context limit is 16,000 characters. Relay estimates one token per four upstream characters, rounded up. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
 
 ```json
 [
@@ -206,197 +267,101 @@ A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Check that
 ]
 ```
 
-At the start of the run, the runner reads `HEAD` once for each repository as `base_commit`. Worktrees without `base_from` start at `base_commit`. Give each step with `base_from` or `verify` its own `worktree` label in the same Git repository. Put the `base_from` ID in `depends_on` too. Set `verify` on the `base_from` source. A step can name only one `base_from`. The runner never merges two snapshots.
+Give each step with `base_from` or `verify` a separate worktree in the same repository. Relay never merges snapshots. A temporary Git index creates the source snapshot without changing the real index or `HEAD`. Relay rejects conflicts, a moved `HEAD`, changed submodules, tracked or untracked paths that match secret patterns and symlinks outside the worktree.
 
-When a `base_from` producer ends, the runner builds a snapshot commit from a temporary Git index. The producer worktree's real index and `HEAD` do not change. The runner rejects the snapshot if the index has conflicts, `HEAD` moved, a submodule changed, a tracked or untracked path matches a secret file pattern, or a symbolic link resolves outside the worktree. Then it runs `verify` in a separate clean worktree at the snapshot commit. The check runs with your local permissions. A producer can change files that the check runs, such as tests. For every step, use a verifier you trust. The consumer starts at the verified `snapshot_commit` only when the check passes. Otherwise the runner skips the consumer with `base_unverified` or `snapshot_rejected`. The runner keeps the failed worktrees for inspection.
+Relay runs the trusted check in a clean worktree at the snapshot. Only a passing `snapshot_commit` can start the consumer. Look for `base_unverified` or `snapshot_rejected` on skipped jobs. Relay keeps failed worktrees for inspection.
 
-During the run, the runner keeps snapshot refs under `refs/relay/workflows/<workflow_id>/<job_id>`. At the end of the run, also after an error, the runner deletes the refs under its `workflow_id`. A worktree's `HEAD` keeps its commit while the worktree exists. Snapshot objects stay in the repository's object store until Git removes unreachable objects. The last consumer's worktree contains the whole chain of edits. In a chain, integrate only the last consumer's worktree. The runner does not merge anything into a branch.
+Relay removes temporary refs under `refs/relay/workflows/<workflow_id>/<job_id>` at the end of the run, including after errors. Worktree heads retain their commits. Unreachable objects can remain until Git cleans them up. Integrate only the last worktree in a chain. See the [snapshot rules and skip reasons](skills/agent-relay/SKILL.md#start-a-step-from-verified-code).
 
-Producers, result consumers and `base_from` steps start fresh sessions. For the result fields, accepted arguments, snapshot rules and skip reasons, see [Pass results to a later step](skills/agent-relay/SKILL.md#pass-results-to-a-later-step) and [Start a step from verified code](skills/agent-relay/SKILL.md#start-a-step-from-verified-code).
+</details>
 
-### VS Code extension
+### Handoff packets
 
-Use **Relay** in the VS Code Activity Bar to preview jobs, run checks, and monitor jobs. Install it from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=kogolar.relay-agents), or run `code --install-extension kogolar.relay-agents`. See the [VS Code extension setup](vscode-extension/README.md).
+A rate limit stops the worker. Follow the reported recommendation. Wait only for a resumable session with work in progress and a known reset under 30 minutes. Otherwise, inspect the packet in `handoffs/`. It can contain the prompt, file paths and diffs. Get approval before you share it with another provider.
 
-### Local dashboards
-
-```bash
-python3 "$RUNNER" dashboard --limit 20
-python3 "$RUNNER" dashboard --watch 5
-python3 "$RUNNER" dashboard --live
-python3 "$RUNNER" dashboard --html jobs.html
+```sh
+python3 "$RUNNER" handoff "$PACKET" --provider codex --model gpt-6.3-astra --effort high --dry-run
 ```
 
-The terminal view can refresh every five seconds. The HTML file is a searchable offline snapshot. Choose a new filename for each export. Counts cover all local foreground jobs. The table shows the most recent jobs. The dashboard reads cooldowns from local state and makes no live quota requests.
+Set `PACKET` to the reported file path first. Remove `--dry-run` to continue. For the original session, `resume` restores the saved directory, model and effort. Supply them for older sessions that lack these settings. Native Gemini and detached Claude jobs have separate lifecycles. Use `wait` for detached Claude jobs. See the [exit codes](skills/agent-relay/GUIDE.md#exit-codes).
 
-The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status, the base, input and snapshot commits, and the skip reason. The live dashboard also shows the upstream size, `base_from` and the origin folder. You cannot recover or retry a `skipped` step. Run the workflow again.
+### Dashboards
 
-Run `dashboard --live` in a second terminal and open the URL it prints. The **Jobs** view updates every two seconds. Use **Active**, **Needs review**, or **Decided** to filter jobs. Search the full cache by job ID, model, task, or status. Use `--limit` to set the number of jobs on each page. Select a job to inspect its activity, attempts, verification, routing decisions, and related records. Select **Record approval** or **Record rejection** after review. These buttons save your decision for the finished job. The worker stays stopped, and files stay as they are. Use **Request cancellation** to ask an active worker to stop. Older jobs can have only one activity entry.
+Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` for a searchable offline copy. Choose a new filename each time. Counts cover all foreground jobs in the cache. `--limit 20` shows 20 recent jobs or sets the live page size. Dashboard views read local cooldowns without live quota requests.
 
-Open **Commands** to prepare a runner command. Use **Model** and **Reasoning effort** when the command offers them. Check the command before you run it. The browser asks for confirmation before starting supported commands. Commands that need a terminal, such as raw logs and destructive removal, have a **Copy for terminal** action. Run a command in the terminal if you need its full output. The dashboard records the state and exit code of commands it starts. It keeps this list until you stop the dashboard. Run `parallel` in the terminal. The live dashboard does not start it.
+The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
 
-Open **Settings** to save defaults for routing, allowed providers, the host quota reserve, dispatch model and effort, job limits, parallel workers, and usage records. Under **Task roles**, set the preferred model and reasoning effort for each task in Route, Plan, and Dispatch. The router uses the normal choices if the preferred model fails a routing check. For one command, set **Preferred model** and **Preferred reasoning effort** under **Commands**. Under **Worker models**, set provider defaults for new Run, Review, and Claude background commands. A model pin under **Routing** takes precedence over task preferences in Plan and Dispatch. The dashboard and CLI read the same `settings.json` in the active cache. A command option takes precedence over a saved setting. The host environment variable takes precedence over the saved host provider. In the VS Code extension, the **Host Provider** and **Host Reserve Percent** settings take precedence over both. Empty fields use the built-in defaults. Select **Clear form**, then **Save settings**, to reset the defaults. Use `--ignore-settings` on a supported command to bypass the saved defaults for that command.
+Use **Commands** to preview and confirm supported commands. Use the terminal for full output and `parallel`. **Stored records** shows local usage and the cache inventory. **Settings** saves defaults in `settings.json`. See [dashboard settings](skills/agent-relay/GUIDE.md#dashboard-settings) and [which setting wins](skills/agent-relay/GUIDE.md#which-setting-wins). Use `--ignore-settings` on supported commands to skip saved defaults.
 
-Open **Stored records** to see usage, job performance, benchmark trials, saved session settings, provider cooldowns, and the cache inventory. The inventory lists handoff files and worktrees. It shows their names only. The dashboard reads one local cache. Start it with the same `AGY_ORCHESTRATOR_CACHE_DIR` as the jobs you want to inspect. Press Ctrl+C in the dashboard terminal to stop it.
+### Metrics and model comparisons
 
-### Single-model comparisons
+`metrics` groups local foreground usage by model and effort. `metrics --by-task` includes all attempts across models, even paid failures. Measure parent agents, native Gemini and detached jobs separately. `performance` groups jobs by task, complexity, risk and initial model and effort. It attributes retries to the first selection.
 
-Use `--model` and `--effort` with `dispatch` to pin one attempt. Compare candidates on the same 30 to 50 tasks in fresh worktrees at the same commit. Use identical checks and include regression tests. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` per benchmark to keep results separate from normal jobs.
+First-pass rates use verified checks. Approval and rejection rates use explicit decisions. Median and 95th percentile times include worker and verifier attempts. Reported costs and token counts do not establish subscription charges.
 
-Use `metrics` for model and effort details. Use `metrics --by-task` to combine all attempts across models. A failed paid attempt contributes to the total even if the next model succeeds. First-pass rates use only jobs with a verification command. A missing price leaves the combined cost unknown.
+<details>
+<summary>Cost estimates and reproducible benchmarks</summary>
 
-Local records contain the task type or command, model, effort, duration, check status, reported cost and token counts. When a provider omits the cost, the runner uses the local catalog to estimate it if both recorded token counts are positive and both rates are known. Estimates use base input and output rates. They omit cache discounts and account pricing. The dashboard and cost reports show estimates separately. A total that includes reported and estimated costs is available only when every attempt has one of those values. Budget checks use reported usage. The runner excludes prompts, paths, session IDs and transcripts from metrics. It measures foreground jobs only. Parent agents, native Gemini and detached jobs require separate measurement. Token counts and reported costs do not establish subscription charges.
+If a provider omits cost, Relay estimates it only when both token counts are positive and both catalog rates are known. Estimates use base input and output rates without cache discounts or account pricing. Reports identify estimates separately. Combined cost stays unknown if any attempt lacks both a report and an estimate. Budgets use reported usage.
 
-The runner stores sessions, cooldowns, handoffs, worktrees and metrics under `~/.cache/agy-orchestrator/`. Keep active worktrees when you clean the cache. Handoffs can contain file paths and task information.
+For a single-model comparison, pin `--model` and `--effort`. Compare the same 30 to 50 representative tasks in fresh worktrees at one commit. Include regression tests and identical checks. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` for each comparison.
 
-## Architecture
+The [sample suite](docs/benchmark-coding.json) has five Python tasks. This preview makes no model requests and shows ten trials.
 
-```mermaid
-flowchart TD
-    U["User in Antigravity"] --> G["Gemini 4 Neon / Carbon / Hydrogen (Native Orchestrator)"]
-    G -- "Plan, UI/CSS, Browser, MCP, Security, Git/PR" --> G
-    G -- "Direct delegation" --> R["orchestrator_job.py (Python stdlib)"]
-    G -- "Separate context when needed" --> W["model-worker Subagent"]
-    W --> R
-
-    R --> S["On-Demand Skill Resolver (--skill)"]
-    R --> C["Cooldown & Model Cache Checker"]
-
-    R -- "Claude tasks (lean mode)" --> CL["claude CLI"]
-    R -- "Codex tasks (lean mode)" --> CX["codex exec"]
-
-    S -. "Injects only requested SKILL.md" .-> SK["Local Skill Roots"]
-    CL --> H{"Limit or Block?"}
-    CX --> H
-    H -- "OK" --> V["Verify git diff & tests -> Report to Gemini"]
-    H -- "Limit hit" --> P["Save Handoff Packet + cooldowns.json -> Live Choice / Fallback"]
+```sh
+python3 "$RUNNER" benchmark --task-type coding --suite docs/benchmark-coding.json \
+  --models claude-sonnet-5-5,gpt-6.2-sol --efforts medium \
+  --allow-provider claude --allow-provider codex --host-provider codex
 ```
 
----
+Use an isolated test repository. Review every prompt and command. Add `--execute` only after approval for all trials. Each trial uses one pinned attempt in a fresh detached worktree at the same commit. Relay keeps the worktrees and reports their paths. A failed quality check counts as a measurement. Provider and setup errors stop the comparison.
 
-## Requirements
+Benchmark reports stay separate. Pass `--benchmark-id ID` to `route`, `plan` or `dispatch` to use a completed report in the same cache. Match the task, complexity and risk. Relay ranks eligible candidates by first-pass rate at the requested effort. It needs two comparable candidates with at least five distinct cases each. Balanced and economy keep their host preferences. Omit the ID to restore static ranking.
 
-- [Google Antigravity](https://antigravity.google) (runs Gemini 4 natively—no `gemini` CLI required)
-- Python 3.10+ on macOS or Linux (standard library only)
-- [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`, logged in via `claude auth login`)
-- [OpenAI Codex CLI](https://github.com/openai/codex) (`codex`, logged in via `codex login`)
+</details>
 
-*(The orchestrator still works if only one of `claude` or `codex` is installed; `preflight` reports which providers are ready.)*
+### Safety defaults
 
----
+- Finish small tasks in the host session. For larger tasks, give one worker the known files, constraints and acceptance checks. Avoid a second scan. Request separate review for high-risk changes or when asked.
+- Keep the default lean context. Use `skills search review` to find local skills and `--skill NAME` to load only the requested skill. Use a `model-worker` subagent for separate context. Relay sets `AGY_ORCHESTRATOR_WORKER=1` to prevent nested delegation.
+- Dispatch normally returns the final answer and check status. `--full-output` adds raw transcripts and verifier output. Use `--compact` with `route`, `run`, `resume`, `unblock`, `parallel`, `review` or `handoff` to reduce output.
+- Review every diff. Relay does not commit to your branches, merge or push. Use Git to keep or undo edits.
 
-## Installation
+**Local data.** Relay uses `~/.cache/agy-orchestrator/` unless you set `AGY_ORCHESTRATOR_CACHE_DIR`. Start the dashboard with the same cache. Keep active worktrees during cleanup. The [job records](skills/agent-relay/GUIDE.md#where-relay-keeps-data) in `jobs/` contain paths, session IDs, routing, usage and check status. They omit prompts, verifier commands and transcripts.
 
-### Option 1: Install script (recommended)
+Relay saves prompts and final answers separately in `job-text/` by default. It withholds result producers’ answers. Use `--no-record-job-text` to stop saving job text. Existing provider traces and handoffs can still be visible in the dashboard. See [ADR-0022](docs/adr/0022-dashboard-job-text.md). Usage records exclude prompts, paths, session IDs and transcripts. `--no-record-metrics` affects only metrics.
 
-```bash
-git clone https://github.com/kogolar/agent-relay.git
-cd agent-relay
+## Working outside Antigravity
 
-# Copy plugin into ~/.gemini/config/plugins/agent-relay
-./install.sh
+Claude Code, Codex CLI or any terminal can run `orchestrator_job.py` even when Antigravity has no quota. Install the skill with `./install.sh --all-clis` to let either agent supervise. You can also use the installed plugin runner at `~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py`.
 
-# Or symlink it so `git pull` updates Antigravity live
-./install.sh --symlink
+For example, ask Claude Code to route a coding task to Codex. The equivalent route check is below.
 
-# Optional: also install into Claude Code (~/.claude/skills) and Codex CLI (~/.agents/skills)
-# so Claude or Codex can act as backup orchestrator in terminal when outside Antigravity
-./install.sh --symlink --all-clis
+```sh
+python3 "$RUNNER" route --outside-antigravity --host-provider claude --allow-provider codex --task-type coding
 ```
 
-### Option 2: Clone directly into Antigravity's plugins folder
+Set `AGY_ORCHESTRATOR_HOST_PROVIDER` for automation. A command flag takes precedence. Claude and Codex hosts select CLI routes. For Gemini outside the editor, use `--outside-antigravity` and choose `--provider gemini --gemini-backend agy` for a direct run. The standalone Gemini CLI cannot enforce the requested effort.
 
-```bash
-git clone https://github.com/kogolar/agent-relay.git \
-  ~/.gemini/config/plugins/agent-relay
-```
+If Gemini also supervises, set `--host-provider gemini` with `--outside-antigravity` from the start. A later resume, retry or handoff cannot add that permission. Inside Antigravity, use native Gemini only when the route selects it. Keep one native worker active per supervising session.
 
-After installing, open **Customizations / Plugins** in Antigravity and verify **Relay** is enabled. If you also have another single-provider orchestrator plugin (such as `claude-orchestrator`), toggle it off so routing rules do not conflict.
+## Documentation
 
-To uninstall:
+- [Relay user guide](skills/agent-relay/GUIDE.md) · [Terminal commands](skills/agent-relay/GUIDE.md#command-reference) · [Troubleshooting](skills/agent-relay/GUIDE.md#troubleshooting). The live **Guide** tab shows the same guide.
+- [VS Code settings](skills/agent-relay/GUIDE.md#vs-code-extension-settings) · [VS Code extension changelog](vscode-extension/CHANGELOG.md)
+- [Agent skill](skills/agent-relay/SKILL.md) · [Architecture decision records](docs/adr/README.md) · [Contributing](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
-```bash
-./install.sh --uninstall
-```
+## Development and tests
 
----
+Run the unit tests from the repository root with Python 3.10 or later.
 
-## Model Routing Matrix
-
-| Task Type (`route --task-type`) | Primary Model | Effort | Fallback Chain |
-| --- | --- | --- | --- |
-| `orchestration` | **Gemini 4 Neon** (native) | `medium` / `high` | `claude-sonnet-5-5` -> `gpt-6.2-sol` |
-| `ui_prototype` | **Gemini 4 Neon** (native) | `medium` | `claude-sonnet-5-5` -> `gpt-6.1-terra` |
-| `coding` | `claude-sonnet-5-5` | `medium` | `gpt-6.2-sol` -> **Gemini 4 Neon** |
-| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-5` -> **Gemini 4 Hydrogen** |
-| `scan_triage` | `claude-haiku-5-5` | `medium` | `gpt-6-luna` -> **Gemini 4 Hydrogen** |
-| `visual_budget` | `gpt-6.1-terra` | `medium` | **Gemini 4 Neon** -> `claude-sonnet-5-5` |
-| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` -> **Gemini 4 Carbon** |
-| `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` -> **Gemini 4 Carbon** |
-| `long_context` | Gemini Neon | `medium` | Sol, Sonnet |
-| `security_review` | Carbon, excluding the author | `high` | Astra, Opus, excluding the author |
-| `security_long_context` | **Gemini 4 Carbon** (native) | `high` | `gpt-6.3-astra` -> `claude-opus-5-5` |
-| `review` | Opposite family from author | `high` | Third unused family |
-| `extreme_debug` | `claude-fable-5-2` / `gpt-6.3-astra` | `high` then optional `xhigh` | `claude-opus-5-5` |
-
----
-
-## CLI Quickstart
-
-```bash
-RUNNER=~/.gemini/config/plugins/agent-relay/skills/agent-relay/scripts/orchestrator_job.py
-
-# 1. Zero-token health, auth, Codex model cache, and cooldown check
-python3 "$RUNNER" preflight
-
-# 2. Check the local model preference and fallback order
-python3 "$RUNNER" route --compact --task-type migration_terminal
-python3 "$RUNNER" route --compact --task-type review --author-provider claude
-
-# 3. Run a single lean job with an on-demand shared skill
-python3 "$RUNNER" run \
-  --provider codex --model gpt-6.2-sol --effort medium \
-  --cwd /path/to/repo \
-  --skill investigate \
-  --compact \
-  --prompt "Find and fix the race condition in worker.py (lines 40-120) and run pytest."
-
-# 4. Run mixed Claude + Codex jobs in parallel git worktrees
-python3 "$RUNNER" parallel --compact --jobs-json '[
-  {"name": "auth-refactor", "provider": "claude", "model": "claude-sonnet-5-5", "effort": "medium", "cwd": "/path/to/repo", "worktree": "orch-auth", "prompt": "Refactor auth token refresh and run tests."},
-  {"name": "billing-tests", "provider": "codex", "model": "gpt-6.2-sol", "effort": "medium", "cwd": "/path/to/repo", "worktree": "orch-billing", "prompt": "Add edge-case tests for billing proration."}
-]'
-
-# 5. Continue a mid-task stopped job on a fallback model using its Handoff Packet
-python3 "$RUNNER" handoff ~/.cache/agy-orchestrator/handoffs/<id>.json \
-  --provider codex --model gpt-6.3-astra --effort high
-
-# 6. Search local shared skills
-python3 "$RUNNER" skills search review
-```
-
----
-
-## Working Outside Antigravity (Backup Orchestrator Mode)
-
-`orchestrator_job.py` is a standalone Python CLI and works from **Claude Code**, **Codex CLI**, or any terminal even when you are outside Antigravity or when Antigravity quota reaches 0:
-
-1. Install with `./install.sh --all-clis` (or `./install.sh --symlink --all-clis`) so Claude Code and Codex CLI also see the `agent-relay` skill.
-2. Run `python3 "$RUNNER" route --outside-antigravity --task-type <type>` to route across available CLI backends.
-3. Use `--provider gemini --gemini-backend agy` outside Antigravity. The runner skips the standalone Gemini CLI because it cannot enforce the requested effort. Use another eligible provider during an Antigravity cooldown.
-4. **Recursion protection**: Every spawned worker receives `AGY_ORCHESTRATOR_WORKER=1`, blocking accidental nested orchestrator loops.
-
----
-
-## Development & Tests
-
-Run the unit test suite (requires only Python 3.10+):
-
-```bash
+```sh
 python3 -m unittest discover -s skills/agent-relay/scripts -p 'test_*.py' -v
 ```
 
-See [CONTRIBUTING.md](CONTRIBUTING.md) and [SECURITY.md](SECURITY.md) for guidelines.
+## Contributing
+
+Read [CONTRIBUTING.md](CONTRIBUTING.md) before you submit a change. Follow [SECURITY.md](SECURITY.md) to report a security problem.
 
 ## License
 
