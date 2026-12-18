@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.4.1
+
+- Publish releases with Marketplace Trusted Publishing.
+- The extension includes runner 1.6.0.
+
 ## 1.4.0
 
 - The dashboard job details show the worker's **Answer**, the **Prompt** and the **Changed files**.
