@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+
+- The dashboard job details show the worker's **Answer**, the **Prompt** and the **Changed files**.
+- The **Work trace** section shows the model's messages and tool calls from the Claude or Codex session. It loads when you open it. The providers hide reasoning text, so the trace shows only the number of hidden steps.
+- The **Handoff packet** section shows the prompt, the diff and the suggested fallbacks of a handoff.
+- The dashboard setting **Save prompts and answers** turns off saving. The prompt and answer are saved in a separate file, never in the job record.
+- The extension includes runner 1.6.0.
+
 ## 1.3.1
 
 - When a job starts, Relay asks for the task type after the providers. The **Task Type** setting is first, so Enter keeps it. Esc stops the job.
