@@ -217,6 +217,7 @@ python3 "$RUNNER" preflight
 | Check command, verifier | The command that Relay runs after the worker, for example your tests. |
 | Attempt | One run of the worker and the check. A job can have 1 to 3 attempts. |
 | Job record | A JSON file for each job in the local cache. It holds the status, the attempts, and the routing decisions. It does not hold your prompt, your check command, or the transcript. |
+| Saved job text | A separate JSON file for each job in the local cache, in `job-text`. It holds the prompt and the final answer, for the dashboard only. |
 | Cache | The local folder with all Relay data. The default is `~/.cache/agy-orchestrator`. |
 | Cooldown | A local block on a provider after it reported a rate limit. |
 | Worktree | A separate Git checkout of your repository that Relay makes for a job. |
@@ -461,10 +462,15 @@ Select a job to see its details on the right. The details have these sections:
 | Header | The status, the task type, the job ID, and the buttons. |
 | Summary | The worker model and effort, the phase, the start time, the last update, the stop reason, the check result, the folder, and the cost across attempts. |
 | Workflow | For a workflow step: the workflow ID, the step, its prerequisites, its commits, and the skip reason. |
+| Answer | The final answer of the worker, from the last attempt that gave one. A workflow job that gives its result to other steps shows no answer. |
+| Prompt | The task as you gave it, without guardrails, skills, or retry notes. |
+| Changed files | The files that the job changed, with their Git status. |
 | Activity log | Each status change, with the time, the phase, and the model. Older jobs can have only one entry. |
 | Attempts and verification | Each attempt: provider, effort, worker result, check exit code, failure, tokens, time, and cost. It also shows the baseline check, if you used `--baseline`. |
+| Work trace | Loads when you open it. The model's messages and each tool call with its input and output, from the Claude or Codex session of the last attempt. The providers hide the reasoning text, so the trace shows only the number of hidden reasoning steps. Gemini sessions cannot be read. |
+| Handoff packet | Only for a job with a handoff file. Loads when you open it. The original prompt, the changed files, the diff, and the suggested fallbacks. |
 | Routing decisions | The routing policy, the risk, the complexity, the host provider and reserve, the allowed providers, the limits, the planned attempts, the candidate models, and the skipped attempts. |
-| Related records | The benchmark, the handoff file, the changed files, and the parent job. |
+| Related records | The benchmark, the handoff file, the stdout and stderr files of `parallel --out-dir`, and the parent job. |
 
 The buttons depend on the status:
 
@@ -584,6 +590,7 @@ Relay checks token and cost limits between attempts. One attempt can go past a l
 | --- | --- | --- | --- | --- |
 | Parallel workers | `--max-workers` | 2 | parallel | The maximum number of workers that `parallel` runs at the same time. |
 | Record usage metrics | `--record-metrics` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves local usage records: tokens, time, and cost. Off affects only the metrics reports. The job records stay. |
+| Save prompts and answers | `--record-job-text` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves each job's prompt and final answer in a local file, so the dashboard can show them. The job record never holds them. Benchmark trials also follow this setting. |
 
 ## VS Code extension settings
 
@@ -720,6 +727,7 @@ This table shows the result for each value in a job that you start in VS Code:
 | Routing policy | none | Routing policy | The dashboard value, or balanced. |
 | Total time, token limits | none | Total dispatch time, Input and Output token limit | The dashboard value, or no limit. |
 | Usage records | none | Record usage metrics | The dashboard value, or on. |
+| Saved prompts and answers | none | Save prompts and answers | The dashboard value, or on. |
 | Host provider | `agentRelay.hostProvider` | Host provider | The extension value. If empty: `AGY_ORCHESTRATOR_HOST_PROVIDER`, then the dashboard value, then none. |
 | Host reserve | `agentRelay.hostReservePercent` | Host quota reserve (%) | The extension value, if a host provider is set in the extension. Otherwise the dashboard value, or 20%. No reserve without a host provider. |
 | Unknown host quota | `agentRelay.allowUnknownHostQuota` | none | The extension value, if a host provider is set in the extension. |

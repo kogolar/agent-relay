@@ -1,7 +1,7 @@
 # ADR-0003 Browse local orchestrator records
 
 - **Date** 2026-12-14
-- **Status** Accepted
+- **Status** Accepted. [ADR-0022](0022-dashboard-job-text.md) lets the dashboard show the content of a job's handoff packet when the user opens its section.
 - **Decider** Codex
 
 ## Context

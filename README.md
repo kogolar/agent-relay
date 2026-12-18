@@ -58,6 +58,7 @@ Finish small tasks in the current session. Delegate once when a specialist adds 
 | Reasoning | Medium for routine work, high for complex and extreme work | Extreme retries can use xhigh |
 | Dispatch output | Final answer and check status | `--full-output` |
 | Local foreground usage records | On | `--no-record-metrics` |
+| Saved prompts and answers for the dashboard | On | `--no-record-job-text` |
 
 The parallel limit controls concurrency. All queued jobs still run unless a provider stops. For the lowest usage, submit fewer jobs. Use `--compact` for route, run, resume, unblock, parallel, review and handoff to reduce output sent back to the parent.
 
@@ -121,7 +122,7 @@ python3 "$RUNNER" recover "$JOB_ID" --prompt "Finish the remaining test fix." \
   --verify-json '["python3","-m","unittest","discover","-s","skills/agent-relay/scripts"]' --dry-run
 ```
 
-The runner stores local job records under `AGY_ORCHESTRATOR_CACHE_DIR/jobs`. The default directory is `~/.cache/agy-orchestrator/jobs`. These records contain paths, session IDs, routing decisions, usage and check status. They omit prompts, verifier commands and transcripts. The separate handoff packets can contain prompts and diffs. Review them before sharing. The `--no-record-metrics` flag affects the metrics report only.
+The runner stores local job records under `AGY_ORCHESTRATOR_CACHE_DIR/jobs`. The default directory is `~/.cache/agy-orchestrator/jobs`. These records contain paths, session IDs, routing decisions, usage and check status. They omit prompts, verifier commands and transcripts. The runner saves each job's prompt and final answer in a separate file under `AGY_ORCHESTRATOR_CACHE_DIR/job-text`, for the dashboard only. A workflow producer's answer is not saved. Use `--no-record-job-text` or the dashboard setting to stop this ([ADR-0022](docs/adr/0022-dashboard-job-text.md)). The separate handoff packets can contain prompts and diffs. Review them before sharing. The `--no-record-metrics` flag affects the metrics report only.
 
 Foreground editors in one parallel batch queue on the Git worktree root. Separate controllers using the same cache reject an overlapping editor. The dispatch keeps ownership through verification and retries. Give independent editors separate worktrees to run concurrently. Detached sessions and native Gemini use their own lifecycle. Use `wait` for detached Claude jobs. It returns 0 for success, 1 for failure, 3 for blocked, 4 for quota, 5 for authentication, 6 for a missing session and 124 for timeout.
 

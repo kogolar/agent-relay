@@ -1,7 +1,7 @@
 # ADR-0007 Local job lifecycle
 
 - **Date** 2026-12-14
-- **Status** Accepted
+- **Status** Accepted. [ADR-0022](0022-dashboard-job-text.md) changes the rule for prompts: the runner saves the prompt and the final answer in a separate file for the dashboard. Job records still leave them out.
 - **Decider** Codex
 
 ## Context
