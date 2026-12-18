@@ -9,6 +9,8 @@ from typing import Any
 
 from costs import cost_estimate, cost_totals
 from job_state import ACTIVE, job_path
+from job_text import TEXT_LIMIT, capped, load_job_text
+from job_trace import read_trace
 from performance import performance, recent_jobs
 from runtime_state import get_cache_dir
 from verification import metrics_report
@@ -27,8 +29,12 @@ JOB_FIELDS = (
     "host_reserve_percent", "allowed_providers", "routing_policy", "required",
     *WORKFLOW_ID_FIELDS, "depends_on", "results_from", "result_status", "upstream_sources",
     "upstream_chars", "upstream_estimated_tokens", "blocked_by", "origin_cwd",
-    "base_from", "base_commit", "input_commit", "snapshot_commit",
+    "base_from", "base_commit", "input_commit", "snapshot_commit", "record_job_text",
 )
+SAVED_TEXT_FIELDS = ("prompt", "prompt_truncated", "answer", "answer_truncated", "answer_attempt", "answer_withheld")
+HANDOFF_FIELDS = ("created_at", "source_provider", "source_model", "source_effort", "failure_reason",
+                  "recommended_action", "dirty_files")
+DIFF_LIMIT = 50_000
 COOLDOWN_FIELDS = ("recorded_at", "reset_at", "reset_in_minutes", "cooldown_expires_in_minutes")
 
 
@@ -69,7 +75,50 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
         "skipped_attempts": [fields(item, ("provider", "model", "effort"))
                              for item in (job.get("skipped_attempts") or [])],
         "handoff": Path(job["handoff_file"]).name if job.get("handoff_file") else None,
+        "handoff_available": handoff_path(job) is not None,
+        "saved_text": saved_text(job["job_id"]),
+        "output_files": [{"stream": stream, "path": job[stream + "_file"],
+                          "exists": Path(job[stream + "_file"]).is_file()}
+                         for stream in ("stdout", "stderr") if isinstance(job.get(stream + "_file"), str)],
     }
+
+
+def saved_text(key: str) -> dict[str, Any] | None:
+    try:
+        data = load_job_text(key)
+    except (OSError, ValueError):
+        return {"error": "The saved prompt and answer could not be read."}
+    return fields(data, SAVED_TEXT_FIELDS) if data is not None else None
+
+
+def handoff_path(job: dict[str, Any]) -> Path | None:
+    """The job's handoff packet, only if it is a plain file in the cache's handoffs folder."""
+    name = job.get("handoff_file")
+    if not isinstance(name, str):
+        return None
+    path = Path(name)
+    folder = get_cache_dir() / "handoffs"
+    if (path.parent.resolve() != folder.resolve() or path.is_symlink() or not path.is_file()
+            or not re.fullmatch(r"[\w.-]+\.json", path.name)):
+        return None
+    return path
+
+
+def job_handoff(job: dict[str, Any]) -> dict[str, Any]:
+    path = handoff_path(job)
+    if path is None:
+        return {"available": False, "reason": "This job has no handoff packet on this computer."}
+    packet = read_record(path)
+    prompt, prompt_cut = capped(str(packet.get("original_prompt") or ""), TEXT_LIMIT)
+    diff, diff_cut = capped(str(packet.get("git_diff") or ""), DIFF_LIMIT)
+    return {"available": True, **fields(packet, HANDOFF_FIELDS),
+            "original_prompt": prompt, "prompt_truncated": prompt_cut, "git_diff": diff, "diff_truncated": diff_cut,
+            "suggested_fallbacks": [fields(item, ("provider", "model", "effort", "available"))
+                                    for item in packet.get("suggested_fallbacks") or [] if isinstance(item, dict)]}
+
+
+def job_trace(job: dict[str, Any]) -> dict[str, Any]:
+    return read_trace(job.get("provider"), job.get("session_id"))
 
 
 def stored_files(cache: Path, folder: str, pattern: str) -> list[Path]:
@@ -134,6 +183,7 @@ def inventory(cache: Path) -> list[dict[str, Any]]:
               ("Benchmarks", "benchmarks", r"[a-f0-9]{32}\.json"),
               ("Sessions", "sessions", r"[a-f0-9]{64}\.json"),
               ("Handoffs", "handoffs", r"[\w.-]+\.json"),
+              ("Saved prompts and answers", "job-text", r"[a-f0-9]{32}\.json"),
               ("Worktrees", "worktrees", r"[\w.-]+"))
     result = []
     for title, folder, pattern in groups:

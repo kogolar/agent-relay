@@ -15,9 +15,9 @@ from typing import Any
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
-from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, records
+from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records
 import guide_page
-from job_state import ACTIVE, control
+from job_state import ACTIVE, control, load_job
 from performance import recent_jobs
 
 
@@ -192,14 +192,19 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             is_records = self.path == "/api/records"
             is_settings = self.path == "/api/settings"
             is_command = self.path == "/api/commands" and commands is not None
+            # Prompts, diffs and tool output: the browser asks for them only when the user opens a section.
+            extra = re.fullmatch(r"/api/job-extra\?job=([a-f0-9]{32})&part=(trace|handoff)", self.path)
             if (self.headers.get_all("Host") != [host]
                     or self.headers.get("Origin") not in (None, f"http://{host}")
-                    or ((api or is_records or is_command or is_settings)
+                    or ((api or extra or is_records or is_command or is_settings)
                         and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
                 self.respond(403, "text/plain", "Open the dashboard from the URL printed in your terminal.")
                 return
-            if self.path != "/" and not api and not is_records and not is_command and not is_settings:
+            if self.path != "/" and not api and not extra and not is_records and not is_command and not is_settings:
                 self.respond(404, "text/plain", "Dashboard page not found.")
+                return
+            if extra:
+                self.job_extra(extra[1], extra[2])
                 return
             if self.path == "/":
                 self.respond(200, "text/html", page)
@@ -221,6 +226,20 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             except (OSError, ValueError, KeyError, TypeError, RuntimeError):
                 print("Dashboard could not read local job state.", file=sys.stderr)
                 self.respond(500, "text/plain", "Could not read local job state.")
+                return
+            self.respond(200, "application/json", body)
+
+        def job_extra(self, key: str, part: str) -> None:
+            try:
+                job = load_job(key)
+            except FileNotFoundError:
+                self.respond(404, "text/plain", "This job record is unavailable.")
+                return
+            try:
+                body = json.dumps(job_trace(job) if part == "trace" else job_handoff(job), allow_nan=False)
+            except (OSError, ValueError, KeyError, TypeError):
+                print(f"Dashboard could not read the {part} of a job.", file=sys.stderr)
+                self.respond(500, "text/plain", f"Could not read the {part} of this job.")
                 return
             self.respond(200, "application/json", body)
 

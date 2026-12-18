@@ -147,6 +147,15 @@ summary:hover{color:var(--accent)}
 .timeline li::before{content:"";position:absolute;left:-1.37rem;top:.5rem;width:.6rem;height:.6rem;border-radius:50%;background:var(--paper);border:2px solid var(--accent)}
 .timeline li:first-child::before{background:var(--accent)}
 .attempt,.record-item{padding:.7rem 0;border-top:1px solid var(--line)}
+.job-text{white-space:pre-wrap;overflow-wrap:anywhere;max-height:26rem;overflow:auto;margin:.25rem 0 .9rem;padding:.75rem .9rem;
+ background:var(--sunken);border:1px solid var(--line);border-radius:8px;font:.84em ui-monospace,SFMono-Regular,"JetBrains Mono",Consolas,monospace}
+.job-text.short{max-height:10rem}
+.file-list{list-style:none;padding:0;margin:.25rem 0 1rem}
+.file-list li{display:flex;gap:.7rem;padding:.2rem 0}
+.file-state{min-width:2.4rem;color:var(--muted);font-weight:650}
+.trace-step{padding:.6rem 0;border-top:1px solid var(--line)}
+.trace-step>strong{display:block;margin-bottom:.3rem}
+.trace-step[data-error="true"]>strong{color:var(--red)}
 .empty{padding:1.25rem 1.1rem;color:var(--muted)}
 #detail>.empty{display:grid;place-items:center;text-align:center;min-height:16rem;padding:2rem}
 #detail>.empty::before{content:"";width:44px;height:44px;margin-bottom:.8rem;border-radius:12px;background:var(--accent-bg) center/22px no-repeat
@@ -700,16 +709,134 @@ function drawDetail(job) {
  if (job.skipped_attempts.length) routing.append(node('h3','Skipped attempts'),
   recordTable(job.skipped_attempts,['provider','model','effort']));
  const related = node('div');
- related.append(facts(job,['benchmark_id','handoff','changed_files']));
+ related.append(facts(job,['benchmark_id','handoff']));
+ if (job.output_files.length) related.append(node('h3','Output files'), factList(job.output_files.map(file =>
+  [label(file.stream), file.exists ? node('span', file.path, 'mono') : file.path + ' (file not found)'])));
  if (job.parent_job && jobIdPattern.test(job.parent_job)) related.append(jobButton('Open parent job', job.parent_job));
  if (!related.textContent) related.append(node('p','No related records.', 'muted'));
+ const expandedFor = (title, expanded) => sameJob ? (open.get(title) ?? expanded) : expanded;
  if (job.workflow_id) body.append(disclosure('Workflow', workflowFacts(job, new Map(workflowJobs)),
-  sameJob ? (open.get('Workflow') ?? true) : true));
+  expandedFor('Workflow', true)));
+ const files = job.changed_files?.length ? changedFiles(job.changed_files) : node('p', 'No changed files recorded.', 'muted');
  for (const [title, content, expanded] of [
-  ['Activity log',activity,true], ['Attempts and verification',attempts,false],
-  ['Routing decisions',routing,false], ['Related records',related,false]
- ]) body.append(disclosure(title, content, sameJob ? (open.get(title) ?? expanded) : expanded));
+  ['Answer',savedTextSection(job,'answer'),true], ['Prompt',savedTextSection(job,'prompt'),false],
+  ['Changed files',files,false], ['Activity log',activity,true], ['Attempts and verification',attempts,false],
+ ]) body.append(disclosure(title, content, expandedFor(title, expanded)));
+ body.append(extraSection('Work trace', job, 'trace', renderTrace, expandedFor('Work trace', false)));
+ if (job.handoff_available) body.append(extraSection('Handoff packet', job, 'handoff', renderHandoff,
+  expandedFor('Handoff packet', false)));
+ for (const [title, content] of [['Routing decisions',routing], ['Related records',related]])
+  body.append(disclosure(title, content, expandedFor(title, false)));
  detailPanel.replaceChildren(header, body);
+}
+function textBlock(value, truncated, short = false) {
+ const fragment = document.createDocumentFragment();
+ const block = node('pre', value, short ? 'job-text short' : 'job-text');
+ block.tabIndex = 0;
+ fragment.append(block);
+ if (truncated) fragment.append(node('p', 'Relay saved only the first part of this text.', 'muted'));
+ return fragment;
+}
+function missingText(job, part) {
+ if (job.record_job_text === false) return 'Saving prompts and answers was off for this job.';
+ if (job.record_job_text === undefined) return 'This job ran before Relay saved prompts and answers.';
+ if (part === 'answer' && ['planned','running','verifying','retry_pending'].includes(job.status))
+  return 'The worker has not finished yet.';
+ return part === 'prompt' ? 'No prompt was saved for this job.' : 'The worker gave no final answer.';
+}
+function savedTextSection(job, part) {
+ const saved = job.saved_text;
+ const box = node('div');
+ if (saved?.error) box.append(node('p', saved.error, 'muted'));
+ else if (part === 'prompt' && saved?.prompt) box.append(textBlock(saved.prompt, saved.prompt_truncated));
+ else if (part === 'answer' && saved?.answer_withheld === 'workflow_result')
+  box.append(node('p', 'This job gives its result to other workflow steps. Relay does not save that result. Result status: ' +
+   (job.result_status ? label(job.result_status) : 'unknown') + '.', 'muted'));
+ else if (part === 'answer' && saved?.answer) {
+  if (job.attempts.length > 1 && saved.answer_attempt) box.append(node('p', 'From attempt ' + saved.answer_attempt + '.', 'muted'));
+  box.append(textBlock(saved.answer, saved.answer_truncated));
+ } else box.append(node('p', missingText(job, part), 'muted'));
+ return box;
+}
+const fileStates = {M:'Modified', A:'Added', D:'Deleted', R:'Renamed', C:'Copied', U:'Conflict', '?':'New', '!':'Ignored'};
+function changedFiles(lines) {
+ const list = node('ul', undefined, 'file-list');
+ for (const line of lines) {
+  const item = node('li');
+  const porcelain = /^[ MADRCU?!]{2} /.test(line);
+  const code = porcelain ? line.slice(0, 2).trim()[0] : '';
+  const state = node('span', code === '?' ? 'New' : code, 'file-state');
+  state.title = fileStates[code] || '';
+  item.append(state, node('span', porcelain ? line.slice(3) : line, 'mono'));
+  list.append(item);
+ }
+ return list;
+}
+// Trace and handoff text can be large, so the browser asks for it only when its section is open.
+const extras = new Map();
+function extraSection(title, job, part, render, open) {
+ const content = node('div');
+ content.append(node('p', 'Open this section to load it.', 'muted'));
+ const section = disclosure(title, content, open);
+ const prefix = job.job_id + ':' + part + ':';
+ // A running job changes its trace, so a new record version loads it again.
+ const key = prefix + job.updated_at;
+ const show = entry => content.replaceChildren(entry.data ? render(entry.data) : node('p', entry.error, 'muted'));
+ const load = () => {
+  let entry = extras.get(key);
+  if (!entry) {
+   for (const old of extras.keys()) if (!old.startsWith(job.job_id + ':') || old.startsWith(prefix)) extras.delete(old);
+   entry = {};
+   entry.pending = request('/api/job-extra?job=' + job.job_id + '&part=' + part).then(
+    data => { entry.data = data; },
+    () => { entry.error = 'Could not load this section. Close it and open it again to retry.'; extras.delete(key); });
+   extras.set(key, entry);
+  }
+  if (entry.data || entry.error) { show(entry); return; }
+  content.replaceChildren(node('p', 'Loading…', 'muted'));
+  entry.pending.then(() => show(entry));
+ };
+ section.addEventListener('toggle', () => { if (section.open) load(); });
+ if (open) load();
+ return section;
+}
+function renderTrace(trace) {
+ const box = node('div');
+ if (!trace.available) {
+  box.append(node('p', trace.reason, 'muted'));
+  return box;
+ }
+ box.append(node('p', 'From the ' + label(trace.provider) + ' session of the last attempt.' + (trace.hidden_reasoning ?
+  ' The provider hides the text of ' + trace.hidden_reasoning + ' reasoning steps.' : ''), 'muted'));
+ if (!trace.steps.length) box.append(node('p', 'The transcript has no steps.', 'muted'));
+ for (const step of trace.steps) {
+  const item = node('div', undefined, 'trace-step');
+  if (step.kind === 'message') item.append(node('strong', 'Message'), textBlock(step.text, false, true));
+  else {
+   item.dataset.error = String(step.error);
+   item.append(node('strong', step.name + (step.error ? ' · error' : '')), textBlock(step.input, false, true));
+   if (step.output !== null) item.append(textBlock(step.output || '(no output)', false, true));
+  }
+  box.append(item);
+ }
+ if (trace.truncated) box.append(node('p', 'Only the first ' + trace.steps.length + ' steps are shown.', 'muted'));
+ return box;
+}
+function renderHandoff(packet) {
+ if (!packet.available) return node('p', packet.reason, 'muted');
+ const box = node('div');
+ box.append(factList([
+  ['Created', time(packet.created_at)],
+  ['Source', [packet.source_provider, packet.source_model, packet.source_effort].filter(Boolean).join(' / ')],
+  ['Failure', packet.failure_reason && label(packet.failure_reason)],
+  ['Recommended action', packet.recommended_action && label(packet.recommended_action)],
+ ]));
+ if (packet.original_prompt) box.append(node('h3', 'Original prompt'), textBlock(packet.original_prompt, packet.prompt_truncated));
+ if (packet.dirty_files?.length) box.append(node('h3', 'Changed files'), changedFiles(packet.dirty_files));
+ if (packet.git_diff) box.append(node('h3', 'Diff'), textBlock(packet.git_diff, packet.diff_truncated));
+ if (packet.suggested_fallbacks.length) box.append(node('h3', 'Suggested fallbacks'),
+  recordTable(packet.suggested_fallbacks, ['provider','model','effort','available']));
+ return box;
 }
 function actionButton(title, action, job, className) {
  const button = node('button', title, className);
