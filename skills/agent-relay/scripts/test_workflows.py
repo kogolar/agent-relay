@@ -1430,6 +1430,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--max-job-cost-usd": "No limit",
                     "--max-workers": "2",
                     "--record-metrics": "On",
+                    "--record-job-text": "On",
                 })
                 with patch.dict("os.environ", {"AGY_ORCHESTRATOR_HOST_PROVIDER": "codex"}):
                     host_view = send("/api/settings", saved)[1]

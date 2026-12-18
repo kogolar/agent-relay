@@ -32,6 +32,8 @@ DEFAULT_DISPATCH_ATTEMPTS = 1
 DEFAULT_DISPATCH_TIMEOUT = 7200
 DEFAULT_PARALLEL_WORKERS = 2
 DEFAULT_RECORD_METRICS = True
+DEFAULT_RECORD_JOB_TEXT = True
+CHOICE_FLAGS = ("--record-metrics", "--record-job-text")
 
 # Keep the form and command defaults on the same schema.
 FIELDS = (
@@ -58,6 +60,7 @@ FIELDS = (
     ("--max-job-cost-usd", "Job cost limit (USD)", "decimal", (), DISPATCH),
     ("--max-workers", "Parallel workers", "integer", (1, None), ("parallel",)),
     ("--record-metrics", "Record usage metrics", "choice", ("on", "off"), METRICS_COMMANDS),
+    ("--record-job-text", "Save prompts and answers", "choice", ("on", "off"), METRICS_COMMANDS),
 )
 COMMANDS = frozenset(command for *_, commands in FIELDS for command in commands)
 
@@ -129,6 +132,7 @@ def view() -> dict[str, Any]:
         "--max-job-cost-usd": "No limit",
         "--max-workers": str(DEFAULT_PARALLEL_WORKERS),
         "--record-metrics": "On" if DEFAULT_RECORD_METRICS else "Off",
+        "--record-job-text": "On" if DEFAULT_RECORD_JOB_TEXT else "Off",
     }
     descriptions = {
         "--host-provider": "The provider that runs the supervising AI. The router uses this to protect the host’s quota. The terminal environment can override this setting.",
@@ -145,6 +149,7 @@ def view() -> dict[str, Any]:
         "--max-job-cost-usd": "The total cost limit in US dollars. The runner checks reported cost before retries. It can also pass the remaining budget to Claude.",
         "--max-workers": "The maximum number of workers that a Parallel command can run at the same time.",
         "--record-metrics": "Save local usage and performance records for foreground workers, such as token counts, duration, and cost.",
+        "--record-job-text": "Save each job's prompt and final answer in a local file, so the dashboard can show them. The job record itself never contains them.",
     }
     for provider, (model, effort) in WORKER_MODEL_FIELDS.items():
         descriptions[model] = "Use this model when a new direct worker command for this provider leaves the model empty."
@@ -173,6 +178,11 @@ def view() -> dict[str, Any]:
     return {"fields": fields, "values": values, "error": error, "cache": str(get_cache_dir()),
             "host_environment": host if host in PROVIDERS else None, "models": model_options(),
             "review_defaults": review_defaults, "roles": roles}
+
+
+def saved_record_job_text() -> bool:
+    """For jobs that a command starts without the settings parser, such as benchmark trials."""
+    return load().get("--record-job-text", "on" if DEFAULT_RECORD_JOB_TEXT else "off") == "on"
 
 
 def defaults_for(command: str) -> dict[str, Any]:
@@ -263,7 +273,7 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
     resolved = with_defaults(command, explicit, defaults)
     for name in managed - explicit.keys():
         value = resolved.get(name, original[name])
-        if name == "--record-metrics" and name in resolved:
+        if name in CHOICE_FLAGS and name in resolved:
             value = value == "on"
         setattr(parsed, options[name].dest, value)
     return parsed

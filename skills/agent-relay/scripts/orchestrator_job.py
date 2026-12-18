@@ -29,6 +29,7 @@ from workflow import (CONTEXT_LIMIT, BaselineStopped, base_sources, check_summar
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
+from job_text import PRODUCER_ANSWER, save_job_text
 from verification import budget_stop, check_failure, job_status, outcome, worker_failure
 from datetime import datetime, timedelta, timezone
 import json
@@ -1504,6 +1505,7 @@ def execute_single_run(
     required: list[str] | None = None,
     result_schema: bool = False,
     result_sink: dict[str, Any] | None = None,
+    record_text: bool = False,
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     if result_sink is not None:
@@ -1554,6 +1556,7 @@ def execute_single_run(
         # A resumed step must retain the effective policy from the saved session.
         metadata = dict(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
                         author=author, complexity=complexity, record_metrics=bool(record_as),
+                        record_job_text=record_text,
                         risk=risk, routing_policy=policy, required=required,
                         **policy_fields(host_reserve, allowed))
         if job is None:
@@ -1684,6 +1687,10 @@ def execute_single_run(
             job.claim(cwd)
         job.update("running", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
                    session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
+        if record_text:
+            # The task as the user gave it, so a retry note or the producer instruction is not saved.
+            save_job_text(job.key, prompt=recovery_task[0] if recovery_task else prompt,
+                          withheld=PRODUCER_ANSWER if result_schema else None)
         if baseline_command:
             job.update("verifying", phase="baseline")
             before = check_summary(execute_subprocess(baseline_command, cwd, timeout=timeout, job=job))
@@ -1754,6 +1761,8 @@ def execute_single_run(
         payload["outcome"] = outcome(payload)
         if prov == "claude" and output_format == "text" and effective_ok:
             payload["outcome"]["summary"] = result["stdout"]
+        if record_text and not result_schema:
+            save_job_text(job.key, answer=payload["outcome"]["summary"], attempt=job.data["attempt"])
         if independent:
             record = attempt_record(payload, None)
             reason = worker_failure(payload)
@@ -1851,6 +1860,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         extra_args=args.extra_arg,
         wrap_json=args.wrap_json or args.compact,
         record_as=args.subcommand if args.record_metrics else None,
+        record_text=args.record_job_text,
     )
 
     if args.compact:
@@ -1964,6 +1974,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         allow_nested=args.allow_nested,
         wrap_json=True,
         record_as="handoff" if args.record_metrics else None,
+        record_text=args.record_job_text,
     )
     payload["handoff_source"] = str(packet_path)
     print(json.dumps(compact_result(payload) if args.compact else payload, indent=2))
@@ -2358,6 +2369,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             allow_nested=args.allow_nested,
             extra_args=plan["extra_args"],
             record_as="parallel" if args.record_metrics else None,
+            record_text=args.record_job_text,
             job=plan.get("job"), result_schema=plan["result_schema"], result_sink=plan.get("result_sink"),
             dry_run=args.dry_run,
         )
@@ -2549,13 +2561,16 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             job.data.update(verification_expected=True, verified=record["verified"])
             entry.update(verification_expected=True, verified=record["verified"])
         entry["stop_reason"] = reason
+        if out_dir is not None:
+            prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
+            stdout_path = out_dir / f"{prefix}.stdout.txt"
+            stderr_path = out_dir / f"{prefix}.stderr.txt"
+            # Only the paths go into the record. The dashboard shows them and never reads the files.
+            job.data.update(stdout_file=str(stdout_path), stderr_file=str(stderr_path))
         entry = finish_step(job, entry)
 
         if out_dir is not None:
             streams = plan.get("result_sink", entry)
-            prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
-            stdout_path = out_dir / f"{prefix}.stdout.txt"
-            stderr_path = out_dir / f"{prefix}.stderr.txt"
             meta_path = out_dir / f"{prefix}.meta.json"
             stdout_path.write_text(str(streams.get("stdout") or ""), encoding="utf-8")
             stderr_path.write_text(str(streams.get("stderr") or ""), encoding="utf-8")
@@ -2579,6 +2594,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                       cwd=cwd, provider=plan["provider"], model=plan["model"], effort=plan["effort"],
                       task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
                       risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
+                      record_job_text=args.record_job_text,
                       restricted=plan["restricted"] or plan["sandbox"] == "read-only",
                       result_status="missing" if plan["result_schema"] else None,
                       upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
@@ -2968,6 +2984,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
               plan=plan, selection=args.selection, limits=limits, max_job_seconds=args.max_job_seconds,
               risk=args.risk, routing_policy=args.routing_policy, required=args.require_capability,
               benchmark_id=args.benchmark_id, record_metrics=args.record_metrics,
+              record_job_text=args.record_job_text,
               benchmark_commit=benchmark_commit,
               parent_job=getattr(args, "parent_job", None), **policy_fields(args.host_reserve, args.allow_provider))
     job.start = started
@@ -3007,6 +3024,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     host_reserve=args.host_reserve, allowed=args.allow_provider, job=job,
                     recovery_task=(original_prompt, args.skill), max_budget_usd=remaining,
                     restricted=job.data["restricted"], include_default_guardrails=True, timeout=args.timeout,
+                    record_text=args.record_job_text,
                 )
             except BaselineStopped as exc:
                 reason = str(exc)
@@ -3117,6 +3135,8 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         continuation.routing_policy = previous.get("routing_policy", "balanced")
         continuation.require_capability = previous.get("required", [])
         continuation.record_metrics = previous.get("record_metrics", True)
+        continuation.record_job_text = (previous["record_job_text"] if "record_job_text" in previous
+                                        else orchestrator_settings.saved_record_job_text())
         continuation.parent_job = args.job_id
         continuation.max_job_seconds = previous.get("max_job_seconds")
         for field in ("input_tokens", "output_tokens", "cost_usd"):
@@ -3559,13 +3579,14 @@ def cmd_review(args: argparse.Namespace) -> int:
     model, eff, cwd = execution_settings(prov, args.model or DEFAULT_REVIEW_MODEL_BY_PROVIDER[prov],
                                         args.effort, None, cwd, None)
     if prov == "claude":
+        review_prompt = ("Review the changes without editing files. Report defects with locations. Target: "
+                         + (args.target or "current changes"))
         cmd = build_claude_command(
             claude_bin=resolve_claude_bin(), mode="print", model=model, effort=eff,
-            restricted=True, permission_mode=None, output_format="json",
-            prompt="Review the changes without editing files. Report defects with locations. Target: "
-                   + (args.target or "current changes"),
+            restricted=True, permission_mode=None, output_format="json", prompt=review_prompt,
         )
     else:
+        review_prompt = "codex exec review" + (f" --base {args.target}" if args.target else "")
         codex_bin = resolve_codex_bin()
         cmd = [
             codex_bin,
@@ -3588,10 +3609,12 @@ def cmd_review(args: argparse.Namespace) -> int:
         print(json.dumps({"dry_run": True, "provider": prov, "cwd": str(cwd), "cmd": cmd}, indent=2))
         return 0
     job = Job(task="review", restricted=True, author=args.author_provider, complexity="standard",
-              record_metrics=args.record_metrics,
+              record_metrics=args.record_metrics, record_job_text=args.record_job_text,
               **policy_fields(args.host_reserve, [prov]))
     with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
         job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)
+        if args.record_job_text:
+            save_job_text(job.key, prompt=review_prompt)
         res = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True, job=job)
         parsed = maybe_parse_json(res["stdout"]) if prov == "claude" else parse_codex_jsonl(res["stdout"])
         diag = extract_run_diagnostics(parsed, provider=prov, model=model, effort=eff,
@@ -3601,6 +3624,8 @@ def cmd_review(args: argparse.Namespace) -> int:
         res.update(ok=diag["effective_ok"], job_id=job.key)
         row = {**res, **diag, "parsed": parsed}
         res["outcome"] = outcome(row)
+        if args.record_job_text:
+            save_job_text(job.key, answer=res["outcome"]["summary"], attempt=1)
         reason = worker_failure(row)
         res["status"] = job_status(reason)
         job.update(res["status"], attempts=[attempt_record(row, None)], stop_reason=reason)
@@ -4009,6 +4034,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
         command.add_argument("--record-metrics", action=argparse.BooleanOptionalAction,
                              default=orchestrator_settings.DEFAULT_RECORD_METRICS,
                              help="Save local foreground usage counts without prompts or output.")
+    for command in (dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev):
+        command.add_argument("--record-job-text", action=argparse.BooleanOptionalAction,
+                             default=orchestrator_settings.DEFAULT_RECORD_JOB_TEXT,
+                             help="Save the prompt and the final answer for the dashboard, apart from the job record.")
     for command in (p_run, p_res, p_unb, p_ho, p_par, p_rev):
         command.add_argument("--compact", action="store_true", help="Return JSON without repeated transcripts.")
     for command in (bench, dispatch, p_run, p_res, p_unb, p_ho, p_par, p_rev, p_bg,

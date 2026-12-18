@@ -10,6 +10,7 @@ from typing import Any, Callable
 from uuid import uuid4
 
 from job_state import load_job
+import orchestrator_settings
 from performance import benchmark_path, performance
 from routing import MODEL_CATALOG, validate_effort
 from runtime_state import atomic_json
@@ -60,6 +61,7 @@ def compare(args: argparse.Namespace, cwd: Path, parser: argparse.ArgumentParser
         for provider in args.allow_provider:
             argv.extend(["--allow-provider", provider])
         trial = parser.parse_args(argv)
+        trial.record_job_text = orchestrator_settings.saved_record_job_text()
         trial.host_reserve = args.host_reserve
         trial.benchmark_commit = commit
         dispatch(trial)  # Validate the full matrix before launching any worker.
