@@ -1,8 +1,7 @@
 name: Release VS Code extension
 
 # Build the release package from a version tag, such as vscode-v1.0.1.
-# The workflow does not publish. Download the .vsix artifact from the run and
-# upload it on the Marketplace publisher page.
+# Publish the verified package to the Marketplace with Trusted Publishing.
 on:
   push:
     tags: ['vscode-v*']
@@ -22,7 +21,7 @@ jobs:
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Check that the tag matches the extension version
         run: |
@@ -46,19 +45,26 @@ jobs:
   package:
     needs: verify
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v4
 
       - uses: actions/setup-node@v4
         with:
-          node-version: '20'
+          node-version: '22'
 
       - name: Build the extension package
         working-directory: vscode-extension
-        run: npx --yes @vscode/vsce package --no-dependencies
+        run: npx --yes @vscode/vsce@4 package --no-dependencies
 
       - uses: actions/upload-artifact@v4
         with:
           name: vsix-${{ github.ref_name }}
           path: vscode-extension/*.vsix
           if-no-files-found: error
+
+      - name: Publish to VS Code Marketplace
+        working-directory: vscode-extension
+        run: npx --yes @vscode/vsce@4 publish --oidc --packagePath *.vsix

@@ -69,7 +69,7 @@ Run `npm --prefix vscode-extension run package` to build a `.vsix` file. This co
 
 ### Release it
 
-Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v1.0.1`. The **Release VS Code extension** workflow runs all tests and the package check. Then it builds the `.vsix` file and attaches it to the run as an artifact. The workflow does not publish. To publish, download the artifact (`gh run download <run-id>`), open the publisher page on the Marketplace, select **Update** on the extension, and upload the file.
+Increase `version` in `vscode-extension/package.json`, then push a tag with the same version, such as `vscode-v1.0.1`. The **Release VS Code extension** workflow runs all tests and the package check. Then it builds the `.vsix` file, attaches it to the run as an artifact, and publishes it to the Marketplace with Trusted Publishing. The publisher policy for `kogolar/agent-relay` must permit `release-extension.yml`. No publishing token or GitHub secret is necessary.
 
 ## Adding or Updating Models
 
