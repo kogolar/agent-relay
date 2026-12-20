@@ -227,7 +227,7 @@ An approved three-attempt coding job can use Sonnet medium, Sonnet high and Astr
 
 `--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` check cumulative reported usage before retries. Missing usage stops the next attempt. One attempt can exceed a limit. Claude also gets the remaining dollar budget. The verifier can still run after a worker reaches a usage limit.
 
-Use the returned job ID with `status ID` for a snapshot or `watch ID` for JSON lines. After `cancel ID`, confirm that the worker or verifier stopped. Check the directory and previous spend. Preview `recover ID` or `retry ID` with `--dry-run`, a new prompt and a trusted verifier. Both keep the original restrictions, including review exclusions. Each linked dispatch has a new usage allowance. Recovery can reuse a session. Retry starts fresh.
+Use the returned job ID with `status ID` for a snapshot or `watch ID` for JSON lines. A workflow step in `approve_before` waits until you run `approve-step ID` or `reject-step ID --reason TEXT`. After `cancel ID`, confirm that the worker or verifier stopped. Check the directory and previous spend. Preview `recover ID` or `retry ID` with `--dry-run`, a new prompt and a trusted verifier. Both keep the original restrictions, including review exclusions. Each linked dispatch has a new usage allowance. Recovery can reuse a session. Retry starts fresh.
 
 </details>
 

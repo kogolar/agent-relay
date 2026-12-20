@@ -102,6 +102,7 @@ The buttons on a job:
 - **Show Job Logs** (output icon): opens the **Relay** output channel with the state changes and the result of each attempt. Lines appear live for an active job. The log does not show the model's own output.
 - **Show Job Details**: shows the status, the check result, the model, and the changed files.
 - **Cancel Active Job** (stop icon): asks the agent to stop. Check the status to confirm that it stopped.
+- **Approve Workflow Step** (check icon) and **Reject Workflow Step**: for a step that waits for approval (question icon). Approve lets the step start. Reject skips it and needs a one-line reason.
 
 ![The Relay output channel that follows a running job](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/logs.png)
 

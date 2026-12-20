@@ -293,6 +293,7 @@ Each job shows an icon:
 | Icon | Status | Meaning |
 | --- | --- | --- |
 | Spinning | planned, running, verifying, retry pending | The job is active. |
+| Question mark | awaiting step approval | A workflow step waits for your decision before it starts. |
 | Eye | awaiting acceptance | The job is done. Review the changes. The icon is green when the check passed. |
 | Check mark | completed | You approved the result. |
 | Cross | rejected | You rejected the result. |
@@ -308,6 +309,8 @@ Expand a job to see its attempts and its changed files. Each attempt shows the m
 | **Show Job Logs** | Opens the **Relay** output channel. It shows the state changes and the result of each attempt. For an active job, new lines appear live. The log does not show the model output. |
 | **Show Job Details** | Shows the status, the check result, the model, and the changed files. Select a file to open it. |
 | **Cancel Active Job** | Asks the runner to stop the worker. |
+| **Approve Workflow Step** | For a step that waits for approval: lets it start. A dialog lists the manual checks of its prerequisites. Relay does not run them. |
+| **Reject Workflow Step** | For a step that waits for approval: skips it. You must give a one-line reason. |
 | Select a changed file | Opens a diff against `HEAD`. |
 | **Open Source Control** | Opens the normal Git view. |
 | **Open Worktree** | Opens a Relay worktree in a new window. It is for a file in a worktree job. |
@@ -372,6 +375,8 @@ python3 "$RUNNER" explain JOB_ID    # Show the routing decisions and the stop re
 python3 "$RUNNER" cancel JOB_ID     # Ask the job to stop
 python3 "$RUNNER" accept JOB_ID     # Record approval
 python3 "$RUNNER" reject JOB_ID     # Record rejection
+python3 "$RUNNER" approve-step JOB_ID                 # Let a waiting workflow step start
+python3 "$RUNNER" reject-step JOB_ID --reason "TEXT"  # Skip a waiting workflow step
 ```
 
 ## Follow and review a job
@@ -384,6 +389,7 @@ python3 "$RUNNER" reject JOB_ID     # Record rejection
 | `running` | Running | The worker is working. | Wait, or cancel. |
 | `verifying` | Verifying | Relay runs the check. | Wait, or cancel. |
 | `retry_pending` | Retry pending | The check failed. Relay starts the next attempt. | Wait, or cancel. |
+| `awaiting_step_approval` | Waits for step approval | A workflow step in `approve_before` waits for your decision. Its prerequisites are done. | Look at their results and do the manual checks. Then approve or reject the step, or cancel it. |
 | `awaiting_acceptance` | Needs review | The worker finished. For a dispatch, the check passed. | Review the changes. Then record approval or rejection. |
 | `completed` | Approved | You recorded approval. | Nothing. Commit the changes with Git if you keep them. |
 | `rejected` | Rejected | You recorded rejection. | Undo the changes with Git, or recover or retry the job. |
@@ -395,7 +401,7 @@ python3 "$RUNNER" reject JOB_ID     # Record rejection
 | `timed_out` | Timed out | The attempt or the job ran too long. | Make the task smaller. Make sure that the check ends on its own. |
 | `authentication_required` | Sign-in required | The agent CLI is not signed in. | Sign in to that CLI in a terminal. |
 | `waiting_for_approval` | Waiting for approval | A Claude session waits for a permission. | Approve it with `unblock`. |
-| `skipped` | Skipped | A workflow step did not start, because a step before it failed. | Run the workflow again. You cannot recover or retry a skipped step. |
+| `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Run the workflow again. You cannot recover or retry a skipped step. |
 
 ### Review the changes
 
@@ -461,7 +467,7 @@ Select a job to see its details on the right. The details have these sections:
 | --- | --- |
 | Header | The status, the task type, the job ID, and the buttons. |
 | Summary | The worker model and effort, the phase, the start time, the last update, the stop reason, the check result, the folder, and the cost across attempts. |
-| Workflow | For a workflow step: the workflow ID, the step, its prerequisites, its commits, and the skip reason. |
+| Workflow | For a workflow step: the workflow ID, the step, its prerequisites, its commits, the earlier checks, the manual checks, the approval, and the skip reason. |
 | Answer | The final answer of the worker, from the last attempt that gave one. A workflow job that gives its result to other steps shows no answer. |
 | Prompt | The task as you gave it, without guardrails, skills, or retry notes. |
 | Changed files | The files that the job changed, with their Git status. |
@@ -478,6 +484,7 @@ The buttons depend on the status:
 | --- | --- |
 | Needs review | **Record approval**, **Record rejection**. The browser asks you to confirm. The worker stays stopped, and the files stay as they are. |
 | Active | **Request cancellation**. The browser asks you to confirm. |
+| Waits for step approval | **Approve step**, **Reject step**, **Request cancellation**. The header lists the manual checks of the prerequisites. **Reject step** asks for a one-line reason. The first decision wins. |
 | Stopped or rejected (not approved, not skipped) | **Recover job**, **Retry job**. These open the **Commands** tab with the job ID filled in. |
 
 A cost marked "(includes estimates)" uses the local price list for attempts without a reported cost. Estimates use the base input and output rates. They do not include cache discounts or your account pricing.
@@ -510,7 +517,7 @@ The **Commands** tab prepares a runner command for you.
 
 If you change a field after you prepare the command, prepare it again.
 
-The dashboard can run these commands: `preflight`, `route`, `plan`, `dispatch`, `recover`, `retry`, `capabilities`, `run`, `resume`, `review`, `skills list`, `skills search`, `cooldowns list`, `cooldowns clear`, `bg`, `unblock`, `list`, `stop`, `accept`, `reject`, `cancel`.
+The dashboard can run these commands: `preflight`, `route`, `plan`, `dispatch`, `recover`, `retry`, `capabilities`, `run`, `resume`, `review`, `skills list`, `skills search`, `cooldowns list`, `cooldowns clear`, `bg`, `unblock`, `list`, `stop`, `accept`, `reject`, `cancel`, `approve-step`, `reject-step`.
 
 You must run these commands in a terminal: `jobs`, `status`, `watch`, `explain`, `benchmark`, `dashboard`, `performance`, `metrics`, `handoff`, `logs`, `wait`, `rm`, and `parallel`. A command also becomes terminal-only if you use an option that needs files or more trust, for example `--prompt-file`, `--context-file`, `--add-dir`, `--full-context`, `--sandbox danger-full-access`, or `--permission-mode bypassPermissions`.
 
