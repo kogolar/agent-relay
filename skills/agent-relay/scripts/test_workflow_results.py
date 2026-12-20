@@ -54,6 +54,23 @@ class WorkflowResultTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assert_reason("invalid", value)
 
+    def test_result_validation_messages_distinguish_shape_and_fields(self) -> None:
+        cases = (([], "must be a JSON object"),
+                 ({"decisions": []}, "missing required fields"),
+                 ({**result(), "unexpected": []}, "unknown fields"))
+        for value, message in cases:
+            with self.subTest(value=value), self.assertRaisesRegex(ResultError, message):
+                validate_result(value)
+
+    def test_unicode_line_separators_stay_inside_json_values(self) -> None:
+        text = "a\u2028b\u2029c\u0085d"
+        block = render_upstream([("a", result(warnings=[text]))])
+        self.assertEqual(len(block.splitlines()), 2)
+        for separator in ("\u2028", "\u2029", "\u0085"):
+            self.assertNotIn(separator, block)
+        self.assertEqual(json.loads(block.splitlines()[1].removeprefix("source a: ")),
+                         result(warnings=[text]))
+
     def test_rejects_item_limits(self) -> None:
         for items in (["a"] * 21, ["a" * 501], [""], ["   "], ["a\0b"], ["\ud800"], ["a\udfff"]):
             with self.subTest(items=items):

@@ -424,6 +424,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
             "--output-format", "-r", "-rabc", "-c", "-cabc", "-pc", "-prID", "-dvhr=x", "--from-pr",
             "--from-pr=1", "--fork-session", "--fork-session=x", "--teleport", "--teleport=x")]
         forms.append(("codex", ["resume", "id"]))
+        forms.extend(("gemini", [flag]) for flag in (
+            "--conversation", "--conversation=id", "-conversation=id", "-resume=id", "-continue",
+            "-json-schema={}", "-output-format=text", "--input-format=stream-json", "-input-format=stream-json"))
         for role in ("a", "b"):
             for provider, extra in forms:
                 with self.subTest(role=role, extra=extra):

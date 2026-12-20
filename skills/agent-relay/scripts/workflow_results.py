@@ -15,6 +15,7 @@ MAX_ITEMS = 20
 MAX_ITEM_CHARS = 500
 # NUL cannot go in a process argument. A lone surrogate cannot be encoded as UTF-8.
 _FORBIDDEN_CHARS = re.compile("[\0\ud800-\udfff]")
+_LINE_SEPARATORS = str.maketrans({"\u0085": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"})
 
 # The schema requires every field: Codex sends it in strict mode, which rejects optional properties.
 # validate_result still accepts a result without the optional fields.
@@ -49,9 +50,14 @@ class ResultError(ValueError):
 def validate_result(value: object) -> dict[str, list[str]]:
     if value is None:
         raise ResultError("missing", "The job gave no result.")
-    if not isinstance(value, dict) or not set(RESULT_FIELDS) <= set(value) <= set(ALL_RESULT_FIELDS):
-        raise ResultError("invalid", f"The result must have the fields {', '.join(RESULT_FIELDS)}, and it "
-                                     f"can also have {', '.join(OPTIONAL_RESULT_FIELDS)}. No other field.")
+    if not isinstance(value, dict):
+        raise ResultError("invalid", "The result must be a JSON object.")
+    missing = set(RESULT_FIELDS) - value.keys()
+    if missing:
+        raise ResultError("invalid", f"The result is missing required fields: {', '.join(sorted(missing))}.")
+    if value.keys() - set(ALL_RESULT_FIELDS):
+        raise ResultError("invalid", "The result contains unknown fields. "
+                                     f"Use only {', '.join(ALL_RESULT_FIELDS)}.")
     result = {name: _validate_items(name, value[name]) for name in RESULT_FIELDS}
     # An empty optional field is left out, so it uses none of the upstream limit.
     for name in OPTIONAL_RESULT_FIELDS:
@@ -82,8 +88,8 @@ def render_upstream(results: list[tuple[str, dict[str, list[str]]]], *, unchecke
     if not results:
         return ""
     lines = [UNCHECKED_UPSTREAM_HEADING if unchecked_label else UPSTREAM_HEADING]
-    lines += [f"source {source}: {json.dumps(result, ensure_ascii=False, separators=(',', ':'))}"
-              for source, result in results]
+    lines += [f"source {source}: " + json.dumps(result, ensure_ascii=False, separators=(',', ':')).translate(
+        _LINE_SEPARATORS) for source, result in results]
     block = "\n".join(lines)
     if len(block) > UPSTREAM_LIMIT:
         raise ResultError(

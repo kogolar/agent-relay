@@ -274,7 +274,10 @@ class ProducerResultTests(ExecutionFixture):
     def test_public_entry_uses_an_allowlist_for_producers_only(self) -> None:
         entry = {"ok": True, "result_status": "valid", "unexpected": "private",
                  "outcome": {"summary": "private"}, "parsed": {"result": "private"}}
-        self.assertEqual(oj.public_entry(entry), {"ok": True, "result_status": "valid"})
+        safe = {"suggested_fallbacks": [{"provider": "codex"}],
+                "attached_skills": [{"name": "review"}], "skill_warnings": ["Runner warning"]}
+        entry.update(safe)
+        self.assertEqual(oj.public_entry(entry), {"ok": True, "result_status": "valid", **safe})
         self.assertNotIn("private", json.dumps(oj.compact_result(entry)))
         ordinary = dict(entry, result_status=None)
         self.assertEqual(oj.public_entry(ordinary), ordinary)

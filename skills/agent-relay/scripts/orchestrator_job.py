@@ -1096,7 +1096,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
-    "recommended_action",
+    "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
 )
 
 
@@ -1327,11 +1327,15 @@ def extract_run_diagnostics(
 CONTINUATION_OR_OUTPUT_FLAG = re.compile(
     r"(?:--(?:resume|continue|from-pr|fork-session|teleport|json-schema|output-schema|output-format)(?:=.*)?"
     r"|-[pdvh]*[rc].*)", re.DOTALL)
+AGY_CONTINUATION_OR_OUTPUT_FLAG = re.compile(
+    r"-{1,2}(?:conversation|resume|continue|json-schema|output-schema|output-format|input-format)(?:=.*)?",
+    re.DOTALL)
 
 
 def continuation_or_output_flags(provider: str, args: list[str]) -> list[str]:
     return [arg for arg in args
-            if CONTINUATION_OR_OUTPUT_FLAG.fullmatch(arg) or (provider == "codex" and arg == "resume")]
+            if CONTINUATION_OR_OUTPUT_FLAG.fullmatch(arg) or (provider == "codex" and arg == "resume")
+            or (provider == "gemini" and AGY_CONTINUATION_OR_OUTPUT_FLAG.fullmatch(arg))]
 
 
 def check_result_jobs(specs: list[dict[str, Any]], sources: dict[str, list[str]], default_provider: str) -> None:
