@@ -29,3 +29,4 @@
 | [0025](0025-manual-checks-and-step-approval.md) | Carry manual checks to the summary, and let a workflow step wait for the user's approval | Proposed | 2026-12-20 |
 | [0026](0026-workflow-step-retries.md) | Retry a workflow step when its own check fails | Proposed | 2026-12-20 |
 | [0027](0027-explicit-skip-check.md) | Explicitly skip a dispatch check | Accepted | 2026-12-21 |
+| [0035](0035-windows-routing.md) | Windows routing and preflight | Accepted | 2026-12-21 |

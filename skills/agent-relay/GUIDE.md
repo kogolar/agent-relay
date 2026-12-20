@@ -163,7 +163,7 @@ A workflow step uses the same rules when you give it `max_attempts` in the jobs 
 
 | You need | Details |
 | --- | --- |
-| macOS or Linux | Windows is not supported. |
+| macOS or Linux | Required for worker execution and the VS Code extension. Windows supports only `route`, `preflight` and `capabilities` through the Python script. |
 | Python 3.10 or later | The runner uses only the Python standard library. |
 | At least one agent CLI, signed in | `claude` (sign in with `claude auth login`), `codex` (sign in with `codex login`), or `agy` for Gemini. |
 | A check command | For example `npm test` or `python3 -m pytest`. |

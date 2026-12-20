@@ -1,9 +1,9 @@
-"""Local state and Git workspace management for macOS and Linux."""
+"""Local state and Git workspace management."""
 from __future__ import annotations
 
 from collections.abc import Iterator
-from contextlib import contextmanager
-import fcntl
+from contextlib import ExitStack, contextmanager
+import errno
 import fnmatch
 import hashlib
 import json
@@ -12,9 +12,15 @@ from pathlib import Path
 import re
 import subprocess
 import tempfile
+import time
 from typing import Any
 import unicodedata
 from uuid import uuid4
+
+if os.name == "nt":
+    import msvcrt
+else:
+    import fcntl
 
 
 # Keep in step with plugin.json; test_runtime_state checks that they match.
@@ -66,22 +72,49 @@ def atomic_json(path: Path, data: object) -> None:
 
 
 @contextmanager
+def exclusive_file_lock(path: Path, *, blocking: bool = True) -> Iterator[None]:
+    """Use the same lock path on every platform and keep the lock until the handle closes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as handle:
+        if os.name == "nt":
+            # Lock one byte at offset zero, even when the file is empty. Do not write to it.
+            handle.seek(0)
+            while True:
+                try:
+                    msvcrt.locking(handle.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK):
+                        raise
+                    if not blocking:
+                        raise BlockingIOError(errno.EAGAIN, "The file is locked", str(path)) from exc
+                    # LK_LOCK times out after ten attempts. Keep the existing blocking semantics.
+                    time.sleep(0.05)
+            try:
+                yield
+            finally:
+                handle.seek(0)
+                msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            flags = fcntl.LOCK_EX if blocking else fcntl.LOCK_EX | fcntl.LOCK_NB
+            fcntl.flock(handle, flags)
+            yield
+
+
+@contextmanager
 def cooldown_lock() -> Iterator[None]:
-    directory = get_cache_dir()
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / "cooldowns.lock").open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX)
+    with exclusive_file_lock(get_cache_dir() / "cooldowns.lock"):
         yield
 
 
 @contextmanager
 def host_worker_lock(provider: str) -> Iterator[bool]:
-    directory = get_cache_dir()
-    directory.mkdir(parents=True, exist_ok=True)
     key = hashlib.sha256(provider.encode()).hexdigest()
-    with (directory / f"host-worker-{key}.lock").open("a") as lock:
+    path = get_cache_dir() / f"host-worker-{key}.lock"
+    # Only a failed acquisition becomes False. Errors in the caller must propagate.
+    with ExitStack() as stack:
         try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            stack.enter_context(exclusive_file_lock(path, blocking=False))
         except BlockingIOError:
             yield False
         else:

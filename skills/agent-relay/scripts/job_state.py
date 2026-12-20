@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import contextmanager, ExitStack
 from datetime import datetime, timezone
-import fcntl
 import hashlib
 import json
 import os
@@ -11,12 +10,13 @@ from pathlib import Path
 import re
 import signal
 import subprocess
+import tempfile
 import sys
 import time
 from typing import Any, Iterator
 from uuid import uuid4
 
-from runtime_state import RUNNER_VERSION, atomic_json, get_cache_dir
+from runtime_state import RUNNER_VERSION, atomic_json, exclusive_file_lock, get_cache_dir
 
 AWAITING_STEP_APPROVAL = "awaiting_step_approval"
 ACTIVE = {"planned", "running", "verifying", "retry_pending", AWAITING_STEP_APPROVAL}
@@ -41,9 +41,7 @@ def job_path(key: str) -> Path:
 
 @contextmanager
 def lock(path: Path) -> Iterator[None]:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with path.open("a") as handle:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    with exclusive_file_lock(path, blocking=False):
         yield
 
 
@@ -214,6 +212,10 @@ def drain(process: subprocess.Popen[str]) -> tuple[str, str]:
 
 def run_process(cmd: list[str], cwd: Path, env: dict[str, str] | None,
                 timeout: int | None, job: Job | None) -> dict[str, Any]:
+    if os.name == "nt":
+        if job is not None:
+            raise RuntimeError("Worker execution requires macOS or Linux.")
+        return run_windows_probe(cmd, cwd, env, timeout)
     start = time.monotonic()
     reason = job.stop_reason() if job else None
     stdout = stderr = ""
@@ -250,5 +252,30 @@ def run_process(cmd: list[str], cwd: Path, env: dict[str, str] | None,
         stderr = stderr or reason
     return {"ok": code == 0, "returncode": code, "timed_out": reason in ("timeout", "job_timeout"),
             "cancelled": reason == "cancelled", "stop_reason": reason,
+            "duration_sec": round(time.monotonic() - start, 3), "cwd": str(cwd),
+            "stdout": stdout, "stderr": stderr}
+
+
+def run_windows_probe(cmd: list[str], cwd: Path, env: dict[str, str] | None,
+                      timeout: int | None) -> dict[str, Any]:
+    """Run a read-only provider status probe. Worker execution is not supported on Windows."""
+    start = time.monotonic()
+    code, reason, error = 127, None, ""
+    # Use files instead of pipes so an inherited output handle cannot block timeout cleanup.
+    with tempfile.TemporaryFile() as output, tempfile.TemporaryFile() as errors:
+        try:
+            result = subprocess.run(cmd, cwd=cwd, env=env, stdin=subprocess.DEVNULL,
+                                    stdout=output, stderr=errors, timeout=timeout)
+            code = result.returncode
+        except subprocess.TimeoutExpired:
+            code, reason = 124, "timeout"
+        except OSError as exc:
+            error = f"Failed to execute command: {exc}"
+        output.seek(0)
+        errors.seek(0)
+        stdout = output.read().decode(errors="replace")
+        stderr = errors.read().decode(errors="replace") or error or reason or ""
+    return {"ok": code == 0, "returncode": code, "timed_out": reason == "timeout",
+            "cancelled": False, "stop_reason": reason,
             "duration_sec": round(time.monotonic() - start, 3), "cwd": str(cwd),
             "stdout": stdout, "stderr": stderr}

@@ -64,6 +64,7 @@ Relay runs locally. Each CLI sends the task to its own provider with your sign-i
 ## Requirements
 
 - macOS or Linux with Python 3.10 or later. The runner uses only the Python standard library.
+- On Windows, run `orchestrator_job.py` directly with Python for `route`, `preflight` and `capabilities`. Worker execution and the VS Code extension require macOS or Linux.
 - At least one signed-in CLI for terminal jobs. Use [Claude Code](https://docs.anthropic.com/en/docs/claude-code) (`claude auth login`), [Codex CLI](https://github.com/openai/codex) (`codex login`) or the [Antigravity](https://antigravity.google) CLI (`agy`). Native Gemini in Antigravity needs no separate `gemini` CLI.
 - A trusted local check command for dispatch. The quickstart uses Python and Git.
 

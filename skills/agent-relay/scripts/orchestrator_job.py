@@ -916,6 +916,8 @@ def execute_subprocess(
     mark_as_worker: bool = False,
     job: Job | None = None,
 ) -> dict[str, Any]:
+    if os.name == "nt" and mark_as_worker:
+        raise RuntimeError("Worker execution requires macOS or Linux.")
     env = {**os.environ, WORKER_ENV_FLAG: "1"} if mark_as_worker else None
     return run_process(cmd, cwd, env, timeout, job)
 
@@ -4439,6 +4441,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     try:
         args = orchestrator_settings.parse_args(parser, sys.argv[1:] if argv is None else argv)
+        if os.name == "nt" and args.subcommand not in ("route", "preflight", "capabilities"):
+            raise ValueError("Windows supports route, preflight and capabilities only. "
+                             "Use macOS or Linux to run jobs and other commands.")
         if args.subcommand == "plan":
             args.dry_run = True
         check_cache_format(write=not getattr(args, "dry_run", False))
