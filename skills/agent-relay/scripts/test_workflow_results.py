@@ -5,7 +5,10 @@ import unittest
 from workflow_results import (
     MAX_ITEM_CHARS,
     MAX_ITEMS,
+    OPTIONAL_RESULT_FIELDS,
+    PRODUCER_INSTRUCTION,
     RESULT_FIELDS,
+    RESULT_SCHEMA,
     UPSTREAM_LIMIT,
     ResultError,
     estimate_tokens,
@@ -55,6 +58,45 @@ class WorkflowResultTests(unittest.TestCase):
         for items in (["a"] * 21, ["a" * 501], [""], ["   "], ["a\0b"], ["\ud800"], ["a\udfff"]):
             with self.subTest(items=items):
                 self.assert_reason("invalid", result(decisions=items))
+
+    def test_optional_fields_are_valid_and_kept(self) -> None:
+        value = {**result(decisions=["d"]), "rejected": [" Use a cache: too slow "],
+                 "commands_run": ["python3 -m unittest: OK"]}
+        self.assertEqual(validate_result(value), {**result(decisions=["d"]), "rejected": ["Use a cache: too slow"],
+                                                  "commands_run": ["python3 -m unittest: OK"]})
+        self.assertEqual(validate_result({**result(), "rejected": ["r"]}), {**result(), "rejected": ["r"]})
+
+    def test_four_fields_stay_valid_and_empty_optional_fields_are_left_out(self) -> None:
+        self.assertEqual(validate_result(result()), result())
+        self.assertEqual(validate_result({**result(), "rejected": [], "commands_run": []}), result())
+
+    def test_optional_fields_have_the_same_limits(self) -> None:
+        for name in OPTIONAL_RESULT_FIELDS:
+            for items in (["a"] * 21, ["a" * 501], [""], ["a\0b"], "a", [1]):
+                with self.subTest(name=name, items=items):
+                    self.assert_reason("invalid", {**result(), name: items})
+        self.assert_reason("invalid", {**result(), "rejected": [], "extra": []})
+
+    def test_schema_requires_all_six_fields_for_strict_providers(self) -> None:
+        self.assertEqual(OPTIONAL_RESULT_FIELDS, ("rejected", "commands_run"))
+        self.assertEqual(RESULT_SCHEMA["required"], list(RESULT_FIELDS + OPTIONAL_RESULT_FIELDS))
+        self.assertEqual(set(RESULT_SCHEMA["properties"]), set(RESULT_SCHEMA["required"]))
+        self.assertIs(RESULT_SCHEMA["additionalProperties"], False)
+        for name in OPTIONAL_RESULT_FIELDS:
+            self.assertIn(name, PRODUCER_INSTRUCTION)
+
+    def test_render_shows_optional_fields(self) -> None:
+        block = render_upstream([("a", validate_result({**result(), "commands_run": ["make test"]}))])
+        self.assertEqual(block.split("\n")[1], 'source a: {"decisions":[],"interfaces":[],"open_questions":[],'
+                                               '"warnings":[],"commands_run":["make test"]}')
+
+    def test_unchecked_label_changes_only_the_heading(self) -> None:
+        plain = render_upstream([("a", result())]).split("\n")
+        labeled = render_upstream([("a", result())], unchecked_label=True).split("\n")
+        self.assertEqual(labeled[1:], plain[1:])
+        self.assertEqual(plain[0], HEADER)
+        self.assertIn("not checked by the runner", labeled[0])
+        self.assertEqual(render_upstream([], unchecked_label=True), "")
 
     def test_none_is_missing(self) -> None:
         self.assert_reason("missing", None)

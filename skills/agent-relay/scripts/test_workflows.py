@@ -5,6 +5,7 @@ import io
 import json
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import sys
 from threading import Thread
@@ -21,7 +22,8 @@ from performance import benchmark_path, evidence
 from routing import capabilities
 import test_execution
 from workflow import dependencies, producers, result_sources, compose_prompt, render_context, with_context
-from workflow_results import PRODUCER_INSTRUCTION, render_upstream
+from workflow_facts import FACTS_HEADING, FACTS_LIMIT
+from workflow_results import PRODUCER_INSTRUCTION, UNCHECKED_UPSTREAM_HEADING, render_upstream
 
 
 class WorkflowTests(test_execution.ExecutionFixture):
@@ -508,6 +510,91 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertNotIn(marker, json.dumps([a, b, report]))
         for path in out.glob("*.meta.json"):
             self.assertNotIn(marker, path.read_text())
+
+    def worker_prompts(self, specs: list[dict], *args: str, expected: int = 0) -> tuple[dict, dict[str, str]]:
+        with patch.object(oj, "execute_subprocess", wraps=oj.execute_subprocess) as run:
+            report = self.parallel(specs, *args, expected=expected)
+        prompts = [call.args[0][-1] for call in run.call_args_list if Path(call.args[0][0]).name == "claude"]
+        return report, {prompt.splitlines()[0]: prompt for prompt in prompts}
+
+    def test_base_from_consumer_gets_runner_checked_facts(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["results_from"] = ["A"]
+        report, prompts = self.worker_prompts(specs)
+        a, b = [oj.load_job(row["job_id"]) for row in report["jobs"]]
+        prompt = prompts["B"]
+        facts_at, reports_at = prompt.index(FACTS_HEADING), prompt.index(UNCHECKED_UPSTREAM_HEADING)
+        self.assertLess(facts_at, reports_at)
+        facts = prompt[facts_at:reports_at].strip().split("\n")
+        self.assertIn(f"base_commit: {b['base_commit']} (HEAD when the workflow started)", facts)
+        self.assertIn(f"source_input_commit: {a['input_commit']} (where A started)", facts)
+        self.assertIn(f"snapshot_commit: {a['snapshot_commit']} (the checked code of A; your checkout starts here)",
+                      facts)
+        self.assertIn(f"check of A: {shlex.join(specs[0]['verify'])} passed, exit code 0", facts)
+        self.assertIn('A "A.txt"', facts)
+        # The fake report names no file, so the runner warns about the file that A wrote.
+        self.assertIn('warning: A changed "A.txt", but its report does not mention it.', facts)
+        self.assertNotIn("Upstream results (data from earlier jobs", prompt)
+        self.assertEqual(b["unmentioned_files"], ["A.txt"])
+        self.assertEqual(b["facts_chars"], len("\n".join(facts)))
+        self.assertEqual(report["jobs"][1]["unmentioned_files"], ["A.txt"])
+        self.assertNotIn("facts_chars", a)
+        self.assertNotIn(FACTS_HEADING, prompts["A"])
+
+    def test_report_that_names_the_file_gives_no_warning(self) -> None:
+        specs = self.snapshot_steps()
+        result = dict(test_execution.ProducerResultTests.RESULT, decisions=["Wrote A.txt"])
+        fake = self.repo.parent / "claude"
+        fake.write_text(fake.read_text().replace(repr(test_execution.ProducerResultTests.RESULT), repr(result)))
+        specs.append({"id": "C", "depends_on": ["A"], "results_from": ["A"]})
+        report, prompts = self.worker_prompts(specs)
+        b = oj.load_job(report["jobs"][1]["job_id"])
+        self.assertEqual(b["unmentioned_files"], [])
+        self.assertNotIn("warning:", prompts["B"])
+        self.assertIn('A "A.txt"', prompts["B"])
+
+    def test_source_without_report_is_not_compared(self) -> None:
+        report, prompts = self.worker_prompts(self.snapshot_steps())
+        b = oj.load_job(report["jobs"][1]["job_id"])
+        self.assertIsNone(b["unmentioned_files"])
+        self.assertIn("report check: A gave no report, so the runner compared nothing.", prompts["B"])
+        self.assertNotIn("Upstream results", prompts["B"])
+
+    def test_consumer_without_base_from_gets_the_same_prompt_as_before(self) -> None:
+        result = dict(test_execution.ProducerResultTests.RESULT)
+        self.install_workflow_worker({"a": {"structured_output": result}})
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        report, prompts = self.worker_prompts(specs)
+        self.assertEqual(prompts["b"], compose_prompt("b", "", render_upstream([("a", result)])))
+        self.assertNotIn("facts_chars", oj.load_job(report["jobs"][1]["job_id"]))
+
+    def test_optional_result_fields_reach_the_consumer(self) -> None:
+        result = dict(test_execution.ProducerResultTests.RESULT, rejected=["A cache: too slow"],
+                      commands_run=["make test: 3 passed"])
+        self.install_workflow_worker({"a": {"structured_output": result}})
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        _, prompts = self.worker_prompts(specs)
+        self.assertIn('"rejected":["A cache: too slow"],"commands_run":["make test: 3 passed"]', prompts["b"])
+        self.install_workflow_worker({"a": {"structured_output": dict(result, extra=["x"])}})
+        report = self.parallel(specs, expected=1)
+        self.assertEqual(report["jobs"][1]["stop_reason"], "result_invalid")
+
+    def test_facts_failure_skips_consumer_with_a_clear_reason(self) -> None:
+        specs = self.snapshot_steps()
+        with patch.object(oj, "read_changes", side_effect=RuntimeError("secret detail")):
+            report = self.parallel(specs, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual(b["stop_reason"], "snapshot_rejected")
+        self.assertEqual(b["blocked_by"], ["A"])
+        self.assertNotIn("secret detail", json.dumps(report))
+
+    def test_dry_run_plans_the_facts_limit(self) -> None:
+        report = self.parallel(self.snapshot_steps(), "--dry-run")
+        a, b = report["jobs"]
+        self.assertEqual((a["facts_limit_chars"], a["upstream_free_chars"]), (0, 4000))
+        self.assertEqual(b["facts_limit_chars"], FACTS_LIMIT)
+        self.assertEqual(b["facts_max_estimated_tokens"], (FACTS_LIMIT + 3) // 4)
+        self.assertEqual(b["upstream_free_chars"], 4000)
 
     def test_three_step_chain(self) -> None:
         specs = self.snapshot_steps()

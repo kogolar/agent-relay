@@ -51,10 +51,13 @@ def render_context(manifest: object) -> str:
     return block
 
 
-def compose_prompt(prompt: str, context_block: str, upstream_block: str = "") -> str:
-    _check_context_size(len(context_block) + len(upstream_block))
+def compose_prompt(prompt: str, context_block: str, upstream_block: str = "", facts_block: str = "") -> str:
+    _check_context_size(len(context_block) + len(upstream_block) + len(facts_block))
     if context_block:
         prompt += "\n\nTask context\n" + context_block
+    # The runner's facts come before the reports, so the reports read against them.
+    if facts_block:
+        prompt += "\n\n" + facts_block
     if upstream_block:
         prompt += "\n\n" + upstream_block
     return prompt

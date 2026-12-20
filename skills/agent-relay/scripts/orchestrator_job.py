@@ -54,6 +54,7 @@ from worker_output import (
 )
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
+from workflow_facts import FACTS_LIMIT, BaseFacts, read_changes, render_facts, unmentioned_files
 from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
@@ -1090,7 +1091,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
     "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
-    "upstream_checks",
+    "upstream_checks", "facts_chars", "unmentioned_files",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -2453,7 +2454,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["results_from"] = sources[preview["id"]]
             preview["produces_result"] = plan["result_schema"]
             preview["upstream_checks"] = [step for step, _, _ in plan["upstream_verify"]]
-            free = min(UPSTREAM_LIMIT, CONTEXT_LIMIT - len(plan["context_block"]))
+            # The facts block is measured at launch. The dry run plans its limit.
+            facts_limit = FACTS_LIMIT if plan["base_from"] is not None else 0
+            preview["facts_limit_chars"] = facts_limit
+            preview["facts_max_estimated_tokens"] = estimate_tokens(facts_limit)
+            free = min(UPSTREAM_LIMIT, CONTEXT_LIMIT - len(plan["context_block"]) - facts_limit)
             preview["upstream_limit_chars"] = UPSTREAM_LIMIT
             preview["upstream_free_chars"] = free
             preview["upstream_max_estimated_tokens"] = estimate_tokens(free)
@@ -2492,6 +2497,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         status = SKIPPED if entry["skipped"] else job_status(reason)
         entry.update(job_id=job.key, status=status, step_id=job.data["step_id"],
                      upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
+        if "facts_chars" in job.data:
+            entry.update(facts_chars=job.data["facts_chars"], unmentioned_files=job.data["unmentioned_files"])
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
@@ -2585,6 +2592,21 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             record["verified"] = False
         return reason
 
+    plans_by_step = dict(zip(keys, plans))
+
+    def base_facts(plan: dict[str, Any]) -> BaseFacts:
+        """Read the facts from Git and the source's job record, never from the source's answer."""
+        step = plan["base_from"]
+        source = plans_by_step[step]
+        data = source["job"].data
+        changes = read_changes(plan["cwd"], data["input_commit"], data["snapshot_commit"])
+        # The sink holds the report only. The consumer may not see it, but the comparison needs it.
+        report = source.get("result_sink", {}).get("result")
+        record = data["attempts"][-1]
+        return BaseFacts(step, data["base_commit"], data["input_commit"], data["snapshot_commit"], changes,
+                         source["verify"], bool(data.get("verified")), record.get("check_exit"),
+                         None if report is None else unmentioned_files(changes, report))
+
     def run_queued(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         job = plan["job"]
         if plan["base_from"] is not None:
@@ -2607,15 +2629,25 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 recommended_action="fallback_now" if info["kind"] == "rate_limited" else None,
             )
 
+        facts_block = ""
+        if plan["base_from"] is not None:
+            try:
+                facts = base_facts(plan)
+            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                return on_skip(plan, "snapshot_rejected", [plan["base_from"]],
+                               runner_error="Could not list the changes of the snapshot. Check the repository.")
+            facts_block = render_facts(facts)
+            job.data.update(facts_chars=len(facts_block), unmentioned_files=facts.unmentioned)
         requested = sources[job.data["step_id"]]
         try:
-            block = render_upstream([(source, results[source]) for source in requested])
+            block = render_upstream([(source, results[source]) for source in requested],
+                                    unchecked_label=bool(facts_block))
         except ResultError as exc:
             if exc.reason != "too_large":
                 raise
             return on_skip(plan, "upstream_too_large", requested)
         try:
-            prompt = compose_prompt(plan["static_prompt"], plan["context_block"], block)
+            prompt = compose_prompt(plan["static_prompt"], plan["context_block"], block, facts_block)
         except ValueError:
             return on_skip(plan, "upstream_too_large", requested)
         if block:
@@ -2716,7 +2748,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             if "base_commit" in plan:
                 job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
             if plan["base_from"] is not None:
-                job.data["base_from"] = plan["base_from"]
+                job.data.update(base_from=plan["base_from"], facts_chars=0, unmentioned_files=None)
             if plan["result_schema"]:
                 plan["result_sink"] = {}
             stacks[job.key] = controller.enter_context(ExitStack())
