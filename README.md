@@ -272,7 +272,7 @@ From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step 
 
 `parallel` and its dry run show `runner_version`. Relay rejects duplicate IDs, missing prerequisites and cycles before launch. Use a shared checkout for sequential steps that inspect the same files. Producers, result consumers and steps that pass or receive code start fresh sessions.
 
-Missing, invalid or oversized results skip the consumer. The upstream block can contain 4,000 characters. The combined context limit is 16,000 characters. Relay estimates one token per four upstream characters, rounded up. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
+Missing, invalid or oversized results skip the consumer. See the [upstream result limits](skills/agent-relay/SKILL.md#pass-results-to-a-later-step) for the size limits and token estimate. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
 
 ```json
 [
