@@ -1486,6 +1486,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         for job in jobs:
             self.assertTrue(Path(job["cwd"]).is_absolute())
             self.assertEqual(job["depends_on"], dependencies(specs)[job["step_id"]])
+            self.assertEqual(job["task"], "parallel")
             self.assertEqual(job["results_from"], [])
             self.assertEqual(job["status"], "awaiting_acceptance")
             self.assertEqual(len(job["attempts"]), 1)

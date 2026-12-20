@@ -1006,6 +1006,31 @@ def restore_policy(saved: dict[str, Any], reserve: HostReserve) -> tuple[HostRes
     return reserve, permitted
 
 
+def restore_execution_policy(saved: dict[str, Any], provider: str, *, host_reserve: HostReserve,
+                             task: str | None, author: str | None, complexity: str, risk: str,
+                             policy: str, restricted: bool, required: list[str] | None = None,
+                             allowed: list[str] | None = None) -> dict[str, Any]:
+    """Apply saved session restrictions to both planned records and worker launches."""
+    host_reserve, original = restore_policy(saved, host_reserve)
+    if original:
+        allowed = [p for p in (allowed or original) if p in original]
+    if allowed is not None and provider not in allowed:
+        raise ValueError("Provider outside original job policy.")
+    task = saved.get("task") or task
+    author = saved.get("author") or author
+    restricted = restricted or saved.get("restricted") == "yes"
+    required = saved.get("required") or required or []
+    if not isinstance(required, list) or any(feature not in CAPABILITIES for feature in required):
+        raise ValueError("Invalid required capabilities.")
+    if task in REVIEWS:
+        if author not in VALID_PROVIDERS or author == provider:
+            raise ValueError("Independent review requires a different author provider.")
+        restricted = True
+    return dict(host_reserve=host_reserve, allowed=allowed, task=task, author=author,
+                complexity=saved.get("complexity") or complexity, risk=saved.get("risk") or risk,
+                policy=saved.get("routing_policy") or policy, restricted=restricted, required=required)
+
+
 def policy_fields(reserve: HostReserve, allowed: list[str] | None) -> dict[str, Any]:
     return {"host_provider": reserve.provider, "host_reserve_percent": reserve.percent,
             "host_outside_antigravity": reserve.outside_antigravity, "allowed_providers": allowed}
@@ -1102,9 +1127,9 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
 )
 
 
-def public_entry(entry: dict) -> dict:
-    """Only producers have a non-null result status, even on failure or skip."""
-    if entry.get("result_status") is None:
+def public_entry(entry: dict, *, producer: bool = False) -> dict:
+    """Allow only runner fields for producers, even before result validation."""
+    if not producer and entry.get("result_status") is None:
         return entry
     return {key: entry[key] for key in PUBLIC_PRODUCER_FIELDS if key in entry}
 
@@ -1237,8 +1262,7 @@ def extract_run_diagnostics(
         "permission_denials": denials, **rate_info, **auth_info,
     }
     if producer:
-        details["result_status"] = "missing"
-        details = public_entry(details)
+        details = public_entry(details, producer=True)
     rate_reason = details.get("rate_limit_reason")
     if details["rate_limited"]:
         rate_reason = rate_reason or "rate_limited"
@@ -1528,26 +1552,13 @@ def execute_single_run(
     if continue_last and not (model and effort):
         raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
     saved = session_settings(prov, resume)
-    host_reserve, original = restore_policy(saved, host_reserve)
-    if original:
-        allowed = [p for p in (allowed or original) if p in original]
-    if allowed is not None and prov not in allowed:
-        raise ValueError("Provider outside original job policy.")
+    effective = restore_execution_policy(saved, prov, host_reserve=host_reserve, task=task, author=author,
+                                         complexity=complexity, risk=risk, policy=policy, restricted=restricted,
+                                         required=required, allowed=allowed)
+    host_reserve, allowed, task, author, complexity, risk, policy, restricted, required = (
+        effective[key] for key in ("host_reserve", "allowed", "task", "author", "complexity", "risk",
+                                   "policy", "restricted", "required"))
     require_cli_worker(host_reserve, prov)
-    if saved:
-        task = saved.get("task") or task
-        author = saved.get("author") or author
-        complexity = saved.get("complexity") or complexity
-        risk = saved.get("risk") or risk
-        policy = saved.get("routing_policy") or policy
-        restricted = restricted or saved.get("restricted") == "yes"
-    required = saved.get("required") or required or []
-    if not isinstance(required, list) or any(feature not in CAPABILITIES for feature in required):
-        raise ValueError("Invalid required capabilities.")
-    if task in REVIEWS:
-        if author not in VALID_PROVIDERS or author == prov:
-            raise ValueError("Independent review requires a different author provider.")
-        restricted = True
     effective_model, eff, cwd = execution_settings(prov, model, effort, resume, cwd, extra_args)
     require_features(capabilities(effective_model, {}), required)
     if fallback_model:
@@ -1565,7 +1576,8 @@ def execute_single_run(
     independent = job is None
     if not dry_run and (job is None or job.data.get("workflow_id")):
         # A resumed step must retain the effective policy from the saved session.
-        metadata = dict(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
+        metadata = dict(task=task or ("parallel" if job and job.data.get("workflow_id") else record_as or "run"),
+                        restricted=restricted or sandbox == "read-only",
                         author=author, complexity=complexity, record_metrics=bool(record_as),
                         record_job_text=record_text, timeout_seconds=timeout, timeout_source=timeout_source,
                         risk=risk, routing_policy=policy, required=required,
@@ -2364,151 +2376,170 @@ def verify_in_tree(job: Job, worker: dict, verify: list[str], cwd: Path, timeout
     return check
 
 
-def cmd_parallel(args: argparse.Namespace) -> int:
-    """Execute mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently."""
-    enforce_not_nested_worker(allow_nested=args.allow_nested)
-    validate_positive(args.max_workers, "--max-workers")
-    validate_positive(args.timeout, "--timeout")
-    default_effort = args.effort
-    jobs_spec = load_jobs_spec(args)
-    specs = jobs_spec.steps
-    graph = dependencies(specs)
-    sources = result_sources(specs, graph)
-    bases = base_sources(specs, graph)
-    snapshot_sources = set(bases.values())
-    check_result_jobs(specs, sources, args.provider)
-    producing = producers(sources)
-    keys = list(graph)
+class WorkflowRun:
+    """Own the workflow plans, private result sinks and job lifecycle for one parallel command."""
 
-    plans: list[dict[str, Any]] = []
-    for idx, spec in enumerate(specs):
-        prov = validate_provider(str(spec.get("provider") or args.provider))
-        eff = spec.get("effort") or default_effort
-        cwd = resolve_dir(spec.get("cwd") or args.default_cwd)
-        model = spec.get("model") or args.model
-        task = spec.get("task_type")
-        author = spec.get("author_provider")
-        complexity = spec.get("complexity", "standard")
-        risk = spec.get("risk", "standard")
-        policy = spec.get("routing_policy", "balanced")
-        if task is not None:
-            if not isinstance(task, str) or (author is not None and author not in VALID_PROVIDERS):
-                raise ValueError(f"Invalid task or author in {keys[idx]}.")
-            chain, default = routing_chain(task, complexity, author, risk=risk, policy=policy)
-            if task in REVIEWS and (author == prov or spec.get("resume")):
-                raise ValueError("An independent review needs a fresh session with a different provider.")
-            if not spec.get("resume"):
-                model = model or next(m for m in chain if MODEL_CATALOG[m]["provider"] == prov)
-                eff = eff or default
-        elif any(k in spec for k in ("author_provider", "complexity", "risk", "routing_policy")):
-            raise ValueError("Supply task_type with routing options.")
-        selected, eff, cwd = execution_settings(prov, model, eff,
-                                                spec.get("resume"), cwd, normalize_str_list(spec.get("extra_args")))
-        static_prompt = read_prompt(spec.get("prompt"), spec.get("prompt_file"))
-        context_block = render_context(spec.get("context"))
-        skills = normalize_str_list(spec.get("skills") or spec.get("skill"))
-        lean = not bool(spec.get("full_context")) if "full_context" in spec else (not args.full_context)
-        plans.append(
-            {
-                "index": idx,
-                "step": keys[idx],
-                "result_schema": keys[idx] in producing,
-                "base_from": bases.get(keys[idx]),
-                "verify": spec.get("verify"),
-                "name": str(spec.get("name") or f"{prov}-job-{idx + 1}"),
-                "provider": prov,
-                "model": selected,
-                "effort": eff,
-                "cwd": cwd,
-                "static_prompt": static_prompt,
-                "context_block": context_block,
-                "skills": skills,
-                "allow_claude_only_skill": bool(spec.get("allow_claude_only_skill", False)),
-                "lean": lean,
-                "worktree": spec.get("worktree") if has_worktree_label(spec.get("worktree")) else None,
-                "upstream_verify": [
-                    (step, specs[keys.index(step)]["verify"], specs[keys.index(step)].get("timeout", args.timeout))
-                    for step in base_chain(bases, keys[idx])
-                ] if jobs_spec.recheck_upstream else [],
-                "manual_checks": jobs_spec.manual_checks.get(keys[idx], []),
-                "approval": keys[idx] in jobs_spec.approve_before,
-                "max_attempts": jobs_spec.max_attempts.get(keys[idx], 1),
-                "add_dirs": normalize_str_list(spec.get("add_dirs")),
-                "restricted": bool(spec.get("restricted", False)) or task in REVIEWS,
-                "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
-                "resume": spec.get("resume"),
-                "timeout": spec.get("timeout", args.timeout),
-                "timeout_source": "jobs_spec" if "timeout" in spec else args.timeout_source,
-                "permission_mode": spec.get("permission_mode") or args.permission_mode,
-                "permission_mode_explicit": "permission_mode" in spec,
-                "allowed_tools": normalize_str_list(spec.get("allowed_tools")),
-                "disallowed_tools": normalize_str_list(spec.get("disallowed_tools")),
-                "tools": spec.get("tools"),
-                "max_budget_usd": spec.get("max_budget_usd"),
-                "sandbox": spec.get("sandbox") or DEFAULT_CODEX_SANDBOX,
-                "approval_policy": spec.get("approval_policy"),
-                "skip_git_repo_check": bool(spec.get("skip_git_repo_check", False)),
-                "gemini_backend": str(spec.get("gemini_backend") or args.gemini_backend),
-                "extra_args": normalize_str_list(spec.get("extra_args")),
-                "include_default_guardrails": bool(
-                    spec.get("include_default_guardrails", not args.no_default_guardrails)
-                ),
-            }
-        )
+    def __init__(self, args: argparse.Namespace) -> None:
+        enforce_not_nested_worker(allow_nested=args.allow_nested)
+        validate_positive(args.max_workers, "--max-workers")
+        validate_positive(args.timeout, "--timeout")
+        default_effort = args.effort
+        jobs_spec = load_jobs_spec(args)
+        specs = jobs_spec.steps
+        graph = dependencies(specs)
+        sources = result_sources(specs, graph)
+        bases = base_sources(specs, graph)
+        snapshot_sources = set(bases.values())
+        check_result_jobs(specs, sources, args.provider)
+        producing = producers(sources)
+        keys = list(graph)
 
-    base_commits: dict[Path, str] = {}
-    queues: dict[Path, threading.Lock] = {}
-    for plan in plans:
-        if plan["worktree"] is not None:
-            repo = repository_key(plan["cwd"])
-            if repo is not None:
-                if repo not in base_commits:
-                    head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=plan["cwd"],
-                                          capture_output=True, text=True, timeout=10)
-                    if head.returncode:
-                        raise RuntimeError(f"Cannot read HEAD in {plan['cwd']}. {head.stderr.strip()}")
-                    base_commits[repo] = head.stdout.strip()
-                plan["base_commit"] = base_commits[repo]
-                if plan["base_from"] is None:
-                    plan["input_commit"] = base_commits[repo]
-        # A planned step can become interrupted before execute_single_run restores its policy.
-        saved = session_settings(plan["provider"], plan["resume"])
-        plan["host_reserve"], plan["allowed"] = restore_policy(saved, args.host_reserve)
-        plan["required"] = saved.get("required") or []
-        if saved:
-            for field in ("task", "author", "complexity", "risk"):
-                plan[field] = saved.get(field) or plan[field]
-            plan["policy"] = saved.get("routing_policy") or plan["policy"]
-            plan["restricted"] = plan["restricted"] or saved.get("restricted") == "yes" or plan["task"] in REVIEWS
-        plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
-        if plan["worktree"] is None:
-            if plan["verify"] and plan["read_only"]:
-                raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "
-                                 "cannot hold the workspace. Add a worktree label or remove verify.")
-            if not plan["restricted"]:
-                # The check of a shared-workspace step runs while the step still holds this lock.
-                root = workspace_root(plan["cwd"])
-                plan["queue"] = queues.setdefault(root, threading.Lock())
+        plans: list[dict[str, Any]] = []
+        for idx, spec in enumerate(specs):
+            prov = validate_provider(str(spec.get("provider") or args.provider))
+            eff = spec.get("effort") or default_effort
+            cwd = resolve_dir(spec.get("cwd") or args.default_cwd)
+            model = spec.get("model") or args.model
+            task = spec.get("task_type")
+            author = spec.get("author_provider")
+            complexity = spec.get("complexity", "standard")
+            risk = spec.get("risk", "standard")
+            policy = spec.get("routing_policy", "balanced")
+            if task is not None:
+                if not isinstance(task, str) or (author is not None and author not in VALID_PROVIDERS):
+                    raise ValueError(f"Invalid task or author in {keys[idx]}.")
+                chain, default = routing_chain(task, complexity, author, risk=risk, policy=policy)
+                if task in REVIEWS and (author == prov or spec.get("resume")):
+                    raise ValueError("An independent review needs a fresh session with a different provider.")
+                if not spec.get("resume"):
+                    model = model or next(m for m in chain if MODEL_CATALOG[m]["provider"] == prov)
+                    eff = eff or default
+            elif any(k in spec for k in ("author_provider", "complexity", "risk", "routing_policy")):
+                raise ValueError("Supply task_type with routing options.")
+            selected, eff, cwd = execution_settings(prov, model, eff,
+                                                    spec.get("resume"), cwd, normalize_str_list(spec.get("extra_args")))
+            static_prompt = read_prompt(spec.get("prompt"), spec.get("prompt_file"))
+            context_block = render_context(spec.get("context"))
+            skills = normalize_str_list(spec.get("skills") or spec.get("skill"))
+            lean = not bool(spec.get("full_context")) if "full_context" in spec else (not args.full_context)
+            plans.append(
+                {
+                    "index": idx,
+                    "step": keys[idx],
+                    "result_schema": keys[idx] in producing,
+                    "base_from": bases.get(keys[idx]),
+                    "verify": spec.get("verify"),
+                    "name": str(spec.get("name") or f"{prov}-job-{idx + 1}"),
+                    "provider": prov,
+                    "model": selected,
+                    "effort": eff,
+                    "cwd": cwd,
+                    "static_prompt": static_prompt,
+                    "context_block": context_block,
+                    "skills": skills,
+                    "allow_claude_only_skill": bool(spec.get("allow_claude_only_skill", False)),
+                    "lean": lean,
+                    "worktree": spec.get("worktree") if has_worktree_label(spec.get("worktree")) else None,
+                    "upstream_verify": [
+                        (step, specs[keys.index(step)]["verify"], specs[keys.index(step)].get("timeout", args.timeout))
+                        for step in base_chain(bases, keys[idx])
+                    ] if jobs_spec.recheck_upstream else [],
+                    "manual_checks": jobs_spec.manual_checks.get(keys[idx], []),
+                    "approval": keys[idx] in jobs_spec.approve_before,
+                    "max_attempts": jobs_spec.max_attempts.get(keys[idx], 1),
+                    "add_dirs": normalize_str_list(spec.get("add_dirs")),
+                    "restricted": bool(spec.get("restricted", False)),
+                    "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
+                    "resume": spec.get("resume"),
+                    "timeout": spec.get("timeout", args.timeout),
+                    "timeout_source": "jobs_spec" if "timeout" in spec else args.timeout_source,
+                    "permission_mode": spec.get("permission_mode") or args.permission_mode,
+                    "permission_mode_explicit": "permission_mode" in spec,
+                    "allowed_tools": normalize_str_list(spec.get("allowed_tools")),
+                    "disallowed_tools": normalize_str_list(spec.get("disallowed_tools")),
+                    "tools": spec.get("tools"),
+                    "max_budget_usd": spec.get("max_budget_usd"),
+                    "sandbox": spec.get("sandbox") or DEFAULT_CODEX_SANDBOX,
+                    "approval_policy": spec.get("approval_policy"),
+                    "skip_git_repo_check": bool(spec.get("skip_git_repo_check", False)),
+                    "gemini_backend": str(spec.get("gemini_backend") or args.gemini_backend),
+                    "extra_args": normalize_str_list(spec.get("extra_args")),
+                    "include_default_guardrails": bool(
+                        spec.get("include_default_guardrails", not args.no_default_guardrails)
+                    ),
+                }
+            )
 
-    gaps = ungated_steps(graph, {keys[p["index"]] for p in plans if not p["read_only"]},
-                         {keys[p["index"]] for p in plans if p["verify"]})
-    saved_gates = None if args.ignore_settings else orchestrator_settings.saved_strict_gates()
-    gates_on, gates_source = gate_mode(args.strict_gates, jobs_spec.strict_gates, saved_gates)
-    if gates_on and gaps:
-        raise ValueError(f"Strict gates are on (source: {gates_source}). Add verify to these steps, because they "
-                         f"change files and later steps depend on them: {', '.join(gap['id'] for gap in gaps)}.")
-    for gap in gaps:
-        print(f"Warning: step {gap['id']} changes files and {', '.join(gap['dependents'])} depend on it, "
-              "but it has no verify.", file=sys.stderr)
-    if jobs_spec.recheck_upstream and not bases:
-        print("Warning: recheck_upstream is on, but no step uses base_from.", file=sys.stderr)
-    gate_report = {"ungated_steps": gaps, "strict_gates": {"enabled": gates_on, "source": gates_source},
-                   "recheck_upstream": jobs_spec.recheck_upstream,
-                   "approve_before": list(jobs_spec.approve_before),
-                   "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
-                   "max_attempts": jobs_spec.max_attempts}
+        base_commits: dict[Path, str] = {}
+        queues: dict[Path, threading.Lock] = {}
+        for plan in plans:
+            if plan["worktree"] is not None:
+                repo = repository_key(plan["cwd"])
+                if repo is not None:
+                    if repo not in base_commits:
+                        head = subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=plan["cwd"],
+                                              capture_output=True, text=True, timeout=10)
+                        if head.returncode:
+                            raise RuntimeError(f"Cannot read HEAD in {plan['cwd']}. {head.stderr.strip()}")
+                        base_commits[repo] = head.stdout.strip()
+                    plan["base_commit"] = base_commits[repo]
+                    if plan["base_from"] is None:
+                        plan["input_commit"] = base_commits[repo]
+            # A planned step can become interrupted before execute_single_run restores its policy.
+            saved = session_settings(plan["provider"], plan["resume"])
+            plan.update(restore_execution_policy(
+                saved, plan["provider"], host_reserve=args.host_reserve,
+                **{field: plan[field] for field in ("task", "author", "complexity", "risk", "policy", "restricted")}))
+            plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
+            if plan["worktree"] is None:
+                if plan["verify"] and plan["read_only"]:
+                    raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "
+                                     "cannot hold the workspace. Add a worktree label or remove verify.")
+                if not plan["restricted"]:
+                    # The check of a shared-workspace step runs while the step still holds this lock.
+                    root = workspace_root(plan["cwd"])
+                    plan["queue"] = queues.setdefault(root, threading.Lock())
 
-    def execute_plan(plan: dict[str, Any], prompt: str | None = None, *, cwd: Path | None = None,
+        gaps = ungated_steps(graph, {keys[p["index"]] for p in plans if not p["read_only"]},
+                             {keys[p["index"]] for p in plans if p["verify"]})
+        saved_gates = None if args.ignore_settings else orchestrator_settings.saved_strict_gates()
+        gates_on, gates_source = gate_mode(args.strict_gates, jobs_spec.strict_gates, saved_gates)
+        if gates_on and gaps:
+            raise ValueError(f"Strict gates are on (source: {gates_source}). Add verify to these steps, because they "
+                             f"change files and later steps depend on them: {', '.join(gap['id'] for gap in gaps)}.")
+        for gap in gaps:
+            print(f"Warning: step {gap['id']} changes files and {', '.join(gap['dependents'])} depend on it, "
+                  "but it has no verify.", file=sys.stderr)
+        if jobs_spec.recheck_upstream and not bases:
+            print("Warning: recheck_upstream is on, but no step uses base_from.", file=sys.stderr)
+        gate_report = {"ungated_steps": gaps, "strict_gates": {"enabled": gates_on, "source": gates_source},
+                       "recheck_upstream": jobs_spec.recheck_upstream,
+                       "approve_before": list(jobs_spec.approve_before),
+                       "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
+                       "max_attempts": jobs_spec.max_attempts}
+
+        self.args = args
+        self.jobs_spec = jobs_spec
+        self.graph = graph
+        self.sources = sources
+        self.keys = keys
+        self.plans = plans
+        self.base_commits = base_commits
+        self.snapshot_sources = snapshot_sources
+        self.gate_report = gate_report
+        self.plans_by_step = dict(zip(keys, plans))
+        self.out_dir: Path | None = None
+        self.breakers: dict[str, threading.Event] = {p: threading.Event() for p in VALID_PROVIDERS}
+        self.breaker_lock = threading.Lock()
+        self.breaker_info: dict[str, dict[str, Any]] = {}
+        self.stacks: dict[str, ExitStack] = {}
+        # Check output goes only to --out-dir files, never into records or printed rows.
+        self.check_streams: dict[str, dict[str, str]] = {}
+        # Steps where the runner raised before or around the worker are not worker metrics.
+        self.runner_raised: set[str] = set()
+        self.workflow_id = uuid4().hex
+
+    def execute_plan(self, plan: dict[str, Any], prompt: str | None = None, *, cwd: Path | None = None,
                      resume: str | None = None, max_budget_usd: float | None = None) -> dict[str, Any]:
         """Run the step's worker. A retry gives the tree of the last attempt and, if possible, its session."""
         recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
@@ -2542,21 +2573,23 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             approval_policy=plan["approval_policy"],
             skip_git_repo_check=plan["skip_git_repo_check"],
             gemini_backend=plan["gemini_backend"],
-            allow_nested=args.allow_nested,
+            allow_nested=self.args.allow_nested,
             extra_args=plan["extra_args"],
-            record_as="parallel" if args.record_metrics else None,
-            record_text=args.record_job_text,
+            record_as="parallel" if self.args.record_metrics else None,
+            record_text=self.args.record_job_text,
             job=plan.get("job"), result_schema=plan["result_schema"], result_sink=plan.get("result_sink"),
-            dry_run=args.dry_run,
+            dry_run=self.args.dry_run,
         )
-        if not args.dry_run:
+        if not self.args.dry_run:
             entry.setdefault("returncode", rc)
         return entry
 
-    if args.dry_run:
+    def preview(self) -> int:
+        args, plans, keys = self.args, self.plans, self.keys
+        graph, sources, gate_report = self.graph, self.sources, self.gate_report
         previews = []
         for plan in plans:
-            preview = execute_plan(plan)
+            preview = self.execute_plan(plan)
             preview["serialized_workspace"] = "queue" in plan
             preview["id"] = keys[plan["index"]]
             preview["depends_on"] = graph[preview["id"]]
@@ -2581,29 +2614,13 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                           "manual_checks": manual_report(plans), "jobs": previews}, indent=2))
         return 0
 
-    out_dir: Path | None = None
-    if args.out_dir:
-        out_dir = Path(args.out_dir).expanduser().resolve()
-        out_dir.mkdir(parents=True, exist_ok=True)
+    def trip_breaker(self, prov: str, kind: str, reason: str | None) -> None:
+        with self.breaker_lock:
+            if prov not in self.breaker_info:
+                self.breaker_info[prov] = {"kind": kind, "reason": reason}
+            self.breakers[prov].set()
 
-    # Per-provider circuit breakers: a Claude rate limit pauses only queued Claude jobs!
-    breakers: dict[str, threading.Event] = {p: threading.Event() for p in VALID_PROVIDERS}
-    breaker_lock = threading.Lock()
-    breaker_info: dict[str, dict[str, Any]] = {}
-
-    def trip_breaker(prov: str, kind: str, reason: str | None) -> None:
-        with breaker_lock:
-            if prov not in breaker_info:
-                breaker_info[prov] = {"kind": kind, "reason": reason}
-            breakers[prov].set()
-
-    stacks: dict[str, ExitStack] = {}
-    # Check output goes only to --out-dir files, never into records or printed rows.
-    check_streams: dict[str, dict[str, str]] = {}
-    # Steps where the runner raised before or around the worker. Their attempts are not worker metrics.
-    runner_raised: set[str] = set()
-
-    def finish_step(job: Job, entry: dict[str, Any]) -> dict[str, Any]:
+    def finish_step(self, job: Job, entry: dict[str, Any]) -> dict[str, Any]:
         launched = entry["returncode"] is not None
         reason = entry["stop_reason"]
         status = SKIPPED if entry["skipped"] else job_status(reason)
@@ -2617,20 +2634,20 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
-            trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
+            self.trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
         elif launched and entry.get("auth_error"):
-            trip_breaker(job.data["provider"], "auth_error", entry.get("auth_error_reason"))
+            self.trip_breaker(job.data["provider"], "auth_error", entry.get("auth_error_reason"))
         job.update(status, stop_reason=reason, blocked_by=entry.get("blocked_by", []),
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
                    session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
                    handoff_file=entry.get("handoff_file"))
-        if launched and job.key not in runner_raised and job.data["record_metrics"]:
+        if launched and job.key not in self.runner_raised and job.data["record_metrics"]:
             save_metrics("parallel", job.data["attempts"], job_id=job.key)
         # Release the workspace before the next editor leaves the queue.
-        stacks[job.key].close()
+        self.stacks[job.key].close()
         return entry
 
-    def on_skip(plan: dict[str, Any], reason: str, blocked_by: list[str], **details: Any) -> dict[str, Any]:
+    def on_skip(self, plan: dict[str, Any], reason: str, blocked_by: list[str], **details: Any) -> dict[str, Any]:
         cancelled = reason == "cancelled"
         entry = {
             "index": plan["index"], "name": plan["name"], "provider": plan["provider"],
@@ -2643,29 +2660,29 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             "models_used": [], "usage": None, "dirty_files": None, "partial_work": False,
             "handoff_file": None, **details,
         }
-        return finish_step(plan["job"], entry)
+        return self.finish_step(plan["job"], entry)
 
-    def guarded_run(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
+    def guarded_run(self, plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         # The wait comes before the workspace queue, so a waiting step does not block an editor.
         if plan["approval"]:
-            reason = await_approval(plan)
+            reason = self.await_approval(plan)
             if reason is not None:
-                return on_skip(plan, reason, [] if reason == "cancelled" else graph[plan["job"].data["step_id"]])
+                return self.on_skip(plan, reason, [] if reason == "cancelled" else self.graph[plan["job"].data["step_id"]])
         with plan.get("queue", nullcontext()):
-            return run_queued(plan, results)
+            return self.run_queued(plan, results)
 
-    def await_approval(plan: dict[str, Any]) -> str | None:
+    def await_approval(self, plan: dict[str, Any]) -> str | None:
         """Wait until the user approves the results of the step's prerequisites. A stop reason ends the wait."""
         job = plan["job"]
         step = job.data["step_id"]
-        minutes = jobs_spec.approval_timeout_minutes
+        minutes = self.jobs_spec.approval_timeout_minutes
         approval: dict[str, Any] = {
-            "for": graph[step], "requested_at": datetime.now(timezone.utc).isoformat(), "timeout_minutes": minutes,
-            "checklist": [{"step": dep, "manual_checks": plans_by_step[dep]["manual_checks"]} for dep in graph[step]],
+            "for": self.graph[step], "requested_at": datetime.now(timezone.utc).isoformat(), "timeout_minutes": minutes,
+            "checklist": [{"step": dep, "manual_checks": self.plans_by_step[dep]["manual_checks"]} for dep in self.graph[step]],
         }
         job.update(AWAITING_STEP_APPROVAL, approval=approval)
         script = Path(__file__).resolve()
-        print(f"Step {step} waits for your approval of {', '.join(graph[step])} ({minutes} min). Approve: "
+        print(f"Step {step} waits for your approval of {', '.join(self.graph[step])} ({minutes} min). Approve: "
               f"python3 {script} approve-step {job.key}. Reject: python3 {script} reject-step {job.key} "
               "--reason TEXT.", file=sys.stderr, flush=True)
         deadline = time.monotonic() + minutes * SECONDS_PER_MINUTE
@@ -2683,21 +2700,21 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         job.update("planned", approval={**approval, **decision, "decided_at": decided_at})
         return None if decision["decision"] == "approved" else "approval_rejected"
 
-    def verify_step(job: Job, entry: dict[str, Any], verify: list[str],
+    def verify_step(self, job: Job, entry: dict[str, Any], verify: list[str],
                     timeout: int) -> tuple[str | None, str | None, str]:
         """Return the reason, the failure fingerprint and the note for a retry."""
         tree = Path(entry["cwd"])
-        needs_snapshot = job.data["step_id"] in snapshot_sources
+        needs_snapshot = job.data["step_id"] in self.snapshot_sources
         try:
             if needs_snapshot:
-                ref = workflow_ref(workflow_id, job.key)
+                ref = workflow_ref(self.workflow_id, job.key)
                 commit = snapshot_worktree(tree, job.data["input_commit"], ref)
                 entry["snapshot_commit"] = commit
                 job.update("verifying", snapshot_commit=commit)
                 tree = prepare_tree(tree, "check", False, commit=commit)
             job.data["check_cwd"] = entry["check_cwd"] = str(tree)
             check = verify_in_tree(job, entry, verify, tree, timeout)
-            check_streams[job.key] = {"stdout": str(check.get("stdout") or ""), "stderr": str(check.get("stderr") or "")}
+            self.check_streams[job.key] = {"stdout": str(check.get("stdout") or ""), "stderr": str(check.get("stderr") or "")}
         except SnapshotRejected as exc:
             job.data["snapshot_rejection"] = exc.reason
             entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
@@ -2716,7 +2733,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             fingerprint = None
         return reason, fingerprint, note
 
-    def verify_upstream(job: Job, entry: dict[str, Any], checks: list[tuple[str, list[str], int | None]]) -> str | None:
+    def verify_upstream(self, job: Job, entry: dict[str, Any], checks: list[tuple[str, list[str], int | None]]) -> str | None:
         """Rerun the checks of the earlier base_from steps in the tree of this step's own check, root first."""
         tree = Path(entry["check_cwd"])
         record = job.data["attempts"][-1]
@@ -2730,8 +2747,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                             "check_seconds": check["duration_sec"]})
                 record["check_seconds"] = round((record.get("check_seconds") or 0) + check["duration_sec"], 3)
                 if not check["ok"]:
-                    if out_dir is not None:
-                        check_streams[f"{job.key}:upstream"] = {"stdout": str(check.get("stdout") or ""),
+                    if self.out_dir is not None:
+                        self.check_streams[f"{job.key}:upstream"] = {"stdout": str(check.get("stdout") or ""),
                                                                 "stderr": str(check.get("stderr") or "")}
                     entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
                     reason = check_failure(check)[0]
@@ -2747,12 +2764,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             record["verified"] = False
         return reason
 
-    plans_by_step = dict(zip(keys, plans))
-
-    def base_facts(plan: dict[str, Any]) -> BaseFacts:
+    def base_facts(self, plan: dict[str, Any]) -> BaseFacts:
         """Read the facts from Git and the source's job record, never from the source's answer."""
         step = plan["base_from"]
-        source = plans_by_step[step]
+        source = self.plans_by_step[step]
         data = source["job"].data
         changes = read_changes(plan["cwd"], data["input_commit"], data["snapshot_commit"])
         # The sink holds the report only. The consumer may not see it, but the comparison needs it.
@@ -2762,19 +2777,19 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                          source["verify"], bool(data.get("verified")), record.get("check_exit"),
                          None if report is None else unmentioned_files(changes, report))
 
-    def run_queued(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
+    def run_queued(self, plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         job = plan["job"]
         if plan["base_from"] is not None:
             if "input_commit" not in plan:
                 raise RuntimeError(f"Step {job.data['step_id']} has no verified commit from {plan['base_from']}.")
             job.data["input_commit"] = plan["input_commit"]
         if job.stop_reason() == "cancelled":
-            return on_skip(plan, "cancelled", [])
+            return self.on_skip(plan, "cancelled", [])
         prov = plan["provider"]
-        if breakers[prov].is_set():
-            with breaker_lock:
-                info = breaker_info[prov]
-            return on_skip(
+        if self.breakers[prov].is_set():
+            with self.breaker_lock:
+                info = self.breaker_info[prov]
+            return self.on_skip(
                 plan, "provider_stopped", [],
                 skip_reason=f"Aborted before launch because an earlier {prov} job hit {info['kind']}.",
                 rate_limited=info["kind"] == "rate_limited",
@@ -2787,24 +2802,24 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         facts_block = ""
         if plan["base_from"] is not None:
             try:
-                facts = base_facts(plan)
+                facts = self.base_facts(plan)
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                return on_skip(plan, "snapshot_rejected", [plan["base_from"]],
+                return self.on_skip(plan, "snapshot_rejected", [plan["base_from"]],
                                runner_error="Could not list the changes of the snapshot. Check the repository.")
             facts_block = render_facts(facts)
             job.data.update(facts_chars=len(facts_block), unmentioned_files=facts.unmentioned)
-        requested = sources[job.data["step_id"]]
+        requested = self.sources[job.data["step_id"]]
         try:
             block = render_upstream([(source, results[source]) for source in requested],
                                     unchecked_label=bool(facts_block))
         except ResultError as exc:
             if exc.reason != "too_large":
                 raise
-            return on_skip(plan, "upstream_too_large", requested)
+            return self.on_skip(plan, "upstream_too_large", requested)
         try:
             prompt = compose_prompt(plan["static_prompt"], plan["context_block"], block, facts_block)
         except ValueError:
-            return on_skip(plan, "upstream_too_large", requested)
+            return self.on_skip(plan, "upstream_too_large", requested)
         if block:
             job.data.update(upstream_sources=requested, upstream_chars=len(block),
                             upstream_estimated_tokens=estimate_tokens(len(block)))
@@ -2821,18 +2836,18 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         budget: float | None = None
         while True:
             try:
-                entry = execute_plan(plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
+                entry = self.execute_plan(plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
             except (QuotaExhausted, HostQuotaBlocked) as exc:
                 if attempts:
                     # The last attempt stays the result. Its check failed, so the step stays failed.
                     reason = "provider_stopped"
                     break
                 exhausted = isinstance(exc, QuotaExhausted)
-                return on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
+                return self.on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
                                rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
                                host_quota_blocked=not exhausted, recommended_action="fallback_now")
             except Exception as exc:
-                runner_raised.add(job.key)
+                self.runner_raised.add(job.key)
                 message = f"Worker error: {exc}"
                 entry = {
                     "provider": prov, "model": plan["model"], "effort": plan["effort"],
@@ -2846,7 +2861,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                     sink["stderr"] = message
                     # Exceptions can quote a worker response or the upstream block in the command.
                     if "stdout" in sink or block:
-                        hint = "Check the stderr file." if out_dir else "Use --out-dir to save the error details."
+                        hint = "Check the stderr file." if self.out_dir else "Use --out-dir to save the error details."
                         message = f"Worker error: {type(exc).__name__}. {hint}"
                     entry["runner_error"] = message
             entry.update(index=plan["index"], name=plan["name"], skipped=False)
@@ -2859,13 +2874,13 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 record["verification_expected"] = True
                 if reason is None:
                     job.update("verifying", phase="verification")
-                    reason, fingerprint, note = verify_step(job, entry, plan["verify"], plan["timeout"])
+                    reason, fingerprint, note = self.verify_step(job, entry, plan["verify"], plan["timeout"])
                     if fingerprint is not None:
                         if fingerprint in seen:
                             reason = "repeated_failure"
                         seen.add(fingerprint)
                     if reason is None and plan["upstream_verify"]:
-                        reason = verify_upstream(job, entry, plan["upstream_verify"])
+                        reason = self.verify_upstream(job, entry, plan["upstream_verify"])
                     if reason:
                         entry.update(ok=False, failure_stage="verification")
                         if "outcome" in entry:
@@ -2875,7 +2890,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 entry.update(verification_expected=True, verified=record["verified"])
             if reason != "verification_failed" or len(attempts) >= plan["max_attempts"]:
                 break
-            stop = (job.stop_reason() or ("provider_stopped" if breakers[prov].is_set() else None)
+            stop = (job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
                     or budget_stop(attempts, limits))
             if stop:
                 reason = stop
@@ -2892,74 +2907,84 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             if "outcome" in entry:
                 entry["outcome"]["changed_files"] = entry["dirty_files"]
         entry["stop_reason"] = reason
-        if out_dir is not None:
+        if self.out_dir is not None:
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
-            stdout_path = out_dir / f"{prefix}.stdout.txt"
-            stderr_path = out_dir / f"{prefix}.stderr.txt"
+            stdout_path = self.out_dir / f"{prefix}.stdout.txt"
+            stderr_path = self.out_dir / f"{prefix}.stderr.txt"
             # Only the paths go into the record. The dashboard shows them and never reads the files.
             job.data.update(stdout_file=str(stdout_path), stderr_file=str(stderr_path))
-        entry = finish_step(job, entry)
+        entry = self.finish_step(job, entry)
 
-        if out_dir is not None:
+        if self.out_dir is not None:
             streams = plan.get("result_sink", entry)
-            meta_path = out_dir / f"{prefix}.meta.json"
+            meta_path = self.out_dir / f"{prefix}.meta.json"
             stdout_path.write_text(str(streams.get("stdout") or ""), encoding="utf-8")
             stderr_path.write_text(str(streams.get("stderr") or ""), encoding="utf-8")
             meta_path.write_text(json.dumps(entry, indent=2), encoding="utf-8")
             entry["stdout_file"] = str(stdout_path)
             entry["stderr_file"] = str(stderr_path)
-            check = check_streams.pop(job.key, None)
+            check = self.check_streams.pop(job.key, None)
             if check is not None:
                 for stream in ("stdout", "stderr"):
-                    path = out_dir / f"{prefix}.check.{stream}.txt"
+                    path = self.out_dir / f"{prefix}.check.{stream}.txt"
                     path.write_text(check[stream], encoding="utf-8")
                     entry[f"check_{stream}_file"] = str(path)
-            upstream = check_streams.pop(f"{job.key}:upstream", None)
+            upstream = self.check_streams.pop(f"{job.key}:upstream", None)
             if upstream is not None:
                 for stream in ("stdout", "stderr"):
-                    path = out_dir / f"{prefix}.upstream_check.{stream}.txt"
+                    path = self.out_dir / f"{prefix}.upstream_check.{stream}.txt"
                     path.write_text(upstream[stream], encoding="utf-8")
                     entry[f"upstream_check_{stream}_file"] = str(path)
         return entry
 
-    started = time.monotonic()
-    workflow_id = uuid4().hex
-    with ExitStack() as controller:
-        for key, plan in zip(keys, plans):
-            cwd = str(plan["cwd"])
-            job = Job(workflow_id=workflow_id, step_id=key, depends_on=graph[key], results_from=sources[key],
-                      cwd=cwd, provider=plan["provider"], model=plan["model"], effort=plan["effort"],
-                      task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
-                      risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
-                      record_job_text=args.record_job_text,
-                      timeout_seconds=plan["timeout"], timeout_source=plan["timeout_source"],
-                      restricted=plan["read_only"],
-                      result_status="missing" if plan["result_schema"] else None,
-                      upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
-                      required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
-            if plan["worktree"] is not None:
-                job.data["origin_cwd"] = cwd
-            if "base_commit" in plan:
-                job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
-            if plan["base_from"] is not None:
-                job.data.update(base_from=plan["base_from"], facts_chars=0, unmentioned_files=None)
-            if plan["manual_checks"]:
-                job.data["manual_checks"] = plan["manual_checks"]
-            if plan["approval"]:
-                job.data["approval"] = {"for": graph[key], "timeout_minutes": jobs_spec.approval_timeout_minutes}
-            if plan["result_schema"]:
-                plan["result_sink"] = {}
-            stacks[job.key] = controller.enter_context(ExitStack())
-            plan["job"] = stacks[job.key].enter_context(job.track())
-        try:
-            results = schedule(plans, graph, min(args.max_workers, len(plans)), guarded_run, on_skip, sources)
-        finally:
-            # Run every cleanup even if another repository reports an error.
-            with ExitStack() as cleanup:
-                for repo in base_commits:
-                    cleanup.callback(delete_workflow_refs, repo, workflow_id)
-    results.sort(key=lambda item: item["index"])
+    def run(self) -> int:
+        args, plans, keys = self.args, self.plans, self.keys
+        graph, sources, base_commits = self.graph, self.sources, self.base_commits
+        jobs_spec = self.jobs_spec
+        if args.out_dir:
+            self.out_dir = Path(args.out_dir).expanduser().resolve()
+            self.out_dir.mkdir(parents=True, exist_ok=True)
+        started = time.monotonic()
+        workflow_id = self.workflow_id
+        with ExitStack() as controller:
+            for key, plan in zip(keys, plans):
+                cwd = str(plan["cwd"])
+                job = Job(workflow_id=workflow_id, step_id=key, depends_on=graph[key], results_from=sources[key],
+                          cwd=cwd, provider=plan["provider"], model=plan["model"], effort=plan["effort"],
+                          task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
+                          risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
+                          record_job_text=args.record_job_text,
+                          timeout_seconds=plan["timeout"], timeout_source=plan["timeout_source"],
+                          restricted=plan["read_only"],
+                          result_status="missing" if plan["result_schema"] else None,
+                          upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
+                          required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
+                if plan["worktree"] is not None:
+                    job.data["origin_cwd"] = cwd
+                if "base_commit" in plan:
+                    job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
+                if plan["base_from"] is not None:
+                    job.data.update(base_from=plan["base_from"], facts_chars=0, unmentioned_files=None)
+                if plan["manual_checks"]:
+                    job.data["manual_checks"] = plan["manual_checks"]
+                if plan["approval"]:
+                    job.data["approval"] = {"for": graph[key], "timeout_minutes": jobs_spec.approval_timeout_minutes}
+                if plan["result_schema"]:
+                    plan["result_sink"] = {}
+                self.stacks[job.key] = controller.enter_context(ExitStack())
+                plan["job"] = self.stacks[job.key].enter_context(job.track())
+            try:
+                results = schedule(plans, graph, min(args.max_workers, len(plans)), self.guarded_run, self.on_skip, sources)
+            finally:
+                # Run every cleanup even if another repository reports an error.
+                with ExitStack() as cleanup:
+                    for repo in base_commits:
+                        cleanup.callback(delete_workflow_refs, repo, workflow_id)
+        results.sort(key=lambda item: item["index"])
 
+        return self.summarize(results, started)
+
+    @staticmethod
     def counts(items: list[dict[str, Any]]) -> dict[str, int]:
         succeeded = sum(bool(row["ok"]) for row in items)
         skipped = sum(row["status"] == SKIPPED for row in items)
@@ -2967,6 +2992,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         return {"total": len(items), "succeeded": succeeded, "cancelled": cancelled, "skipped": skipped,
                 "failed": len(items) - succeeded - skipped - cancelled}
 
+    @staticmethod
     def _agg_usage(items: list[dict[str, Any]]) -> dict[str, int] | None:
         usages = [r["usage"] for r in items if isinstance(r.get("usage"), dict)]
         if not usages:
@@ -2981,81 +3007,89 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         )
         return {k: sum(int(u.get(k, 0)) for u in usages) for k in keys}
 
-    by_provider: dict[str, dict[str, Any]] = {}
-    for prov in VALID_PROVIDERS:
-        group = [r for r in results if r.get("provider") == prov]
-        if not group:
-            continue
-        by_provider[prov] = {
-            **counts(group),
-            "circuit_broken": breakers[prov].is_set(),
-            "usage_totals": _agg_usage(group),
-        }
+    def summarize(self, results: list[dict[str, Any]], started: float) -> int:
+        args, plans, gate_report, workflow_id = self.args, self.plans, self.gate_report, self.workflow_id
+        by_provider: dict[str, dict[str, Any]] = {}
+        for prov in VALID_PROVIDERS:
+            group = [r for r in results if r.get("provider") == prov]
+            if not group:
+                continue
+            by_provider[prov] = {
+                **self.counts(group),
+                "circuit_broken": self.breakers[prov].is_set(),
+                "usage_totals": self._agg_usage(group),
+            }
 
-    costs = [
-        r["total_cost_usd"]
-        for r in results
-        if isinstance(r.get("total_cost_usd"), (int, float))
-        and not isinstance(r.get("total_cost_usd"), bool)
-    ]
-    started_jobs = [row for row in results if row["returncode"] is not None]
-    estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")} for row in started_jobs])
-    summary = {
-        "workflow_id": workflow_id,
-        "runner_version": RUNNER_VERSION,
-        **counts(results),
-        "by_provider": by_provider,
-        "blocked_jobs": [
-            {
-                "index": r["index"],
-                "name": r["name"],
-                "provider": r.get("provider"),
-                "session_id": r.get("session_id"),
-                **({"permission_denials": r.get("permission_denials", [])} if r["result_status"] is None else {}),
-            }
+        costs = [
+            r["total_cost_usd"]
             for r in results
-            if r.get("blocked")
-        ],
-        "rate_limited_jobs": [
-            {
-                "index": r["index"],
-                "name": r["name"],
-                "provider": r.get("provider"),
-                "model": r.get("model"),
-                "session_id": r.get("session_id"),
-                "skipped": bool(r.get("skipped", False)),
-                "failure_stage": r.get("failure_stage"),
-                "partial_work": bool(r.get("partial_work", False)),
-                "reset_in_minutes": r.get("reset_in_minutes"),
-                "recommended_action": r.get("recommended_action"),
-                "handoff_file": r.get("handoff_file"),
-                **({"rate_limit_reason": r.get("rate_limit_reason")} if r["result_status"] is None else {}),
-            }
-            for r in results
-            if r.get("rate_limited")
-        ],
-        "auth_error_jobs": [
-            {
-                "index": r["index"],
-                "name": r["name"],
-                "provider": r.get("provider"),
-                "skipped": bool(r.get("skipped", False)),
-                **({"auth_error_reason": r.get("auth_error_reason")} if r["result_status"] is None else {}),
-            }
-            for r in results
-            if r.get("auth_error")
-        ],
-        "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == len(started_jobs) else None,
-        "jobs_without_cost": len(started_jobs) - len(costs),
-        **estimated,
-        "usage_totals": _agg_usage(results),
-        "duration_sec": round(time.monotonic() - started, 3),
-        **gate_report,
-        "manual_checks": manual_report(plans, {row["index"]: row["status"] for row in results}),
-        "jobs": [compact_result(job) for job in results] if args.compact else results,
-    }
-    print(json.dumps(summary, indent=2))
-    return 0 if summary["succeeded"] == len(results) else 1
+            if isinstance(r.get("total_cost_usd"), (int, float))
+            and not isinstance(r.get("total_cost_usd"), bool)
+        ]
+        started_jobs = [row for row in results if row["returncode"] is not None]
+        estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")} for row in started_jobs])
+        summary = {
+            "workflow_id": workflow_id,
+            "runner_version": RUNNER_VERSION,
+            **self.counts(results),
+            "by_provider": by_provider,
+            "blocked_jobs": [
+                {
+                    "index": r["index"],
+                    "name": r["name"],
+                    "provider": r.get("provider"),
+                    "session_id": r.get("session_id"),
+                    **({"permission_denials": r.get("permission_denials", [])} if r["result_status"] is None else {}),
+                }
+                for r in results
+                if r.get("blocked")
+            ],
+            "rate_limited_jobs": [
+                {
+                    "index": r["index"],
+                    "name": r["name"],
+                    "provider": r.get("provider"),
+                    "model": r.get("model"),
+                    "session_id": r.get("session_id"),
+                    "skipped": bool(r.get("skipped", False)),
+                    "failure_stage": r.get("failure_stage"),
+                    "partial_work": bool(r.get("partial_work", False)),
+                    "reset_in_minutes": r.get("reset_in_minutes"),
+                    "recommended_action": r.get("recommended_action"),
+                    "handoff_file": r.get("handoff_file"),
+                    **({"rate_limit_reason": r.get("rate_limit_reason")} if r["result_status"] is None else {}),
+                }
+                for r in results
+                if r.get("rate_limited")
+            ],
+            "auth_error_jobs": [
+                {
+                    "index": r["index"],
+                    "name": r["name"],
+                    "provider": r.get("provider"),
+                    "skipped": bool(r.get("skipped", False)),
+                    **({"auth_error_reason": r.get("auth_error_reason")} if r["result_status"] is None else {}),
+                }
+                for r in results
+                if r.get("auth_error")
+            ],
+            "total_cost_usd": round(sum(costs), 6) if costs and len(costs) == len(started_jobs) else None,
+            "jobs_without_cost": len(started_jobs) - len(costs),
+            **estimated,
+            "usage_totals": self._agg_usage(results),
+            "duration_sec": round(time.monotonic() - started, 3),
+            **gate_report,
+            "manual_checks": manual_report(plans, {row["index"]: row["status"] for row in results}),
+            "jobs": [compact_result(job) for job in results] if args.compact else results,
+        }
+        print(json.dumps(summary, indent=2))
+        return 0 if summary["succeeded"] == len(results) else 1
+
+
+def cmd_parallel(args: argparse.Namespace) -> int:
+    """Execute mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently."""
+    workflow = WorkflowRun(args)
+    return workflow.preview() if args.dry_run else workflow.run()
 
 
 def _probe_outside_antigravity_gemini(cooldowns: dict[str, dict[str, Any]]) -> dict[str, Any]:

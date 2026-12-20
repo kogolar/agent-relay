@@ -203,7 +203,12 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                     if base:
                         tasks[key]["input_commit"] = done[base]["snapshot_commit"]
                     # The plans own the private sinks. Only public entries go into done.
-                    results = {src: tasks[src]["result_sink"]["result"] for src in sources[key]}
+                    results = {}
+                    for src in sources[key]:
+                        sink = tasks[src].get("result_sink", {})
+                        if "result" not in sink:
+                            raise RuntimeError(f"Step {src} has a valid result status without a result.")
+                        results[src] = sink["result"]
                     active[pool.submit(run, tasks[key], results)] = key
             if active:
                 for future in wait(active, return_when=FIRST_COMPLETED).done:
