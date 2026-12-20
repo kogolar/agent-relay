@@ -2,7 +2,7 @@
 
 This guide tells you how Relay works and how to use it. It covers the VS Code extension, the terminal runner, the dashboard, and every setting. You can read the guide on GitHub or in the **Guide** tab of the dashboard. The two copies come from the same file.
 
-This guide is for runner 1.7.0 and the VS Code extension 1.5.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.7.0", "cache_format": 1}`.
+This guide is for runner 1.8.0 and the VS Code extension 1.5.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.8.0", "cache_format": 1}`.
 
 ## Contents of this guide
 
