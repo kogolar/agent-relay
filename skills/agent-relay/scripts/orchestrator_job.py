@@ -1092,7 +1092,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
     "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
-    "upstream_checks", "facts_chars", "unmentioned_files", "manual_checks", "approval",
+    "upstream_checks", "facts_chars", "unmentioned_files", "manual_checks", "approval", "attempts",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -2496,34 +2496,36 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                    "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
                    "max_attempts": jobs_spec.max_attempts}
 
-    def execute_plan(plan: dict[str, Any], prompt: str | None = None) -> dict[str, Any]:
+    def execute_plan(plan: dict[str, Any], prompt: str | None = None, *, cwd: Path | None = None,
+                     resume: str | None = None, max_budget_usd: float | None = None) -> dict[str, Any]:
+        """Run the step's worker. A retry gives the tree of the last attempt and, if possible, its session."""
         recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
         rc, entry = execute_single_run(
             provider=plan["provider"], task=plan["task"], author=plan["author"], complexity=plan["complexity"],
             risk=plan["risk"], policy=plan["policy"],
             host_reserve=plan["host_reserve"], allowed=plan["allowed"], required=plan["required"],
-            cwd=plan["cwd"],
+            cwd=plan["cwd"] if cwd is None else cwd,
             prompt=recovery_prompt if prompt is None else prompt,
             recovery_task=(recovery_prompt, plan["skills"]),
             model=plan["model"],
             effort=plan["effort"],
-            skills=plan["skills"],
+            skills=[] if resume else plan["skills"],
             allow_claude_only_skill=plan["allow_claude_only_skill"],
             lean=plan["lean"],
             include_default_guardrails=plan["include_default_guardrails"],
-            worktree=plan["worktree"],
+            worktree=plan["worktree"] if cwd is None else None,
             # The scheduler sets input_commit for a base_from consumer. Only a dry run plans one without it.
             commit=plan.get("input_commit", "HEAD"),
             add_dirs=plan["add_dirs"],
             restricted=plan["restricted"],
-            resume=plan["resume"],
+            resume=plan["resume"] if resume is None else resume,
             timeout=plan["timeout"],
             permission_mode=plan["permission_mode"],
             permission_mode_explicit=plan["permission_mode_explicit"],
             allowed_tools=plan["allowed_tools"],
             disallowed_tools=plan["disallowed_tools"],
             tools=plan["tools"],
-            max_budget_usd=plan["max_budget_usd"],
+            max_budget_usd=plan["max_budget_usd"] if max_budget_usd is None else max_budget_usd,
             sandbox=plan["sandbox"],
             approval_policy=plan["approval_policy"],
             skip_git_repo_check=plan["skip_git_repo_check"],
@@ -2669,7 +2671,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         job.update("planned", approval={**approval, **decision, "decided_at": decided_at})
         return None if decision["decision"] == "approved" else "approval_rejected"
 
-    def verify_step(job: Job, entry: dict[str, Any], verify: list[str], timeout: int) -> str | None:
+    def verify_step(job: Job, entry: dict[str, Any], verify: list[str],
+                    timeout: int) -> tuple[str | None, str | None, str]:
+        """Return the reason, the failure fingerprint and the note for a retry."""
         tree = Path(entry["cwd"])
         needs_snapshot = job.data["step_id"] in snapshot_sources
         try:
@@ -2685,16 +2689,20 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         except SnapshotRejected as exc:
             job.data["snapshot_rejection"] = exc.reason
             entry["runner_error"] = f"Snapshot rejected ({exc.reason}). Check the producer worktree."
-            return "snapshot_rejected"
+            return "snapshot_rejected", None, ""
         except (OSError, RuntimeError, subprocess.CalledProcessError, subprocess.TimeoutExpired):
             # Exceptions can include producer data or command arguments.
             if needs_snapshot:
                 entry["runner_error"] = "Could not create or verify the snapshot. Check the producer worktree."
-                return "snapshot_rejected"
+                return "snapshot_rejected", None, ""
             entry["runner_error"] = "Could not run verification. Check the command and working directory."
-            return "verification_setup"
+            return "verification_setup", None, ""
         entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
-        return check_failure(check)[0]
+        reason, fingerprint, note = check_failure(check)
+        # An empty output gives the same fingerprint every time, so it cannot show a repeated failure.
+        if not (str(check.get("stdout") or "").strip() or str(check.get("stderr") or "").strip()):
+            fingerprint = None
+        return reason, fingerprint, note
 
     def verify_upstream(job: Job, entry: dict[str, Any], checks: list[tuple[str, list[str], int | None]]) -> str | None:
         """Rerun the checks of the earlier base_from steps in the tree of this step's own check, root first."""
@@ -2790,49 +2798,81 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                             upstream_estimated_tokens=estimate_tokens(len(block)))
 
         start = time.monotonic()
-        try:
-            entry = execute_plan(plan, prompt)
-        except (QuotaExhausted, HostQuotaBlocked) as exc:
-            exhausted = isinstance(exc, QuotaExhausted)
-            return on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
-                           rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
-                           host_quota_blocked=not exhausted, recommended_action="fallback_now")
-        except Exception as exc:
-            runner_raised.add(job.key)
-            message = f"Worker error: {exc}"
-            entry = {
-                "provider": prov, "model": plan["model"], "effort": plan["effort"],
-                "cwd": job.data["cwd"], "ok": False, "returncode": 1, "usage": None,
-                "duration_sec": round(time.monotonic() - start, 3),
-                "stderr": message, "rate_limited": False, "auth_error": False,
-                "blocked": False,
-            }
-            if plan["result_schema"]:
-                sink = plan["result_sink"]
-                sink["stderr"] = message
-                # Exceptions can quote a worker response or the upstream block in the command.
-                if "stdout" in sink or block:
-                    hint = "Check the stderr file." if out_dir else "Use --out-dir to save the error details."
-                    message = f"Worker error: {type(exc).__name__}. {hint}"
-                entry["runner_error"] = message
-        entry.update(index=plan["index"], name=plan["name"], skipped=False)
-        reason = worker_failure(entry)
-        record = attempt_record(entry, None)
-        job.data["attempts"] = [record]
-        if plan["verify"]:
-            record["verification_expected"] = True
-            if reason is None:
-                job.update("verifying", phase="verification")
-                reason = verify_step(job, entry, plan["verify"], plan["timeout"])
-                if reason is None and plan["upstream_verify"]:
-                    reason = verify_upstream(job, entry, plan["upstream_verify"])
-                if reason:
-                    entry.update(ok=False, failure_stage="verification")
-                    if "outcome" in entry:
-                        entry["outcome"].update(status="failed", failure=reason)
-            record["failure"] = reason
-            job.data.update(verification_expected=True, verified=record["verified"])
-            entry.update(verification_expected=True, verified=record["verified"])
+        limits = {} if plan["max_budget_usd"] is None else {"cost_usd": plan["max_budget_usd"]}
+        attempts: list[dict[str, Any]] = []
+        job.data["attempts"] = attempts
+        seen: set[str] = set()
+        first_prompt = prompt
+        cwd: Path | None = None
+        resume: str | None = None
+        budget: float | None = None
+        while True:
+            try:
+                entry = execute_plan(plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
+            except (QuotaExhausted, HostQuotaBlocked) as exc:
+                if attempts:
+                    # The last attempt stays the result. Its check failed, so the step stays failed.
+                    reason = "provider_stopped"
+                    break
+                exhausted = isinstance(exc, QuotaExhausted)
+                return on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
+                               rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
+                               host_quota_blocked=not exhausted, recommended_action="fallback_now")
+            except Exception as exc:
+                runner_raised.add(job.key)
+                message = f"Worker error: {exc}"
+                entry = {
+                    "provider": prov, "model": plan["model"], "effort": plan["effort"],
+                    "cwd": job.data["cwd"], "ok": False, "returncode": 1, "usage": None,
+                    "duration_sec": round(time.monotonic() - start, 3),
+                    "stderr": message, "rate_limited": False, "auth_error": False,
+                    "blocked": False,
+                }
+                if plan["result_schema"]:
+                    sink = plan["result_sink"]
+                    sink["stderr"] = message
+                    # Exceptions can quote a worker response or the upstream block in the command.
+                    if "stdout" in sink or block:
+                        hint = "Check the stderr file." if out_dir else "Use --out-dir to save the error details."
+                        message = f"Worker error: {type(exc).__name__}. {hint}"
+                    entry["runner_error"] = message
+            entry.update(index=plan["index"], name=plan["name"], skipped=False)
+            reason = worker_failure(entry)
+            record = attempt_record(entry, None)
+            attempts.append(record)
+            note = ""
+            if plan["verify"]:
+                record["verification_expected"] = True
+                if reason is None:
+                    job.update("verifying", phase="verification")
+                    reason, fingerprint, note = verify_step(job, entry, plan["verify"], plan["timeout"])
+                    if fingerprint is not None:
+                        if fingerprint in seen:
+                            reason = "repeated_failure"
+                        seen.add(fingerprint)
+                    if reason is None and plan["upstream_verify"]:
+                        reason = verify_upstream(job, entry, plan["upstream_verify"])
+                    if reason:
+                        entry.update(ok=False, failure_stage="verification")
+                        if "outcome" in entry:
+                            entry["outcome"].update(status="failed", failure=reason)
+                record["failure"] = reason
+                job.data.update(verification_expected=True, verified=record["verified"])
+                entry.update(verification_expected=True, verified=record["verified"])
+            if reason != "verification_failed" or len(attempts) >= plan["max_attempts"]:
+                break
+            stop = (job.stop_reason() or ("provider_stopped" if breakers[prov].is_set() else None)
+                    or budget_stop(attempts, limits))
+            if stop:
+                reason = stop
+                break
+            cwd = Path(entry["cwd"])
+            resume = entry["session_id"] if entry.get("resumable") else None
+            prompt = retry_instruction(note) if resume else first_prompt + "\n" + retry_instruction(note)
+            if limits:
+                budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
+            job.update("retry_pending", attempts=attempts)
+        entry["attempts"] = attempts
         entry["stop_reason"] = reason
         if out_dir is not None:
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
@@ -3229,6 +3269,10 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     return rc
 
 
+def retry_instruction(note: str) -> str:
+    return note + " Correct the failure. Preserve valid edits. The supervisor will verify again."
+
+
 def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     enforce_not_nested_worker()
     validate_positive(args.timeout, "--timeout")
@@ -3291,7 +3335,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 if (worker.get("resumable") and worker["provider"] == provider and worker["model"] == model
                         and Path(worker["cwd"]).resolve() == cwd):
                     resume = worker["session_id"]
-                retry = note + " Correct the failure. Preserve valid edits. The supervisor will verify again."
+                retry = retry_instruction(note)
                 prompt = retry if resume else original_prompt + "\n" + retry
             try:
                 remaining = limits.get("cost_usd")

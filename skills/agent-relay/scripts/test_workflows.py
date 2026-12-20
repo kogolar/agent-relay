@@ -27,6 +27,11 @@ from workflow_facts import FACTS_HEADING, FACTS_LIMIT
 from workflow_results import PRODUCER_INSTRUCTION, UNCHECKED_UPSTREAM_HEADING, render_upstream
 
 
+# Passes when the worker has run at least twice in the tree.
+PASS_SECOND = [sys.executable, "-c", "import sys; from pathlib import Path; "
+               "sys.exit(0 if len(Path('count.txt').read_text().splitlines()) >= 2 else 1)"]
+
+
 class WorkflowTests(test_execution.ExecutionFixture):
     def manifest(self, data: object) -> str:
         path = self.repo.parent / "fixture.json"
@@ -888,6 +893,104 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual([job["max_attempts"] for job in report["jobs"]], [3, 1])
         report, _ = self.run_steps(specs, "--dry-run")
         self.assertEqual(report["max_attempts"], {})
+
+    def counting_worker(self, session: bool = False, replies: dict[str, dict] | None = None) -> Path:
+        """Log each call, count the runs in the worker's tree, and answer like Claude."""
+        calls = self.repo.parent / "calls.jsonl"
+        fake = self.repo.parent / "claude"
+        fake.write_text("#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
+                        f"calls, session, replies = Path({str(calls)!r}), {session!r}, {replies or {}!r}\n"
+                        "with calls.open('a') as log: log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                        "with Path('count.txt').open('a') as count: count.write('run\\n')\n"
+                        "reply = {'result': 'done', **({'session_id': 's1'} if session else {})}\n"
+                        "reply.update(replies.get(sys.argv[-1].splitlines()[0], {}))\n"
+                        "print(json.dumps({'num_turns': 2, **reply}))\n", encoding="utf-8")
+        return calls
+
+    def test_failed_check_retries_until_it_passes(self) -> None:
+        calls = self.counting_worker()
+        report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                   jobs={"max_attempts": {"a": 3}})
+        a = report["jobs"][0]
+        self.assertEqual((a["ok"], a["verified"], len(a["attempts"])), (True, True, 2))
+        record = oj.load_job(a["job_id"])
+        self.assertEqual(len(record["attempts"]), 2)
+        self.assertIn("retry_pending", [event["status"] for event in record["activity"]])
+        second = json.loads(calls.read_text().splitlines()[1])[-1]
+        self.assertIn("Correct the failure.", second)
+        self.assertTrue(second.startswith("a\n"), second)
+
+    def test_step_without_max_attempts_runs_once(self) -> None:
+        self.counting_worker()
+        report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}], expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("verification_failed", 1))
+
+    def test_same_check_failure_twice_stops_retries(self) -> None:
+        self.counting_worker()
+        fail = [sys.executable, "-c", "import sys; print('same'); sys.exit(1)"]
+        report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": fail}],
+                                   jobs={"max_attempts": {"a": 3}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("repeated_failure", 2))
+
+    def test_setup_failure_of_the_check_is_not_retried(self) -> None:
+        self.counting_worker()
+        setup = [sys.executable, "-c", "raise SystemExit(2)"]
+        report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": setup}],
+                                   jobs={"max_attempts": {"a": 3}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("verification_setup", 1))
+
+    def test_retry_resumes_a_resumable_session(self) -> None:
+        calls = self.counting_worker(session=True)
+        self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}], jobs={"max_attempts": {"a": 2}})
+        second = json.loads(calls.read_text().splitlines()[1])
+        self.assertEqual(second[second.index("--resume") + 1], "s1")
+        self.assertTrue(second[-1].startswith("Local verification exited with code 1."), second[-1])
+
+    def test_unknown_cost_stops_a_retry_under_a_budget(self) -> None:
+        self.counting_worker()
+        spec = {"id": "a", "worktree": "w", "verify": PASS_SECOND, "max_budget_usd": 5}
+        report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 3}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("usage_unknown", 1))
+
+    def test_cancel_while_retry_pending_stops_the_step(self) -> None:
+        self.counting_worker()
+        real = oj.verify_in_tree
+
+        def check_then_cancel(job, *rest):
+            result = real(job, *rest)
+            oj.control(job.key, "cancel")
+            return result
+
+        with patch.object(oj, "verify_in_tree", side_effect=check_then_cancel):
+            report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                       jobs={"max_attempts": {"a": 3}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("cancelled", 1))
+
+    def test_shared_workspace_step_retries_in_place(self) -> None:
+        self.counting_worker()
+        report, _ = self.run_steps([{"id": "a", "verify": PASS_SECOND}], jobs={"max_attempts": {"a": 2}})
+        a = report["jobs"][0]
+        self.assertEqual((a["verified"], len(a["attempts"])), (True, 2))
+        self.assertEqual(len((self.repo / "count.txt").read_text().splitlines()), 2)
+
+    def test_tripped_breaker_stops_a_retry(self) -> None:
+        self.counting_worker(replies={"b": {"is_error": True, "error": "rate_limit_error"}})
+        wait_for_b = [sys.executable, "-c",
+                      "import json, sys, time; from pathlib import Path\n"
+                      "for _ in range(2000):\n"
+                      "    rows = [json.loads(p.read_text()) for p in Path(sys.argv[1]).glob('*.json')]\n"
+                      "    if any(r.get('step_id') == 'b' and r['status'] == 'quota_blocked' for r in rows): break\n"
+                      "    time.sleep(0.005)\n"
+                      "sys.exit(1)", str(self.cache / "jobs")]
+        specs = [{"id": "a", "worktree": "w", "verify": wait_for_b}, {"id": "b"}]
+        report, _ = self.run_steps(specs, "--max-workers", "2", jobs={"max_attempts": {"a": 3}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("provider_stopped", 1))
 
     def decide_when_waiting(self, step: str, action: str, reason: str | None = None) -> Thread:
         """Approve or reject the step from another thread, as a user in another terminal would."""
