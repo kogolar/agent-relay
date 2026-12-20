@@ -24,6 +24,19 @@ from workflow import base_chain, gate_mode, has_worktree_label, schedule, ungate
 
 
 class EffortAndCommandTests(unittest.TestCase):
+    def test_provider_help_names_gemini_cli_backend(self) -> None:
+        from dashboard_commands import CommandPanel, FormParser
+        result = subprocess.run([sys.executable, str(SCRIPT_DIR / "orchestrator_job.py"), "run", "--help"],
+                                check=True, capture_output=True, text=True)
+        help_text = " ".join(result.stdout.split())
+        self.assertIn("claude, codex, or gemini", help_text)
+        self.assertIn("Outside Antigravity, Gemini uses agy.", help_text)
+        panel = CommandPanel(oj.build_parser(FormParser))
+        run = next(command for command in panel.catalogue() if command["name"] == "run")
+        field = next(field for field in run["fields"] if field["name"] == "--provider")
+        self.assertIn("claude, codex, or gemini", field["help"])
+        self.assertIn("Outside Antigravity, Gemini uses agy.", field["help"])
+
     def test_low_effort_is_rejected(self) -> None:
         with self.assertRaises(ValueError):
             oj.validate_effort("low")

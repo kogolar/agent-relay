@@ -4030,7 +4030,8 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
             "--provider",
             choices=VALID_PROVIDERS,
             required=True,
-            help="CLI provider to execute: claude or codex (Gemini runs natively in Antigravity).",
+            help="CLI provider to execute: claude, codex, or gemini. "
+                 "Inside Antigravity, Gemini runs natively. Outside Antigravity, Gemini uses agy.",
         )
     parser.add_argument("--cwd", help="Working directory (default: current directory).")
     parser.add_argument("--add-dir", action="append", default=[], help="Extra accessible directory (repeatable).")
