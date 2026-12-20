@@ -926,6 +926,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                         f"calls, session, replies = Path({str(calls)!r}), {session!r}, {replies or {}!r}\n"
                         "with calls.open('a') as log: log.write(json.dumps(sys.argv[1:]) + '\\n')\n"
                         "with Path('count.txt').open('a') as count: count.write('run\\n')\n"
+                        "runs = len(Path('count.txt').read_text().splitlines())\n"
+                        "Path(f'run{runs}.txt').write_text('edit')\n"
                         "reply = {'result': 'done', **({'session_id': 's1'} if session else {})}\n"
                         "reply.update(replies.get(sys.argv[-1].splitlines()[0], {}))\n"
                         "print(json.dumps({'num_turns': 2, **reply}))\n", encoding="utf-8")
@@ -943,6 +945,19 @@ class WorkflowTests(test_execution.ExecutionFixture):
         second = json.loads(calls.read_text().splitlines()[1])[-1]
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
+
+    def test_retried_step_reports_the_cost_and_changes_of_all_attempts(self) -> None:
+        reply = {"total_cost_usd": 1.25, "usage": {"input_tokens": 10, "output_tokens": 5}}
+        self.counting_worker(replies={"a": reply})
+        report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                   jobs={"max_attempts": {"a": 2}})
+        a = report["jobs"][0]
+        self.assertEqual(len(a["attempts"]), 2)
+        self.assertEqual(a["total_cost_usd"], 2.5)
+        self.assertEqual(a["usage"]["output_tokens"], 10)
+        self.assertEqual(report["total_cost_usd"], 2.5)
+        for changed in (a["dirty_files"], oj.load_job(a["job_id"])["changed_files"]):
+            self.assertTrue({"?? run1.txt", "?? run2.txt"} <= set(changed), changed)
 
     def test_step_without_max_attempts_runs_once(self) -> None:
         self.counting_worker()

@@ -2801,6 +2801,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         limits = {} if plan["max_budget_usd"] is None else {"cost_usd": plan["max_budget_usd"]}
         attempts: list[dict[str, Any]] = []
         job.data["attempts"] = attempts
+        runs: list[dict[str, Any]] = []
         seen: set[str] = set()
         first_prompt = prompt
         cwd: Path | None = None
@@ -2837,6 +2838,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                         message = f"Worker error: {type(exc).__name__}. {hint}"
                     entry["runner_error"] = message
             entry.update(index=plan["index"], name=plan["name"], skipped=False)
+            runs.append(entry)
             reason = worker_failure(entry)
             record = attempt_record(entry, None)
             attempts.append(record)
@@ -2873,6 +2875,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
             job.update("retry_pending", attempts=attempts)
         entry["attempts"] = attempts
+        if len(runs) > 1:
+            entry.update(combined_runs(runs))
+            if "outcome" in entry:
+                entry["outcome"]["changed_files"] = entry["dirty_files"]
         entry["stop_reason"] = reason
         if out_dir is not None:
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
@@ -3267,6 +3273,18 @@ def cmd_dispatch(args: argparse.Namespace) -> int:
     rc, result = dispatch_result(args)
     print(json.dumps(result, indent=2))
     return rc
+
+
+def combined_runs(runs: list[dict[str, Any]]) -> dict[str, Any]:
+    """The cost, usage and changed files of all attempts of a step, so the row does not show only the last one."""
+    costs = [run.get("total_cost_usd") for run in runs]
+    usages = [run["usage"] for run in runs if isinstance(run.get("usage"), dict)]
+    usage = {key: sum(int(item.get(key) or 0) for item in usages) for item in usages for key in item} or None
+    changed: list[str] = []
+    for run in runs:
+        changed = list(dict.fromkeys(changed + (run.get("dirty_files") or [])))
+    return {"total_cost_usd": None if any(cost is None for cost in costs) else round(sum(costs), 6),
+            "usage": usage, "dirty_files": changed}
 
 
 def retry_instruction(note: str) -> str:
