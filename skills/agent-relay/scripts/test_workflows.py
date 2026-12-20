@@ -786,6 +786,30 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
                  "verify": [sys.executable, "-c", "pass"]}]
 
+    def test_consumer_starts_from_the_snapshot_of_the_passing_attempt(self) -> None:
+        self.counting_worker()
+        three_lines = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                       "sys.exit(0 if len(Path('count.txt').read_text().splitlines()) == 3 else 1)"]
+        specs = [{"id": "A", "worktree": "first", "verify": PASS_SECOND},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A", "verify": three_lines}]
+        report, _ = self.run_steps(specs, jobs={"max_attempts": {"A": 2}})
+        a, b = report["jobs"]
+        # 2 lines from the attempts of A and 1 line from B.
+        self.assertEqual((len(a["attempts"]), b["ok"]), (2, True))
+        self.assertEqual(oj.load_job(b["job_id"])["input_commit"], a["snapshot_commit"])
+
+    def test_upstream_checks_run_once_after_the_passing_attempt(self) -> None:
+        self.counting_worker()
+        # B starts from the snapshot of A, which has 1 line. So B needs 3 lines, which takes 2 attempts.
+        three_lines = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                       "sys.exit(0 if len(Path('count.txt').read_text().splitlines()) >= 3 else 1)"]
+        specs = [{"id": "A", "worktree": "first", "verify": [sys.executable, "-c", "pass"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A", "verify": three_lines}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+        b = report["jobs"][1]
+        self.assertEqual((b["ok"], len(b["attempts"])), (True, 2))
+        self.assertEqual([(c["step"], c["passed"]) for c in b["upstream_checks"]], [("A", True)])
+
     def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
         out = self.repo.parent / "out"
         report, _ = self.run_steps(self.regression_steps(), "--out-dir", str(out),
