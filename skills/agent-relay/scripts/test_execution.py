@@ -301,6 +301,20 @@ class ProducerResultTests(ExecutionFixture):
 
 
 class ExecutionTests(ExecutionFixture):
+    def test_agy_non_producer_accepts_structured_output_alone(self) -> None:
+        fake = self.repo.parent / "agy-structured"
+        answer = {"summary": "done"}
+        reply = json.dumps({"status": "SUCCESS", "conversation_id": "c1", "structured_output": answer})
+        fake.write_text(f"#!{sys.executable}\nprint({reply!r})\n", encoding="utf-8")
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {"AGY_BIN": str(fake)}):
+            result = self.cli("run", "--provider", "gemini", "--outside-antigravity",
+                              "--cwd", str(self.repo), "--prompt", "edit", "--compact")
+        self.assertTrue(result["ok"])
+        self.assertEqual(result["result"], answer)
+        self.assertFalse(result["invalid_response"])
+        self.assertIsNone(result.get("result_status"))
+
     def test_codex_cost_estimate_reaches_job_and_usage_reports(self) -> None:
         self.install_codex_fixture(10)
         result = self.cli("dispatch", "--task-type", "tests_fast", "--allow-provider", "codex",

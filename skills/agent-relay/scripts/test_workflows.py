@@ -1428,6 +1428,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             row = self.parallel(specs, expected=1)["jobs"][1]
         prompt = run.call_args_list[-1].args[0][-1]
         self.assertIn("Upstream results", prompt)
+        self.assertIn("marker-7f3a", prompt)
         self.assertIn(PRODUCER_INSTRUCTION, prompt)
         packet = json.loads(Path(row["handoff_file"]).read_text())
         self.assertEqual(packet["original_prompt"], with_context("b", manifest))
