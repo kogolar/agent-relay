@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.7.0
+
+- The extension includes runner 1.10.0.
+- A workflow step in `max_attempts` can try again after its check fails. The job details show **Retry pending** between the attempts and list each attempt.
+
 ## 1.6.0
 
 - The extension includes runner 1.9.0.
