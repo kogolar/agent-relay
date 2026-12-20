@@ -251,6 +251,8 @@ Use unique step IDs and set each provider. A task type selects a model within th
 
 Include each source in `depends_on`. Check `--version` first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Run the workflow again for skipped steps.
 
+Give `verify` to every step that changes files when a later step depends on it. `parallel` warns about each such step without `verify` (`ungated_steps`). Strict mode (`--strict-gates`, `"strict_gates": true` in a jobs object, or the saved setting) stops the workflow before launch. `"recheck_upstream": true` in a jobs object runs the checks of the earlier `base_from` steps again after each step's own check. A jobs object needs runner 1.7.0 or later. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps).
+
 <details>
 <summary>Result limits, snapshot checks and Git cleanup</summary>
 
@@ -267,7 +269,7 @@ Missing, invalid or oversized results skip the consumer. The upstream block can 
 ]
 ```
 
-Give each step with `base_from` or `verify` a separate worktree in the same repository. Relay never merges snapshots. A temporary Git index creates the source snapshot without changing the real index or `HEAD`. Relay rejects conflicts, a moved `HEAD`, changed submodules, tracked or untracked paths that match secret patterns and symlinks outside the worktree.
+Give each step with `base_from` a separate worktree in the same repository. A step with only `verify` can also run in the shared checkout. Its check then runs there while the step holds the checkout. Relay never merges snapshots. A temporary Git index creates the source snapshot without changing the real index or `HEAD`. Relay rejects conflicts, a moved `HEAD`, changed submodules, tracked or untracked paths that match secret patterns and symlinks outside the worktree.
 
 Relay runs the trusted check in a clean worktree at the snapshot. Only a passing `snapshot_commit` can start the consumer. Look for `base_unverified` or `snapshot_rejected` on skipped jobs. Relay keeps failed worktrees for inspection.
 

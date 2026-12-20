@@ -591,6 +591,9 @@ Relay checks token and cost limits between attempts. One attempt can go past a l
 | Parallel workers | `--max-workers` | 2 | parallel | The maximum number of workers that `parallel` runs at the same time. |
 | Record usage metrics | `--record-metrics` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves local usage records: tokens, time, and cost. Off affects only the metrics reports. The job records stay. |
 | Save prompts and answers | `--record-job-text` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves each job's prompt and final answer in a local file, so the dashboard can show them. The job record never holds them. Benchmark trials also follow this setting. |
+| Require checks between steps | `--strict-gates` | Off | parallel | Stops a workflow before it starts when a step changes files, later steps depend on it, and it has no `verify`. A jobs file or the flag takes precedence. See [Checks between steps](#checks-between-steps). |
+
+A runner ignores saved fields that it does not know, and prints one warning. A newer runner can have saved them.
 
 ## VS Code extension settings
 
@@ -728,6 +731,7 @@ This table shows the result for each value in a job that you start in VS Code:
 | Total time, token limits | none | Total dispatch time, Input and Output token limit | The dashboard value, or no limit. |
 | Usage records | none | Record usage metrics | The dashboard value, or on. |
 | Saved prompts and answers | none | Save prompts and answers | The dashboard value, or on. |
+| Strict gates | none | Require checks between steps | The `--strict-gates` flag, then the jobs file, then the dashboard value, or off. |
 | Host provider | `agentRelay.hostProvider` | Host provider | The extension value. If empty: `AGY_ORCHESTRATOR_HOST_PROVIDER`, then the dashboard value, then none. |
 | Host reserve | `agentRelay.hostReservePercent` | Host quota reserve (%) | The extension value, if a host provider is set in the extension. Otherwise the dashboard value, or 20%. No reserve without a host provider. |
 | Unknown host quota | `agentRelay.allowUnknownHostQuota` | none | The extension value, if a host provider is set in the extension. |
@@ -744,7 +748,8 @@ python3 "$RUNNER" parallel --jobs-file jobs.json --compact
 
 ```json
 [
-  {"id": "edit", "provider": "claude", "task_type": "coding", "prompt": "Implement the agreed change."},
+  {"id": "edit", "provider": "claude", "task_type": "coding", "verify": ["python3", "-m", "unittest"],
+   "prompt": "Implement the agreed change."},
   {"id": "inspect", "depends_on": ["edit"], "results_from": ["edit"], "provider": "codex",
    "task_type": "review", "author_provider": "claude", "prompt": "Review the changes in this checkout."}
 ]
@@ -755,11 +760,22 @@ python3 "$RUNNER" parallel --jobs-file jobs.json --compact
 | `id` | A unique name for the step. |
 | `depends_on` | The steps that must succeed first. A failed step skips the steps that depend on it. |
 | `results_from` | Gives the result of an earlier step to this step as data. It needs runner 1.3.0 or later. |
-| `worktree` | Runs the step in its own Git worktree with this label. |
-| `verify` | A check for the step. It needs runner 1.4.0 or later. |
+| `worktree` | Runs the step in its own Git worktree with this label (`true` or a name). A blank label is an error. |
+| `verify` | A check for the step. It needs runner 1.4.0 or later. A step without a worktree can have it from runner 1.7.0. |
 | `base_from` | Starts the worktree of this step from the verified code of an earlier step. It needs runner 1.4.0 or later. |
 
 `--max-workers` (or **Parallel workers** in the dashboard) sets the number of steps that run at the same time. The default is 2. Relay rejects cycles, missing steps, and duplicate IDs before it starts. Relay never merges worktrees. In a chain of worktree steps, integrate only the last worktree. For the full rules, read the "Dependent jobs" part of the README on [GitHub](https://github.com/kogolar/agent-relay#dependent-jobs).
+
+### Checks between steps
+
+Give `verify` to every step that changes files when a later step depends on it. Do this also for small steps. Without a check, the next step starts when the worker only ended without an error. Read-only steps (`restricted`, review tasks, `sandbox: "read-only"`) do not need a check. Do not add `verify: ["true"]`. That check proves nothing.
+
+- **Warning:** `parallel` and its dry run list each editing step that has dependents and no `verify` in `ungated_steps`, and print a warning. The run continues.
+- **Strict mode:** strict mode stops the workflow before any worker starts (exit code 2). Turn it on with `--strict-gates`, with `"strict_gates": true` in a jobs object, or with **Require checks between steps** in the dashboard. The first source that is set wins, in this order: the flag (`--strict-gates` or `--no-strict-gates`), the jobs file, the saved setting. Else it is off. `--ignore-settings` drops the saved setting. The output field `strict_gates` shows the value and its source.
+- **Steps without a worktree:** a step that edits the shared workspace can have `verify`. Its check runs in the step's directory while the step still holds the workspace. The check command can change files there. A read-only step without a worktree cannot have `verify`.
+- **Earlier checks:** set `"recheck_upstream": true` in the jobs object to run the checks of all earlier steps of a `base_from` chain again, after a step's own check passes. A step that breaks an earlier check stops with `upstream_check_failed`, and its `base_from` consumers are skipped. When the mode is on, every step with `base_from` needs its own `verify`. Each step shows the checks that ran in `upstream_checks`. The output of a failed earlier check goes only to the `--out-dir` files `<prefix>.upstream_check.stdout.txt` and `.stderr.txt`.
+- **Trust and cost:** an earlier check runs in the later step's tree. The later step can change the files that the check runs, for example the tests. Use checks that you trust, and review changes to tests. A chain of n steps runs n × (n − 1) / 2 more checks.
+- **Version gate:** a jobs object (`{"strict_gates": ..., "recheck_upstream": ..., "jobs": [...]}`) needs runner 1.7.0 or newer. Older runners reject it with an error. Check that `--version` shows 1.7.0 or newer.
 
 ## Where Relay keeps data
 
