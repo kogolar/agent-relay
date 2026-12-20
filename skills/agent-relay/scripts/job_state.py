@@ -18,8 +18,11 @@ from uuid import uuid4
 
 from runtime_state import RUNNER_VERSION, atomic_json, get_cache_dir
 
-ACTIVE = {"planned", "running", "verifying", "retry_pending"}
+AWAITING_STEP_APPROVAL = "awaiting_step_approval"
+ACTIVE = {"planned", "running", "verifying", "retry_pending", AWAITING_STEP_APPROVAL}
 SKIPPED = "skipped"
+STEP_DECISIONS = {"approve-step": "approved", "reject-step": "rejected"}
+REASON_CHARS = 500
 
 
 def record_activity(data: dict[str, Any]) -> None:
@@ -62,7 +65,35 @@ def load_job(key: str) -> dict[str, Any]:
     return data
 
 
-def control(key: str, action: str) -> dict[str, Any]:
+def record_step_decision(key: str, action: str, reason: str | None, source: str) -> dict[str, Any]:
+    """Leave the decision for the runner that waits. The runner holds the record lock, so it writes the record."""
+    data = load_job(key)
+    if data["status"] != AWAITING_STEP_APPROVAL:
+        raise ValueError("Only a workflow step that awaits approval can be approved or rejected.")
+    decision: dict[str, Any] = {"decision": STEP_DECISIONS[action], "source": source,
+                                "at": datetime.now(timezone.utc).isoformat()}
+    if action == "reject-step":
+        text = reason.strip() if isinstance(reason, str) else ""
+        if not text or len(text) > REASON_CHARS or not text.isprintable():
+            raise ValueError(f"Give a one-line reason for the rejection, with 1 to {REASON_CHARS} characters.")
+        decision["reason"] = text
+    path = job_path(key).with_suffix(".approval")
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.parent / f"{key}.{uuid4().hex}.approval-tmp"
+    tmp.write_text(json.dumps(decision), encoding="utf-8")
+    try:
+        # A link fails if a decision exists, so the first decision wins and the file is always complete.
+        os.link(tmp, path)
+    except FileExistsError as exc:
+        raise ValueError("A decision for this step is already recorded.") from exc
+    finally:
+        tmp.unlink(missing_ok=True)
+    return {**load_job(key), "step_decision": decision["decision"]}
+
+
+def control(key: str, action: str, *, reason: str | None = None, source: str = "cli") -> dict[str, Any]:
+    if action in STEP_DECISIONS:
+        return record_step_decision(key, action, reason, source)
     path = job_path(key)
     data = load_job(key)
     if action == "cancel":
@@ -120,6 +151,7 @@ class Job:
                 if self.data["status"] in ACTIVE:
                     self.update("interrupted")
                 self.path.with_suffix(".cancel").unlink(missing_ok=True)
+                self.path.with_suffix(".approval").unlink(missing_ok=True)
 
     def claim(self, cwd: Path) -> None:
         root = workspace_root(cwd)
@@ -131,6 +163,19 @@ class Job:
         except BlockingIOError as exc:
             raise ValueError("Another editor owns this worktree. Use a separate worktree.") from exc
         self.workspace = root
+
+    def step_decision(self) -> dict[str, Any] | None:
+        """The decision that approve-step or reject-step left, or None while there is none."""
+        try:
+            data = json.loads(self.path.with_suffix(".approval").read_text(encoding="utf-8"))
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError):
+            data = None
+        if not isinstance(data, dict) or data.get("decision") not in STEP_DECISIONS.values():
+            # Fail closed: only approve-step can let the step start.
+            return {"decision": "rejected", "reason": "The approval file is not valid.", "source": "runner"}
+        return {key: data[key] for key in ("decision", "reason", "source", "at") if key in data}
 
     def stop_reason(self) -> str | None:
         if self.path.with_suffix(".cancel").exists():

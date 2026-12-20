@@ -42,6 +42,31 @@ def fields(record: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
     return {name: record[name] for name in names if name in record}
 
 
+def text_list(value: object) -> list[str] | None:
+    if not isinstance(value, list):
+        return None
+    return [item for item in value if isinstance(item, str) and item]
+
+
+def step_approval(job: dict[str, Any]) -> dict[str, Any] | None:
+    """The approval wait of a workflow step, with only the fields of the right type, or None."""
+    approval = job.get("approval")
+    if not isinstance(approval, dict):
+        return None
+    shown: dict[str, Any] = {"for": text_list(approval.get("for")) or []}
+    for key in ("decision", "source", "reason", "requested_at", "decided_at"):
+        if isinstance(approval.get(key), str) and approval[key]:
+            shown[key] = approval[key]
+    if type(approval.get("timeout_minutes")) is int:
+        shown["timeout_minutes"] = approval["timeout_minutes"]
+    checklist = approval.get("checklist")
+    shown["checklist"] = [
+        {"step": item["step"], "manual_checks": text_list(item.get("manual_checks")) or []}
+        for item in (checklist if isinstance(checklist, list) else [])
+        if isinstance(item, dict) and isinstance(item.get("step"), str) and item["step"]]
+    return shown
+
+
 def upstream_checks(job: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The earlier checks of a recheck_upstream step, without entries of the wrong type, or None."""
     listed = job.get("upstream_checks")
@@ -87,9 +112,13 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
         attempts.append(details)
     baseline = job.get("baseline") or {}
     checks = upstream_checks(job)
+    manual = text_list(job.get("manual_checks"))
+    approval = step_approval(job)
     return {
         **fields(job, JOB_FIELDS),
         **({"upstream_checks": checks} if checks is not None else {}),
+        **({"manual_checks": manual} if manual else {}),
+        **({"approval": approval} if approval is not None else {}),
         "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
         **cost_totals(attempts),

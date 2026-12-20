@@ -17,7 +17,7 @@ import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
 from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records, upstream_checks
 import guide_page
-from job_state import ACTIVE, control, load_job
+from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
 
 
@@ -132,6 +132,7 @@ def terminal(view: dict[str, Any]) -> str:
 
 STATUS_NAMES = {
     "planned": "Planned", "running": "Running", "verifying": "Verifying", "retry_pending": "Retry pending",
+    "awaiting_step_approval": "Waits for step approval",
     "awaiting_acceptance": "Needs review", "completed": "Approved", "rejected": "Rejected",
     "waiting_for_approval": "Waiting for approval", "authentication_required": "Sign-in required",
     "quota_blocked": "Quota blocked", "budget_blocked": "Budget blocked", "timed_out": "Timed out",
@@ -328,16 +329,23 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 self.json_response(400, {"error": "Select a valid job and action."})
                 return
             try:
-                job = control(job_id, action)
+                reason = payload.get("reason")
+                job = control(job_id, action, reason=reason if isinstance(reason, str) else None, source="dashboard")
             except FileNotFoundError:
                 self.json_response(404, {"error": "This job is no longer in the local cache."})
-            except (ValueError, BlockingIOError):
+            except ValueError as exc:
+                # The step decision errors are the runner's own text and tell the user what to change.
+                message = str(exc) if action in STEP_DECISIONS else \
+                    "The job state changed. Check its current status and try again."
+                self.json_response(409, {"error": message})
+            except BlockingIOError:
                 self.json_response(409, {"error": "The job state changed. Check its current status and try again."})
             except OSError:
                 self.json_response(500, {"error": "The runner could not update this job."})
             else:
                 self.json_response(200, {"job_id": job_id, "status": job["status"],
-                                         "cancel_requested": job.get("cancel_requested", False)})
+                                         "cancel_requested": job.get("cancel_requested", False),
+                                         "step_decision": job.get("step_decision")})
 
         def command_request(self, payload: dict[str, Any]) -> None:
             command, values = payload.get("command"), payload.get("values")

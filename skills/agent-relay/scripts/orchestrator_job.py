@@ -28,7 +28,8 @@ from workflow import (CONTEXT_LIMIT, BaselineStopped, base_chain, base_sources, 
                       render_context, repository_key, result_sources, schedule, ungated_steps, with_context)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
-from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
+from job_state import (ACTIVE, AWAITING_STEP_APPROVAL, SKIPPED, STEP_DECISIONS, Job, control, load_job,
+                       run_process, workspace_root)
 from job_text import PRODUCER_ANSWER, save_job_text
 from verification import budget_stop, check_failure, job_status, outcome, worker_failure
 from datetime import datetime, timedelta, timezone
@@ -1091,7 +1092,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
     "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
-    "upstream_checks", "facts_chars", "unmentioned_files",
+    "upstream_checks", "facts_chars", "unmentioned_files", "manual_checks", "approval",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -2192,13 +2193,50 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
             raise ValueError(f"Job {key} and its base_from job {source} must use the same Git repository.")
 
 
-JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream")
+JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
+                      "approval_timeout_minutes")
+MANUAL_CHECKS_PER_STEP = 20
+MANUAL_CHECK_CHARS = 500
+DEFAULT_APPROVAL_MINUTES = 60
+MAX_APPROVAL_MINUTES = 1440
 
 
 class JobsSpec(NamedTuple):
     steps: list[dict[str, Any]]
     strict_gates: bool | None
     recheck_upstream: bool
+    manual_checks: dict[str, list[str]] = {}
+    approve_before: tuple[str, ...] = ()
+    approval_timeout_minutes: int = DEFAULT_APPROVAL_MINUTES
+
+
+def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
+    """Checks that only a person can do. The runner never runs them or marks them as passed."""
+    if not isinstance(value, dict) or not value:
+        raise ValueError("manual_checks must be an object that maps step IDs to lists of checks.")
+    checks: dict[str, list[str]] = {}
+    for step, listed in value.items():
+        if step not in graph:
+            raise ValueError(f"manual_checks names an unknown step: {step}.")
+        if (not isinstance(listed, list) or not listed or len(listed) > MANUAL_CHECKS_PER_STEP
+                or not all(isinstance(text, str) and text.strip() and len(text) <= MANUAL_CHECK_CHARS
+                           and text.isprintable() for text in listed)):
+            raise ValueError(f"manual_checks of {step} must be a list of 1 to {MANUAL_CHECKS_PER_STEP} one-line "
+                             f"checks, each with 1 to {MANUAL_CHECK_CHARS} characters.")
+        checks[step] = list(dict.fromkeys(text.strip() for text in listed))
+    return checks
+
+
+def parse_approvals(value: object, graph: dict[str, list[str]]) -> tuple[str, ...]:
+    if not isinstance(value, list) or not value or not all(isinstance(step, str) for step in value):
+        raise ValueError("approve_before must be a non-empty list of step IDs.")
+    for step in value:
+        if step not in graph:
+            raise ValueError(f"approve_before names an unknown step: {step}.")
+        if not graph[step]:
+            raise ValueError(f"Step {step} in approve_before needs depends_on, because the approval is for the "
+                             "results of its prerequisites.")
+    return tuple(dict.fromkeys(value))
 
 
 def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
@@ -2215,7 +2253,9 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     data = json.loads(raw)
     strict_gates: bool | None = None
     recheck_upstream = False
-    # Runners before 1.7.0 reject the object form, so they cannot run a workflow without its gates.
+    options: dict[str, Any] = {}
+    # Runners before 1.7.0 reject the object form, and 1.7.0 and later reject fields that they do not know.
+    # So no runner can run a workflow without its gates, manual checks or approvals.
     if isinstance(data, dict):
         if data.keys() - set(JOBS_OBJECT_FIELDS) or "jobs" not in data:
             raise ValueError("A jobs object can only have these fields: " + ", ".join(JOBS_OBJECT_FIELDS)
@@ -2228,6 +2268,8 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             if type(data["recheck_upstream"]) is not bool:
                 raise ValueError("recheck_upstream must be true or false.")
             recheck_upstream = data["recheck_upstream"]
+        options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes")
+                   if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
@@ -2249,10 +2291,35 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             )
     if recheck_upstream or any("base_from" in item or "verify" in item for item in data):
         check_base_jobs(data, args, recheck_upstream=recheck_upstream)
-    return JobsSpec(data, strict_gates, recheck_upstream)
+    if not options:
+        return JobsSpec(data, strict_gates, recheck_upstream)
+    graph = dependencies(data)
+    manual = parse_manual_checks(options["manual_checks"], graph) if "manual_checks" in options else {}
+    approvals = parse_approvals(options["approve_before"], graph) if "approve_before" in options else ()
+    minutes = options.get("approval_timeout_minutes", DEFAULT_APPROVAL_MINUTES)
+    if "approval_timeout_minutes" in options:
+        if not approvals:
+            raise ValueError("approval_timeout_minutes needs approve_before.")
+        if type(minutes) is not int or not 1 <= minutes <= MAX_APPROVAL_MINUTES:
+            raise ValueError(f"approval_timeout_minutes must be an integer from 1 to {MAX_APPROVAL_MINUTES}.")
+    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
+SECONDS_PER_MINUTE = 60
+APPROVAL_POLL_SECONDS = 1.0
+
+
+def manual_report(plans: list[dict[str, Any]], statuses: dict[int, str] | None = None) -> list[dict[str, Any]]:
+    """The checks that the user must do before integration. Relay never runs them or marks them as passed."""
+    report = []
+    for plan in plans:
+        if plan["manual_checks"]:
+            item: dict[str, Any] = {"step": plan["step"], "checks": plan["manual_checks"], "run_by_relay": False}
+            if statuses is not None:
+                item["step_status"] = statuses[plan["index"]]
+            report.append(item)
+    return report
 
 
 def verify_in_tree(job: Job, worker: dict, verify: list[str], cwd: Path, timeout: int | None) -> dict:
@@ -2312,6 +2379,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         plans.append(
             {
                 "index": idx,
+                "step": keys[idx],
                 "result_schema": keys[idx] in producing,
                 "base_from": bases.get(keys[idx]),
                 "verify": spec.get("verify"),
@@ -2330,6 +2398,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                     (step, specs[keys.index(step)]["verify"], specs[keys.index(step)].get("timeout", args.timeout))
                     for step in base_chain(bases, keys[idx])
                 ] if jobs_spec.recheck_upstream else [],
+                "manual_checks": jobs_spec.manual_checks.get(keys[idx], []),
+                "approval": keys[idx] in jobs_spec.approve_before,
                 "add_dirs": normalize_str_list(spec.get("add_dirs")),
                 "restricted": bool(spec.get("restricted", False)) or task in REVIEWS,
                 "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2399,7 +2469,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     if jobs_spec.recheck_upstream and not bases:
         print("Warning: recheck_upstream is on, but no step uses base_from.", file=sys.stderr)
     gate_report = {"ungated_steps": gaps, "strict_gates": {"enabled": gates_on, "source": gates_source},
-                   "recheck_upstream": jobs_spec.recheck_upstream}
+                   "recheck_upstream": jobs_spec.recheck_upstream,
+                   "approve_before": list(jobs_spec.approve_before),
+                   "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None}
 
     def execute_plan(plan: dict[str, Any], prompt: str | None = None) -> dict[str, Any]:
         recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
@@ -2454,6 +2526,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["results_from"] = sources[preview["id"]]
             preview["produces_result"] = plan["result_schema"]
             preview["upstream_checks"] = [step for step, _, _ in plan["upstream_verify"]]
+            preview["manual_checks"] = plan["manual_checks"]
+            preview["needs_approval"] = plan["approval"]
             # The facts block is measured at launch. The dry run plans its limit.
             facts_limit = FACTS_LIMIT if plan["base_from"] is not None else 0
             preview["facts_limit_chars"] = facts_limit
@@ -2465,8 +2539,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
             previews.append(preview)
-        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report, "jobs": previews},
-                         indent=2))
+        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report,
+                          "manual_checks": manual_report(plans), "jobs": previews}, indent=2))
         return 0
 
     out_dir: Path | None = None
@@ -2499,6 +2573,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                      upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
         if "facts_chars" in job.data:
             entry.update(facts_chars=job.data["facts_chars"], unmentioned_files=job.data["unmentioned_files"])
+        for field in ("manual_checks", "approval"):
+            if field in job.data:
+                entry[field] = job.data[field]
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
@@ -2531,8 +2608,42 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         return finish_step(plan["job"], entry)
 
     def guarded_run(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
+        # The wait comes before the workspace queue, so a waiting step does not block an editor.
+        if plan["approval"]:
+            reason = await_approval(plan)
+            if reason is not None:
+                return on_skip(plan, reason, [] if reason == "cancelled" else graph[plan["job"].data["step_id"]])
         with plan.get("queue", nullcontext()):
             return run_queued(plan, results)
+
+    def await_approval(plan: dict[str, Any]) -> str | None:
+        """Wait until the user approves the results of the step's prerequisites. A stop reason ends the wait."""
+        job = plan["job"]
+        step = job.data["step_id"]
+        minutes = jobs_spec.approval_timeout_minutes
+        approval: dict[str, Any] = {
+            "for": graph[step], "requested_at": datetime.now(timezone.utc).isoformat(), "timeout_minutes": minutes,
+            "checklist": [{"step": dep, "manual_checks": plans_by_step[dep]["manual_checks"]} for dep in graph[step]],
+        }
+        job.update(AWAITING_STEP_APPROVAL, approval=approval)
+        script = Path(__file__).resolve()
+        print(f"Step {step} waits for your approval of {', '.join(graph[step])} ({minutes} min). Approve: "
+              f"python3 {script} approve-step {job.key}. Reject: python3 {script} reject-step {job.key} "
+              "--reason TEXT.", file=sys.stderr, flush=True)
+        deadline = time.monotonic() + minutes * SECONDS_PER_MINUTE
+        while True:
+            decision = job.step_decision()
+            if decision is not None:
+                break
+            if job.stop_reason() == "cancelled":
+                return "cancelled"
+            if time.monotonic() >= deadline:
+                job.update(AWAITING_STEP_APPROVAL, approval={**approval, "decision": "timed_out"})
+                return "approval_timeout"
+            time.sleep(APPROVAL_POLL_SECONDS)
+        decided_at = decision.pop("at", None)
+        job.update("planned", approval={**approval, **decision, "decided_at": decided_at})
+        return None if decision["decision"] == "approved" else "approval_rejected"
 
     def verify_step(job: Job, entry: dict[str, Any], verify: list[str], timeout: int) -> str | None:
         tree = Path(entry["cwd"])
@@ -2749,6 +2860,10 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
             if plan["base_from"] is not None:
                 job.data.update(base_from=plan["base_from"], facts_chars=0, unmentioned_files=None)
+            if plan["manual_checks"]:
+                job.data["manual_checks"] = plan["manual_checks"]
+            if plan["approval"]:
+                job.data["approval"] = {"for": graph[key], "timeout_minutes": jobs_spec.approval_timeout_minutes}
             if plan["result_schema"]:
                 plan["result_sink"] = {}
             stacks[job.key] = controller.enter_context(ExitStack())
@@ -2853,6 +2968,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         "usage_totals": _agg_usage(results),
         "duration_sec": round(time.monotonic() - started, 3),
         **gate_report,
+        "manual_checks": manual_report(plans, {row["index"]: row["status"] for row in results}),
         "jobs": [compact_result(job) for job in results] if args.compact else results,
     }
     print(json.dumps(summary, indent=2))
@@ -3292,7 +3408,7 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         return cmd_dispatch(continuation)
     last = None
     while True:
-        job = control(args.job_id, args.subcommand)
+        job = control(args.job_id, args.subcommand, reason=getattr(args, "reason", None))
         if args.subcommand == "explain":
             print(json.dumps({key: job.get(key) for key in (
                 "job_id", "task", "host_provider", "allowed_providers", "selection", "plan",
@@ -3963,11 +4079,16 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_route.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS)
     p_route.set_defaults(func=cmd_route)
 
-    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain"):
-        command = sub.add_parser(action, help=f"{action.capitalize()} local foreground jobs.")
+    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain",
+                   *STEP_DECISIONS):
+        help_text = {"approve-step": "Let a workflow step that awaits approval start.",
+                     "reject-step": "Skip a workflow step that awaits approval, with a reason."}
+        command = sub.add_parser(action, help=help_text.get(action, f"{action.capitalize()} local foreground jobs."))
         command.set_defaults(func=cmd_jobs)
         if action != "jobs":
             command.add_argument("job_id")
+        if action == "reject-step":
+            command.add_argument("--reason", required=True, help="One line that says why the step must not start.")
         if action in ("recover", "retry"):
             command.add_argument("--verify-json", required=True)
             command.add_argument("--prompt")

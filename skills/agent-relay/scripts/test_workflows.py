@@ -8,6 +8,7 @@ import re
 import shlex
 import subprocess
 import sys
+import time
 from threading import Thread
 from unittest.mock import patch
 
@@ -16,7 +17,7 @@ from dashboard_commands import CommandPanel, FormParser
 import orchestrator_job as oj
 import orchestrator_settings as settings
 import runtime_state
-from job_state import Job, lock as job_lock
+from job_state import Job, job_path, lock as job_lock
 from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
@@ -828,6 +829,145 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(report["succeeded"], 2)
         self.assertEqual(report["jobs"][1].get("upstream_checks", []), [])
 
+    def test_manual_checks_are_listed_as_not_run(self) -> None:
+        jobs = {"manual_checks": {"a": [" Open /login and see the banner ", "Open /login and see the banner",
+                                        "Ask design to sign off"]}}
+        expected = {"step": "a", "checks": ["Open /login and see the banner", "Ask design to sign off"],
+                    "run_by_relay": False}
+        report, _ = self.run_steps([{"id": "a"}, {"id": "b"}], "--dry-run", jobs=jobs)
+        self.assertEqual(report["manual_checks"], [expected])
+        self.assertEqual(report["jobs"][0]["manual_checks"], expected["checks"])
+        self.assertEqual(report["jobs"][1]["manual_checks"], [])
+        self.install_workflow_worker({})
+        report, _ = self.run_steps([{"id": "a"}, {"id": "b"}], jobs=jobs)
+        row = report["jobs"][0]
+        self.assertEqual(report["manual_checks"], [{**expected, "step_status": row["status"]}])
+        self.assertEqual(row["manual_checks"], expected["checks"])
+        self.assertEqual(oj.load_job(row["job_id"])["manual_checks"], expected["checks"])
+        self.assertNotIn("manual_checks", oj.load_job(report["jobs"][1]["job_id"]))
+        report, _ = self.run_steps([{"id": "a"}], "--dry-run")
+        self.assertEqual(report["manual_checks"], [])
+
+    def test_manual_checks_reject_bad_values_before_launch(self) -> None:
+        for value in ([], {}, {"x": ["Open the page"]}, {"a": "Open the page"}, {"a": []}, {"a": ["  "]},
+                      {"a": [3]}, {"a": ["two\nlines"]}, {"a": ["x" * 501]}, {"a": ["check"] * 21}):
+            with self.subTest(value=value):
+                _, err = self.run_steps([{"id": "a"}], "--dry-run", jobs={"manual_checks": value}, expected=2)
+                self.assertIn("manual_checks", err)
+
+    def test_approval_fields_are_validated_before_launch(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}]
+        for jobs in ({"approve_before": []}, {"approve_before": "b"}, {"approve_before": ["x"]},
+                     {"approve_before": ["a"]}, {"approve_before": [1]},
+                     {"approve_before": ["b"], "approval_timeout_minutes": 0},
+                     {"approve_before": ["b"], "approval_timeout_minutes": 1441},
+                     {"approve_before": ["b"], "approval_timeout_minutes": "5"},
+                     {"approve_before": ["b"], "approval_timeout_minutes": True},
+                     {"approval_timeout_minutes": 5}):
+            with self.subTest(jobs=jobs):
+                _, err = self.run_steps(specs, "--dry-run", jobs=jobs, expected=2)
+                self.assertRegex(err, "approve_before|approval_timeout_minutes|depends_on")
+        report, _ = self.run_steps(specs, "--dry-run", jobs={"approve_before": ["b"]})
+        self.assertEqual((report["approve_before"], report["approval_timeout_minutes"]), (["b"], 60))
+        self.assertEqual([job["needs_approval"] for job in report["jobs"]], [False, True])
+        report, _ = self.run_steps(specs, "--dry-run")
+        self.assertEqual((report["approve_before"], report["approval_timeout_minutes"]), ([], None))
+
+    def decide_when_waiting(self, step: str, action: str, reason: str | None = None) -> Thread:
+        """Approve or reject the step from another thread, as a user in another terminal would."""
+        def decide() -> None:
+            for _ in range(2000):
+                for path in (self.cache / "jobs").glob("*.json"):
+                    record = json.loads(path.read_text())
+                    if record.get("step_id") == step and record["status"] == "awaiting_step_approval":
+                        oj.control(record["job_id"], action, reason=reason)
+                        return
+                time.sleep(0.005)
+        thread = Thread(target=decide)
+        thread.start()
+        return thread
+
+    def test_approved_step_starts_after_the_decision(self) -> None:
+        self.install_workflow_worker({})
+        jobs = {"approve_before": ["b"], "manual_checks": {"a": ["Open the page"]}}
+        with patch.object(oj, "APPROVAL_POLL_SECONDS", 0.01):
+            thread = self.decide_when_waiting("b", "approve-step")
+            report, err = self.run_steps([{"id": "a"}, {"id": "b", "depends_on": ["a"]}], jobs=jobs)
+            thread.join()
+        b = report["jobs"][1]
+        self.assertTrue(b["ok"], b)
+        self.assertEqual(b["approval"]["decision"], "approved")
+        self.assertEqual(b["approval"]["source"], "cli")
+        self.assertEqual(b["approval"]["checklist"], [{"step": "a", "manual_checks": ["Open the page"]}])
+        self.assertIn("Step b waits for your approval of a", err)
+        record = oj.load_job(b["job_id"])
+        self.assertIn("awaiting_step_approval", [event["status"] for event in record["activity"]])
+        self.assertFalse(job_path(b["job_id"]).with_suffix(".approval").exists())
+
+    def test_rejected_step_is_skipped_with_the_reason(self) -> None:
+        self.install_workflow_worker({})
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]}]
+        with patch.object(oj, "APPROVAL_POLL_SECONDS", 0.01):
+            thread = self.decide_when_waiting("b", "reject-step", reason="The diff touches billing")
+            report, _ = self.run_steps(specs, jobs={"approve_before": ["b"]}, expected=1)
+            thread.join()
+        a, b, c = report["jobs"]
+        self.assertTrue(a["ok"])
+        self.assertEqual((b["status"], b["stop_reason"], b["blocked_by"]), ("skipped", "approval_rejected", ["a"]))
+        self.assertEqual(b["approval"]["reason"], "The diff touches billing")
+        self.assertIsNone(b["returncode"])
+        self.assertEqual(c["stop_reason"], "prerequisite_failed")
+        self.assertEqual(oj.load_job(b["job_id"])["approval"]["decision"], "rejected")
+
+    def test_approval_wait_ends_at_the_timeout(self) -> None:
+        self.install_workflow_worker({})
+        jobs = {"approve_before": ["b"], "approval_timeout_minutes": 1}
+        with patch.object(oj, "APPROVAL_POLL_SECONDS", 0.01), patch.object(oj, "SECONDS_PER_MINUTE", 0.05):
+            report, _ = self.run_steps([{"id": "a"}, {"id": "b", "depends_on": ["a"]}], jobs=jobs, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["status"], b["stop_reason"]), ("skipped", "approval_timeout"))
+        self.assertEqual(b["approval"]["decision"], "timed_out")
+
+    def test_cancel_ends_the_approval_wait(self) -> None:
+        self.install_workflow_worker({})
+        with patch.object(oj, "APPROVAL_POLL_SECONDS", 0.01):
+            thread = self.decide_when_waiting("b", "cancel")
+            report, _ = self.run_steps([{"id": "a"}, {"id": "b", "depends_on": ["a"]}],
+                                       jobs={"approve_before": ["b"]}, expected=1)
+            thread.join()
+        self.assertEqual(report["jobs"][1]["status"], "cancelled")
+
+    def test_step_decisions_need_a_waiting_step_and_one_decision(self) -> None:
+        job = Job(task="parallel", step_id="b")
+        job.update("completed")
+        with self.assertRaisesRegex(ValueError, "awaits approval"):
+            oj.control(job.key, "approve-step")
+        with job.track():
+            job.update("awaiting_step_approval")
+            with self.assertRaisesRegex(ValueError, "reason"):
+                oj.control(job.key, "reject-step", reason="  ")
+            with self.assertRaisesRegex(ValueError, "reason"):
+                oj.control(job.key, "reject-step", reason="two\nlines")
+            self.assertEqual(oj.control(job.key, "approve-step", source="dashboard")["step_decision"], "approved")
+            with self.assertRaisesRegex(ValueError, "already recorded"):
+                oj.control(job.key, "reject-step", reason="late")
+            self.assertEqual(job.step_decision()["source"], "dashboard")
+            job.path.with_suffix(".approval").write_text('{"decision": "maybe"}')
+            self.assertEqual(job.step_decision()["decision"], "rejected")
+            job.path.with_suffix(".approval").write_text("{")
+            self.assertEqual(job.step_decision()["decision"], "rejected")
+            job.update("completed")
+        self.assertFalse(job.path.with_suffix(".approval").exists())
+
+    def test_step_decision_commands(self) -> None:
+        job = Job(task="parallel", step_id="b")
+        with job.track():
+            job.update("awaiting_step_approval")
+            result = self.cli("reject-step", job.key, "--reason", "Not now")
+            self.assertEqual(result["step_decision"], "rejected")
+            self.assertEqual(job.step_decision()["reason"], "Not now")
+            job.update("completed")
+
     def test_recheck_upstream_without_base_from_warns(self) -> None:
         self.install_workflow_worker({})
         _, err = self.run_steps([{"id": "a"}, {"id": "b"}], jobs={"recheck_upstream": True})
@@ -1597,6 +1737,32 @@ class WorkflowTests(test_execution.ExecutionFixture):
         page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
         self.assertIn("['Earlier checks', upstreamChecks(job.upstream_checks)]", page)
 
+    def test_dashboards_show_step_approval_and_manual_checks(self) -> None:
+        job = Job(task="parallel", workflow_id="0123456789abcdef" * 2, step_id="b", depends_on=["a"],
+                  manual_checks=["Open the page", 3],
+                  approval={"for": ["a", 2], "decision": "rejected", "source": "cli", "reason": "Wrong file",
+                            "timeout_minutes": "60", "checklist": [{"step": "a", "manual_checks": "x"}, "bad"]})
+        job.update("skipped", stop_reason="approval_rejected")
+        detail = dashboard.snapshot(5, {}, live=True, selected=job.key)["detail"]
+        self.assertEqual(detail["manual_checks"], ["Open the page"])
+        self.assertEqual(detail["approval"], {"for": ["a"], "decision": "rejected", "source": "cli",
+                                              "reason": "Wrong file", "checklist": [{"step": "a", "manual_checks": []}]})
+        broken = Job(task="parallel", step_id="c", approval="yes", manual_checks="Open")
+        broken.update("skipped")
+        detail = dashboard.snapshot(5, {}, live=True, selected=broken.key)["detail"]
+        self.assertNotIn("approval", detail)
+        self.assertNotIn("manual_checks", detail)
+        report = dashboard.html_report(dashboard.snapshot(5, {}))
+        self.assertNotIn("Wrong file", report)
+        self.assertNotIn("Open the page", report)
+        waiting = Job(task="parallel", step_id="d")
+        with waiting.track():
+            waiting.update("awaiting_step_approval")
+            view = dashboard.snapshot(5, {})
+            self.assertEqual(view["counts"]["Active"], 1)
+            self.assertIn("Waits for step approval", dashboard.html_report(view))
+            waiting.update("skipped")
+
     def test_dashboards_skip_malformed_upstream_checks(self) -> None:
         for value in ("Build passed", 3, [None, "x", {"step": 1, "passed": True}, {"step": "A", "passed": "yes"},
                                           {"step": "B", "passed": False, "exit_code": "1", "check_seconds": -2}]):
@@ -1764,13 +1930,30 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertEqual(oj.load_job(job.key)["status"], "awaiting_acceptance")
                 self.assertEqual(send("/api/job-action", {"job_id": "../fixture", "action": "accept"})[0], 400)
                 self.assertEqual(send("/api/job-action", action), (200, {
-                    "job_id": job.key, "status": "completed", "cancel_requested": False,
+                    "job_id": job.key, "status": "completed", "cancel_requested": False, "step_decision": None,
                 }))
                 self.assertEqual(send("/api/job-action", {**action, "action": "reject"})[0], 409)
                 with Job(task="coding").track() as active:
                     response = send("/api/job-action", {"job_id": active.key, "action": "cancel"})
                     self.assertTrue(response[1]["cancel_requested"])
                     self.assertEqual(active.stop_reason(), "cancelled")
+                with Job(task="parallel", step_id="b").track() as waiting:
+                    waiting.update("awaiting_step_approval", approval={"for": ["a"], "timeout_minutes": 60,
+                                                                       "checklist": [{"step": "a", "manual_checks": ["Look"]}]})
+                    status, error = send("/api/job-action", {"job_id": waiting.key, "action": "reject-step"})
+                    self.assertEqual(status, 409)
+                    self.assertIn("one-line reason", error["error"])
+                    status, result = send("/api/job-action", {"job_id": waiting.key, "action": "reject-step",
+                                                              "reason": "Wrong file"})
+                    self.assertEqual((status, result["step_decision"]), (200, "rejected"))
+                    self.assertEqual(waiting.step_decision()["source"], "dashboard")
+                    status, error = send("/api/job-action", {"job_id": waiting.key, "action": "approve-step"})
+                    self.assertEqual(status, 409)
+                    self.assertIn("already recorded", error["error"])
+                    detail = dashboard.snapshot(5, {}, live=True, selected=waiting.key)["detail"]
+                    self.assertEqual(detail["approval"]["checklist"], [{"step": "a", "manual_checks": ["Look"]}])
+                    waiting.update("skipped")
+                self.assertEqual(send("/api/job-action", {"job_id": job.key, "action": "approve-step"})[0], 409)
 
                 route = {"command": "route", "values": {"--task-type": "coding"}}
                 self.assertEqual(send("/api/commands", {**route, "operation": "run"})[0], 400)

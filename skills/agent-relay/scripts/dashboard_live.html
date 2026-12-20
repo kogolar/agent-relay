@@ -446,9 +446,10 @@ const connection = byId('connection');
 const groupButtons = [...document.querySelectorAll('[data-group]')];
 const requestToken = document.querySelector('meta[name=dashboard-token]').content;
 const jobIdPattern = /^[a-f0-9]{32}$/;
+const activeStatuses = ['planned','running','verifying','retry_pending','awaiting_step_approval'];
 const statusNames = {
  planned:'Planned', running:'Running', verifying:'Verifying', retry_pending:'Retry pending',
- awaiting_acceptance:'Needs review', completed:'Approved', rejected:'Rejected',
+ awaiting_step_approval:'Waits for step approval', awaiting_acceptance:'Needs review', completed:'Approved', rejected:'Rejected',
  waiting_for_approval:'Waiting for approval', authentication_required:'Sign-in required',
  quota_blocked:'Quota blocked', budget_blocked:'Budget blocked', timed_out:'Timed out'
 };
@@ -620,7 +621,15 @@ function workflowFacts(job, jobsByStep) {
   ['Result', job.result_status && label(job.result_status)], ['Upstream size', upstreamSize],
   ['Blocked by', workflowStepLinks(job.blocked_by, jobsByStep)],
   ['Earlier checks', upstreamChecks(job.upstream_checks)],
+  ['Manual checks (not run by Relay)', job.manual_checks],
+  ['Approval', approvalText(job.approval)],
  ]);
+}
+function approvalText(approval) {
+ if (!approval) return undefined;
+ const state = approval.decision ? label(approval.decision) : 'Needed';
+ return [state, approval.source && 'by ' + approval.source, approval.reason,
+  Number.isInteger(approval.timeout_minutes) && 'timeout ' + approval.timeout_minutes + ' min'].filter(Boolean).join(' · ');
 }
 function upstreamChecks(checks) {
  if (!Array.isArray(checks)) return undefined;
@@ -645,7 +654,7 @@ function drawDetail(job) {
   detailPanel.replaceChildren(node('p', selected ? 'This job record is unavailable.' : 'Select a job to inspect its activity, attempts, and decisions.', 'empty'));
   return;
  }
- const active = ['planned','running','verifying','retry_pending'].includes(job.status);
+ const active = activeStatuses.includes(job.status);
  const header = node('div', undefined, 'detail-top');
  header.append(pill(job.status, active), node('h2', label(job.task)),
   node('p', job.job_id, 'mono muted'));
@@ -653,6 +662,12 @@ function drawDetail(job) {
  if (job.status === 'awaiting_acceptance') {
   header.append(node('p', 'The worker has finished. These buttons only record your review.', 'muted'));
   actions.append(actionButton('Record approval', 'accept', job, 'primary'), actionButton('Record rejection', 'reject', job));
+ } else if (job.status === 'awaiting_step_approval' && !job.cancel_requested) {
+  header.append(node('p', 'This step waits for your decision. Look at the results of ' +
+   (job.approval?.for?.join(', ') || 'its prerequisites') + ' and do the checks below before you approve.', 'muted'));
+  if (job.approval?.checklist?.some(item => item.manual_checks.length)) header.append(approvalChecklist(job.approval.checklist));
+  actions.append(actionButton('Approve step', 'approve-step', job, 'primary'), actionButton('Reject step', 'reject-step', job),
+   actionButton('Request cancellation', 'cancel', job));
  } else if (active && !job.cancel_requested) {
   actions.append(actionButton('Request cancellation', 'cancel', job));
  } else if (job.cancel_requested) {
@@ -752,7 +767,7 @@ function textBlock(value, truncated, short = false) {
 function missingText(job, part) {
  if (job.record_job_text === false) return 'Saving prompts and answers was off for this job.';
  if (job.record_job_text === undefined) return 'This job ran before Relay saved prompts and answers.';
- if (part === 'answer' && ['planned','running','verifying','retry_pending'].includes(job.status))
+ if (part === 'answer' && activeStatuses.includes(job.status))
   return 'The worker has not finished yet.';
  return part === 'prompt' ? 'No prompt was saved for this job.' : 'The worker gave no final answer.';
 }
@@ -850,21 +865,44 @@ function renderHandoff(packet) {
   recordTable(packet.suggested_fallbacks, ['provider','model','effort','available']));
  return box;
 }
+const jobActionPrompts = {
+ cancel: 'Request cancellation of this job?',
+ accept: 'Record approval of this result? The worker stays stopped, and files stay as they are.',
+ reject: 'Record rejection of this result? The worker stays stopped, and files stay as they are.',
+ 'approve-step': 'Approve this step? The runner starts it with the results of its prerequisites. Relay does not run your manual checks.',
+};
+function approvalChecklist(checklist) {
+ const box = node('div');
+ for (const item of checklist) {
+  if (!item.manual_checks.length) continue;
+  box.append(node('h3', 'Manual checks of ' + item.step + ' (not run by Relay)'));
+  const list = node('ul');
+  for (const check of item.manual_checks) list.append(node('li', check));
+  box.append(list);
+ }
+ return box;
+}
 function actionButton(title, action, job, className) {
  const button = node('button', title, className);
  button.type = 'button';
  button.disabled = pendingJob;
  button.addEventListener('click', async () => {
-  const prompt = action === 'cancel' ? 'Request cancellation of this job?' :
-   (action === 'accept' ? 'Record approval of this result? The worker stays stopped, and files stay as they are.' :
-    'Record rejection of this result? The worker stays stopped, and files stay as they are.');
-  if (pendingJob || !window.confirm(prompt)) return;
+  if (pendingJob) return;
+  const payload = {job_id:job.job_id, action};
+  if (action === 'reject-step') {
+   const reason = window.prompt('Why must this step not start? The step is skipped, and the reason goes into its record.');
+   if (!reason?.trim()) return;
+   payload.reason = reason;
+  } else if (!window.confirm(jobActionPrompts[action])) return;
   pendingJob = true;
   for (const control of button.parentElement.querySelectorAll('button')) control.disabled = true;
   const feedback = byId('job-feedback');
   try {
-   const result = await post('/api/job-action', {job_id:job.job_id, action});
-   feedback.textContent = result.cancel_requested ? 'Cancellation requested.' : label(result.status) + ' result recorded.';
+   const result = await post('/api/job-action', payload);
+   feedback.textContent = result.cancel_requested ? 'Cancellation requested.' :
+    result.step_decision === 'approved' ? 'Approval recorded. The runner starts the step.' :
+    result.step_decision === 'rejected' ? 'Rejection recorded. The runner skips the step.' :
+    label(result.status) + ' result recorded.';
   } catch (error) {
    feedback.textContent = error.message;
   } finally {

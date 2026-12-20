@@ -11,7 +11,7 @@ const {
 } = require('./runner');
 const model = require('./model');
 
-const { ACTIVE, JOB_ID, jobTitle, label, verification } = model;
+const { ACTIVE, AWAITING_STEP_APPROVAL, JOB_ID, jobTitle, label, verification } = model;
 const SETTINGS = 'agentRelay';
 const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 const VERIFIER_FILES = ['package.json', 'Makefile', 'pubspec.yaml'];
@@ -397,7 +397,8 @@ function treeItem(element) {
             job.started_at ? `Started ${job.started_at}` : '',
         ].filter(Boolean).join('\n');
         item.iconPath = themeIcon(model.statusIcon(job));
-        item.contextValue = ACTIVE.has(job.status) ? 'job.active' : 'job.finished';
+        item.contextValue = job.status === AWAITING_STEP_APPROVAL ? 'job.active.approval'
+            : ACTIVE.has(job.status) ? 'job.active' : 'job.finished';
         return item;
     }
     if (element.kind === 'attempt') {
@@ -841,6 +842,12 @@ function activate(context) {
             await refresh();
             void vscode.window.showInformationMessage(`Cancellation requested for ${jobTitle(job)}.`);
         },
+        async approveStep(item) {
+            await decideStep(item, 'approve-step');
+        },
+        async rejectStep(item) {
+            await decideStep(item, 'reject-step');
+        },
         async dashboard() {
             const runner = await runnerConfig();
             if (!dashboard) {
@@ -854,6 +861,46 @@ function activate(context) {
             }
         },
     };
+    /** Approve or reject a workflow step that waits. The runner, not the extension, starts or skips it. */
+    async function decideStep(item, action) {
+        let id = selectedJobId(item);
+        if (!id) {
+            const choices = jobs.filter(job => job.status === AWAITING_STEP_APPROVAL)
+                .map(job => ({ label: jobTitle(job), description: label(job.status), id: job.job_id }));
+            if (!choices.length) {
+                await vscode.window.showInformationMessage('No workflow step waits for approval.');
+                return;
+            }
+            id = (await vscode.window.showQuickPick(choices, { placeHolder: 'Select a step that waits for approval' }))?.id;
+        }
+        if (!id) return;
+        const runner = await runnerConfig();
+        const job = await readJob(runner, id);
+        if (job.status !== AWAITING_STEP_APPROVAL) {
+            await refresh();
+            throw new Error('This step no longer waits for approval.');
+        }
+        const args = [action, id];
+        if (action === 'reject-step') {
+            const reason = await vscode.window.showInputBox({
+                title: `Reject ${jobTitle(job)}`, prompt: 'Why must this step not start? The reason goes into its record.',
+                validateInput: value => value.trim() && value.length <= 500 ? undefined : 'Give one line with 1 to 500 characters.',
+            });
+            if (!reason) return;
+            args.push('--reason', reason);
+        } else {
+            const checks = model.workflowFacts(job).filter(fact => fact.startsWith('Check before approval'));
+            const detail = checks.length ? `Relay does not run these checks:\n${checks.join('\n')}`
+                : 'The runner starts the step with the results of its prerequisites.';
+            const approve = 'Approve Step';
+            if (await vscode.window.showWarningMessage(`Approve ${jobTitle(job)}?`, { modal: true, detail }, approve) !== approve) return;
+        }
+        const { code, data } = await run(runner, args);
+        if (code !== 0 || !data?.step_decision) throw new Error('Check the current job status.');
+        await refresh();
+        void vscode.window.showInformationMessage(`${label(data.step_decision)} recorded for ${jobTitle(job)}.`);
+    }
+
     for (const [id, handler] of Object.entries(commands)) {
         context.subscriptions.push(vscode.commands.registerCommand(`${SETTINGS}.${id}`, async (...args) => {
             try {

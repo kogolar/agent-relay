@@ -142,6 +142,23 @@ test('workflow facts skip malformed earlier checks', () => {
     ] })), ['Earlier check b: failed']);
 });
 
+test('a step that waits for approval has its own icon and stays active', () => {
+    assert.deepEqual(model.statusIcon(job({ status: 'awaiting_step_approval' })),
+        { icon: 'question', color: 'testing.iconQueued' });
+    assert.ok(model.ACTIVE.has(model.AWAITING_STEP_APPROVAL));
+});
+
+test('workflow facts show manual checks and the approval', () => {
+    assert.deepEqual(model.workflowFacts(job({
+        manual_checks: ['Open the page', 3],
+        approval: { for: ['a'], decision: 'rejected', source: 'cli', reason: 'Wrong file',
+            checklist: [{ step: 'a', manual_checks: ['Look at the diff'] }, { step: 2 }, null] },
+    })), ['Manual check (not run by Relay): Open the page', 'Approval: rejected by cli: Wrong file',
+        'Check before approval (a): Look at the diff']);
+    assert.deepEqual(model.workflowFacts(job({ approval: { for: ['a'] } })), ['Approval: needed']);
+    for (const approval of ['yes', [], null, 3]) assert.deepEqual(model.workflowFacts(job({ approval })), []);
+});
+
 test('workflow facts ignore malformed fields', () => {
     assert.deepEqual(model.workflowFacts(job({
         workflow_id: 1,

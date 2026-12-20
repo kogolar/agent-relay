@@ -5,7 +5,8 @@
 
 const path = require('node:path');
 
-const ACTIVE = new Set(['planned', 'running', 'verifying', 'retry_pending']);
+const AWAITING_STEP_APPROVAL = 'awaiting_step_approval';
+const ACTIVE = new Set(['planned', 'running', 'verifying', 'retry_pending', AWAITING_STEP_APPROVAL]);
 const JOB_ID = /^[a-f0-9]{32}$/;
 const PROVIDERS = ['claude', 'codex', 'gemini'];
 const EFFORTS = ['medium', 'high', 'xhigh', 'max'];
@@ -25,7 +26,8 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
- *   input_commit?: string, snapshot_commit?: string, upstream_checks?: unknown }} Job
+ *   input_commit?: string, snapshot_commit?: string, upstream_checks?: unknown, manual_checks?: unknown,
+ *   approval?: unknown }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
@@ -85,6 +87,28 @@ function upstreamCheckFacts(checks) {
     });
 }
 
+/** @param {unknown} value @returns {string[]} */
+function textList(value) {
+    return Array.isArray(value) ? value.filter(item => typeof item === 'string' && item) : [];
+}
+
+/**
+ * The approval wait of a workflow step and its checklist. Fields of the wrong type give no line.
+ * @param {any} approval @returns {string[]}
+ */
+function approvalFacts(approval) {
+    if (!approval || typeof approval !== 'object' || Array.isArray(approval)) return [];
+    const decision = typeof approval.decision === 'string' && approval.decision ? label(approval.decision) : 'needed';
+    const by = typeof approval.source === 'string' && approval.source ? ` by ${approval.source}` : '';
+    const why = typeof approval.reason === 'string' && approval.reason ? `: ${approval.reason}` : '';
+    const facts = [`Approval: ${decision}${by}${why}`];
+    for (const item of Array.isArray(approval.checklist) ? approval.checklist : []) {
+        if (!item || typeof item.step !== 'string' || !item.step) continue;
+        for (const check of textList(item.manual_checks)) facts.push(`Check before approval (${item.step}): ${check}`);
+    }
+    return facts;
+}
+
 /** @param {Job} job @returns {string[]} */
 function workflowFacts(job) {
     const facts = [];
@@ -108,6 +132,8 @@ function workflowFacts(job) {
         if (typeof value === 'string' && COMMIT_ID.test(value)) facts.push(`${title}: ${value}`);
     }
     facts.push(...upstreamCheckFacts(job.upstream_checks));
+    for (const check of textList(job.manual_checks)) facts.push(`Manual check (not run by Relay): ${check}`);
+    facts.push(...approvalFacts(job.approval));
     if (job.status === 'skipped' && typeof job.stop_reason === 'string' && job.stop_reason) {
         const blockers = workflowSteps(job.blocked_by);
         facts.push(`Skipped: ${job.stop_reason}${blockers ? ` (blocked by ${blockers})` : ''}`);
@@ -148,6 +174,7 @@ function validPlan(data, providers) {
  * @param {Job} job @returns {{ icon: string, color?: string }}
  */
 function statusIcon(job) {
+    if (job.status === AWAITING_STEP_APPROVAL) return { icon: 'question', color: 'testing.iconQueued' };
     if (ACTIVE.has(job.status)) return { icon: 'loading~spin' };
     switch (job.status) {
         case 'completed': return { icon: 'pass', color: 'testing.iconPassed' };
@@ -428,7 +455,7 @@ function taskTypeItems(catalog, current) {
 }
 
 module.exports = {
-    ACTIVE, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
+    ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
     formatAttempt, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
     statusIcon, suggestVerifiers, taskTypeItems, validJob, validPlan, verification, workflowFacts,

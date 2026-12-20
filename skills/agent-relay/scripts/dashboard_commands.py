@@ -18,6 +18,7 @@ BROWSER_COMMANDS = {
     "preflight", "route", "plan", "dispatch", "recover", "retry", "capabilities",
     "run", "resume", "review", "skills list", "skills search", "cooldowns list",
     "cooldowns clear", "bg", "unblock", "list", "stop", "accept", "reject", "cancel",
+    "approve-step", "reject-step",
 }
 TERMINAL_OPTIONS = {
     "--add-dir", "--agents", "--context-file", "--extra-arg", "--full-context",
@@ -27,7 +28,8 @@ TERMINAL_OPTIONS = {
 }
 JSON_REPORTS = {"preflight", "route", "plan", "capabilities", "skills list", "skills search",
                 "cooldowns list", "cooldowns clear", "list"}
-JOB_ACTIONS = {"accept", "reject", "cancel"}
+# ADR-0025: the dashboard can approve or reject a waiting workflow step. It still cannot start parallel.
+JOB_ACTIONS = {"accept", "reject", "cancel", "approve-step", "reject-step"}
 MAX_ACTIVE_COMMANDS = 4
 MAX_COMPLETED_COMMANDS = 24
 
