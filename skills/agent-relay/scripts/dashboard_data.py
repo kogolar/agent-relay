@@ -52,7 +52,11 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
                            for candidate in choice.get("candidates", [])],
         })
     attempts = []
-    for attempt in job.get("attempts", []):
+    listed = job.get("attempts")
+    # A hand-edited record can hold other types here.
+    for attempt in listed if isinstance(listed, list) else []:
+        if not isinstance(attempt, dict):
+            continue
         details = {**fields(attempt, ATTEMPT_FIELDS), **cost_estimate(attempt)}
         comparison = attempt.get("comparison")
         if comparison:

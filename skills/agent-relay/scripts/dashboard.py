@@ -35,14 +35,13 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
         group = ("Active" if state in ACTIVE else "For review" if state == "awaiting_acceptance"
                  else "Accepted" if state == "completed" else "Stopped")
         counts[group] += 1
-        provider = job.get("provider", "pending")
-        providers[provider] += 1
-        seconds = job.get("elapsed_seconds", 0)
-        if state in ACTIVE:
-            seconds = (now - datetime.fromisoformat(job["started_at"])).total_seconds()
-        rows.append((job["job_id"], job.get("task", "—"), job.get("model", "—"),
-                     job.get("effort", "—"), state, str(len(job.get("attempts", []))),
-                     f"{max(seconds, 0):.1f}s", job.get("stop_reason") or "—"))
+        provider = job.get("provider")
+        providers[provider if isinstance(provider, str) and provider else "pending"] += 1
+        attempts = job.get("attempts")
+        rows.append((job["job_id"], cell(job.get("task")), cell(job.get("model")),
+                     cell(job.get("effort")), cell(state),
+                     str(len(attempts)) if isinstance(attempts, list) else "—",
+                     elapsed(job, now), cell(job.get("stop_reason"))))
     stamp = now.strftime("%Y-%m-%d %H:%M:%S UTC" if live else "%Y-%m-%d %H:%M UTC")
     view = {"stamp": stamp, "total": len(jobs),
             "counts": {name: counts[name] for name in ("Active", "For review", "Accepted", "Stopped")},
@@ -62,13 +61,38 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
         view["detail"] = {**job_details(job), "activity": activity_events(job)} if job else None
     else:
         view["rows"] = [
-            (*row[:-1], (job.get("workflow_id") or "")[:8] or "—", job.get("step_id") or "—",
-             ", ".join(job.get("depends_on") or []) or "—", job.get("result_status") or "—",
-             (job.get("base_commit") or "")[:12] or "—", (job.get("input_commit") or "")[:12] or "—",
-             (job.get("snapshot_commit") or "")[:12] or "—", row[-1])
+            (*row[:-1], cell(job.get("workflow_id"), 8), cell(job.get("step_id")),
+             cell_list(job.get("depends_on")), cell(job.get("result_status")),
+             cell(job.get("base_commit"), 12), cell(job.get("input_commit"), 12),
+             cell(job.get("snapshot_commit"), 12), row[-1])
             for job, row in zip(jobs, view["rows"])
         ]
     return view
+
+
+# A user can edit the local job records, so a value of the wrong type shows as a dash instead of a crash.
+def cell(value: object, width: int | None = None) -> str:
+    if not isinstance(value, str) or not value:
+        return "—"
+    return value[:width] if width else value
+
+
+def cell_list(value: object) -> str:
+    if not isinstance(value, list):
+        return "—"
+    return ", ".join(item for item in value if isinstance(item, str) and item) or "—"
+
+
+def elapsed(job: dict[str, Any], now: datetime) -> str:
+    seconds = job.get("elapsed_seconds", 0)
+    if job["status"] in ACTIVE:
+        try:
+            seconds = (now - datetime.fromisoformat(job["started_at"])).total_seconds()
+        except (TypeError, ValueError):
+            return "—"
+    if type(seconds) not in (int, float):
+        return "—"
+    return f"{max(seconds, 0):.1f}s"
 
 
 def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:

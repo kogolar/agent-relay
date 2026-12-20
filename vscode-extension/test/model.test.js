@@ -117,6 +117,14 @@ test('workflow facts show the commit IDs', () => {
     })), []);
 });
 
+test('workflow facts ignore negative and unsafe upstream sizes', () => {
+    for (const upstream_chars of [-1, 1.5, Number.MAX_SAFE_INTEGER + 1]) {
+        assert.deepEqual(model.workflowFacts(job({ upstream_chars, upstream_estimated_tokens: 3 })), []);
+    }
+    assert.deepEqual(model.workflowFacts(job({ upstream_chars: 12, upstream_estimated_tokens: -3 })),
+        ['Upstream: 12 characters']);
+});
+
 test('workflow facts ignore malformed fields', () => {
     assert.deepEqual(model.workflowFacts(job({
         workflow_id: 1,

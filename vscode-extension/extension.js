@@ -146,7 +146,7 @@ async function showDetails(job) {
     const changes = model.changeEntries(job).map(change => ({ label: change.file, description: change.code, change }));
     const selected = await vscode.window.showQuickPick([summary, ...facts, ...changes], {
         title: jobTitle(job),
-        placeHolder: facts.length && !changes.length ? 'Review the job details' : 'Select a changed file to see its diff',
+        placeHolder: changes.length ? 'Select a changed file to see its diff' : 'This job has no changed files to open',
     });
     if (selected?.change) await openChange(job, selected.change);
 }

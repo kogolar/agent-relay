@@ -65,6 +65,11 @@ function workflowSteps(steps) {
         ? steps.join(', ') : '';
 }
 
+/** @param {unknown} value @returns {value is number} */
+function isCount(value) {
+    return Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0;
+}
+
 /** @param {Job} job @returns {string[]} */
 function workflowFacts(job) {
     const facts = [];
@@ -77,8 +82,8 @@ function workflowFacts(job) {
     const sources = workflowSteps(job.results_from) || workflowSteps(job.upstream_sources);
     if (sources) facts.push(`Takes results from: ${sources}`);
     if (typeof job.result_status === 'string' && job.result_status) facts.push(`Result: ${job.result_status}`);
-    if (Number.isInteger(job.upstream_chars)) {
-        const estimate = Number.isInteger(job.upstream_estimated_tokens)
+    if (isCount(job.upstream_chars)) {
+        const estimate = isCount(job.upstream_estimated_tokens)
             ? ` (about ${job.upstream_estimated_tokens} tokens, estimate)` : '';
         facts.push(`Upstream: ${job.upstream_chars} characters${estimate}`);
     }

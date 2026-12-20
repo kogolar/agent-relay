@@ -16,7 +16,7 @@ from dashboard_commands import CommandPanel, FormParser
 import orchestrator_job as oj
 import orchestrator_settings as settings
 import runtime_state
-from job_state import Job
+from job_state import Job, lock as job_lock
 from runtime_state import atomic_json
 from performance import benchmark_path, evidence
 from routing import capabilities
@@ -1541,6 +1541,34 @@ class WorkflowTests(test_execution.ExecutionFixture):
         for entry in (live["detail"], live["history"][0]):
             self.assertNotIn("workflow_id", entry)
             self.assertNotIn("step_id", entry)
+
+    def test_dashboards_survive_hand_edited_field_types(self) -> None:
+        job = Job(task=["coding"], model=3, effort=None, workflow_id=12345678, step_id=7,
+                  depends_on="Read<A>", result_status={}, base_commit=1, input_commit=[], snapshot_commit=False,
+                  provider=["claude"])
+        job.update("completed", stop_reason=5)
+        record = json.loads(job.path.read_text())
+        record.update(attempts="many", elapsed_seconds="slow")
+        job.path.write_text(json.dumps(record))
+        running = Job(task="coding", depends_on=["Read<A>", 2, ""])
+        running.update("running")
+        record = json.loads(running.path.read_text())
+        record["started_at"] = "yesterday"
+        running.path.write_text(json.dumps(record))
+
+        # The held lock keeps the record active, so the view reads its started_at.
+        with job_lock(running.path.with_suffix(".lock")):
+            view = dashboard.snapshot(5, {})
+        lines = dashboard.terminal(view).splitlines()
+        row = next(line for line in lines if line.startswith(job.key)).split()
+        self.assertEqual(row[1:], ["—"] * 3 + ["completed"] + ["—"] * 10)
+        running_row = next(line for line in lines if line.startswith(running.key)).split()
+        self.assertEqual(running_row[6], "—")
+        self.assertIn("Read<A>", running_row)
+        self.assertEqual(view["providers"], {"pending": 2})
+        self.assertIn(job.key, dashboard.html_report(view))
+        live = dashboard.snapshot(5, {}, live=True, selected=job.key)
+        self.assertEqual(live["detail"]["job_id"], job.key)
 
     def test_parallel_is_not_in_the_catalogue_and_is_rejected(self) -> None:
         commands = CommandPanel(oj.build_parser(FormParser))

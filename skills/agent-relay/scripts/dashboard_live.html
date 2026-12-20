@@ -322,7 +322,7 @@ summary:hover{color:var(--accent)}
    <section class="panel" aria-label="Job history">
     <div class="toolbar">
      <label class="control search">Search jobs
-      <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" placeholder="Job ID, workflow, step, or status"></span>
+      <span class="search-box"><svg class="icon" aria-hidden="true"><use href="#i-search"/></svg><input type="search" id="search" placeholder="Job ID, workflow, step, task, model, or status"></span>
      </label>
      <label class="control">Status <select id="status"><option value="">All statuses</option></select></label>
     </div>
@@ -622,7 +622,9 @@ function workflowFacts(job, jobsByStep) {
  ]);
 }
 function drawDetail(job) {
+ // Oldest first, because the map keeps the last entry: a repeated step ID links to its newest job.
  const workflowJobs = job?.workflow_id ? dashboard.history.filter(item => item.workflow_id === job.workflow_id)
+  .sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)))
   .map(item => [item.step_id, item.id]) : [];
  const fingerprint = JSON.stringify([selected, job, workflowJobs]);
  if (renderedDetail === fingerprint) return;
