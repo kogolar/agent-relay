@@ -155,6 +155,8 @@ On a retry, Relay reuses the same session when the provider, the model, and the 
 
 If your test tool uses exit code 1 for setup errors, wrap the tool in a script, or use one attempt only.
 
+A workflow step uses the same rules when you give it `max_attempts` in the jobs object (runner 1.10.0 or newer). A workflow step always keeps its model. See [Checks between steps](#checks-between-steps).
+
 ## Install Relay
 
 ### What you need
