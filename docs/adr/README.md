@@ -26,3 +26,4 @@
 | [0022](0022-dashboard-job-text.md) | Show prompts, answers, work traces and handoffs in the dashboard | Accepted | 2026-12-18 |
 | [0023](0023-workflow-step-gates.md) | Gate workflow steps with checks, and recheck earlier checks along a base_from chain | Proposed | 2026-12-20 |
 | [0024](0024-runner-checked-facts.md) | Give base_from consumers runner-checked facts, and add optional result fields | Proposed | 2026-12-20 |
+| [0025](0025-manual-checks-and-step-approval.md) | Carry manual checks to the summary, and let a workflow step wait for the user's approval | Proposed | 2026-12-20 |

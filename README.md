@@ -253,6 +253,16 @@ Include each source in `depends_on`. Check `--version` first. Runner 1.3.0 rejec
 
 Give `verify` to every step that changes files when a later step depends on it. `parallel` warns about each such step without `verify` (`ungated_steps`). Strict mode (`--strict-gates`, `"strict_gates": true` in a jobs object, or the saved setting) stops the workflow before launch. `"recheck_upstream": true` in a jobs object runs the checks of the earlier `base_from` steps again after each step's own check. A jobs object needs runner 1.7.0 or later. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps).
 
+Some checks need a person. List them per step in the jobs object, and add `approve_before` when a step must wait for your decision (runner 1.9.0 or newer):
+
+```json
+{"manual_checks": {"build": ["Open /login and see the new banner"]},
+ "approve_before": ["deploy"], "approval_timeout_minutes": 60,
+ "jobs": [{"id": "build", "prompt": "..."}, {"id": "deploy", "depends_on": ["build"], "prompt": "..."}]}
+```
+
+Relay never runs manual checks and never marks them as passed. The summary lists them with `"run_by_relay": false`. Before `deploy` starts, the runner waits until you run `approve-step <job ID>` or `reject-step <job ID> --reason TEXT`, or use the buttons in the live dashboard or the VS Code extension. A rejection or a timeout skips the step with `approval_rejected` or `approval_timeout`. Unlike `verify`, manual checks do not gate a step by themselves.
+
 From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results: the commits, the changed files from `git diff --name-status`, the source's check and its result, and a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
 
 <details>
