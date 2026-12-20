@@ -132,6 +132,14 @@ async function checkWorkflow(extension) {
             await handlers.get('agentRelay.refresh')();
             const awaiting = tree.getChildren().find(row => row.id === result.data.job_id);
             assert.equal(tree.getTreeItem(awaiting).contextValue, 'job.awaiting');
+            const children = tree.getChildren(awaiting);
+            assert.ok(children.some(row => row.kind === 'attempt'));
+            const changes = children.find(row => row.kind === 'changes');
+            if (command === 'acceptJob') {
+                assert.ok(changes, 'The first job writes a new file.');
+                assert.ok(tree.getChildren(changes).some(row => row.change.file === 'changed.txt'));
+            }
+
             answer = 'Reject Job';
             await handlers.get(`agentRelay.${command}`)(awaiting);
             assert.equal((await invoke(runner, ['status', result.data.job_id])).data.status, expected);
@@ -140,6 +148,18 @@ async function checkWorkflow(extension) {
         }
         assert.deepEqual(errors, ['Relay cannot open this worktree.']);
         await checkTaskTypePick(handlers, picks, pickTitles, () => confirmDetail, value => { answer = value; }, refused);
+        const { data: before } = await invoke(runner, ['jobs']);
+        const existing = new Set(before.map(job => job.job_id));
+        answer = 'Run Job';
+        picks.push(items => items.filter(item => item.provider === 'claude'),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => items.find(item => item.custom));
+        await handlers.get('agentRelay.preview')();
+        const dispatched = await waitForJob(runner, job => !existing.has(job.job_id) && job.status === 'awaiting_acceptance');
+        assert.equal(dispatched.task, 'tests_fast');
+        assert.equal(dispatched.provider, 'claude');
+        assert.deepEqual(errors, ['Relay cannot open this worktree.']);
+
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }

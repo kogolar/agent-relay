@@ -162,6 +162,13 @@ function containsPath(root, candidate) {
     return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
 }
 
+/** @param {import('./model').Job} job @param {string[]} roots */
+function inWorkspace(job, roots) {
+    const workspace = require('./model').jobWorkspace(job);
+    return workspace !== undefined && path.isAbsolute(workspace) && roots.some(root => containsPath(root, workspace));
+}
+
+
 const OUTSIDE_WORKSPACE = 'OUTSIDE_WORKSPACE';
 
 function outsideWorkspace() {
@@ -428,6 +435,6 @@ function follow(runner, args, onRecord) {
 }
 
 module.exports = {
-    compareVersions, containsPath, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
+    compareVersions, containsPath, inWorkspace, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
     OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity,
 };

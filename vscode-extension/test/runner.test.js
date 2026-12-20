@@ -344,3 +344,14 @@ test('relayWorktree rejects a regular file in place of a folder', () => withRela
     assert.equal(await relayWorktree({ cwd: path.join(cache, 'worktrees', 'step-1'), origin_cwd: path.join(origin, 'a.txt') },
         cache, [origin]), undefined);
 }));
+
+
+test('workspace check refuses relative origins, other folders, and watch records without a folder', () => {
+    const { inWorkspace } = require('../runner');
+    const root = path.resolve('project');
+    const job = { job_id: 'a'.repeat(32), cwd: root, status: 'running' };
+    assert.equal(inWorkspace(job, [root]), true);
+    assert.equal(inWorkspace({ ...job, origin_cwd: 'relative' }, [root]), false);
+    assert.equal(inWorkspace({ ...job, origin_cwd: `${root}-other` }, [root]), false);
+    assert.equal(inWorkspace({ job_id: job.job_id, status: 'running' }, [root]), false);
+});

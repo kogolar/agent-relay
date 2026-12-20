@@ -200,9 +200,15 @@
   },
   "scripts": {
     "check": "node --check extension.js && node --check runner.js && node --check model.js && node --check scripts/bundle-runner.js && node --check scripts/check-package.js",
+    "typecheck": "tsc --allowJs --checkJs --noEmit --target es2022 --module node16 extension.js model.js runner.js scripts/*.js",
     "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js test/package.test.js",
     "vscode:prepublish": "node scripts/bundle-runner.js",
     "check-package": "node scripts/check-package.js",
     "package": "npx @vscode/vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "20.19.43",
+    "@types/vscode": "1.90.0",
+    "typescript": "5.9.3"
   }
 }

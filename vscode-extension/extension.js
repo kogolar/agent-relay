@@ -1,3 +1,4 @@
+// @ts-check
 'use strict';
 
 const vscode = require('vscode');
@@ -6,7 +7,7 @@ const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
-    containsPath, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
+    inWorkspace, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
     resolveChangedFile, run, start, supportsOutsideAntigravity,
 } = require('./runner');
 const model = require('./model');
@@ -20,11 +21,6 @@ const READ_LIMIT = 1024 * 1024;
 async function workspacePaths() {
     const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
     return Promise.all(folders.map(folder => fsp.realpath(folder.uri.fsPath)));
-}
-
-function inWorkspace(job, roots) {
-    const workspace = model.jobWorkspace(job);
-    return workspace !== undefined && path.isAbsolute(workspace) && roots.some(root => containsPath(root, workspace));
 }
 
 async function readJob(runner, id, roots) {
@@ -84,6 +80,7 @@ function selectedJobId(item) {
 async function selectJob(jobs, item, activeOnly = false) {
     const id = selectedJobId(item);
     if (id) return id;
+    /** @type {{label: string, description: string, id: string}[]} */
     const choices = jobs.filter(job => !activeOnly || ACTIVE.has(job.status))
         .map(job => ({ label: jobTitle(job), description: label(job.status), id: job.job_id }));
     if (!choices.length) {
@@ -137,6 +134,7 @@ async function openChange(job, change) {
 }
 
 async function showDetails(job) {
+    /** @type {vscode.QuickPickItem & {change?: ReturnType<typeof model.changeEntries>[number]}} */
     const summary = {
         label: label(job.status),
         description: verification(job),
@@ -144,7 +142,9 @@ async function showDetails(job) {
     };
     const facts = model.workflowFacts(job).map(fact => ({ label: fact }));
     const changes = model.changeEntries(job).map(change => ({ label: change.file, description: change.code, change }));
-    const selected = await vscode.window.showQuickPick([summary, ...facts, ...changes], {
+    /** @type {(vscode.QuickPickItem & {change?: ReturnType<typeof model.changeEntries>[number]})[]} */
+    const items = [summary, ...facts, ...changes];
+    const selected = await vscode.window.showQuickPick(items, {
         title: jobTitle(job),
         placeHolder: changes.length ? 'Select a changed file to see its diff' : 'This job has no changed files to open',
     });
@@ -153,6 +153,7 @@ async function showDetails(job) {
 
 async function detectVerifiers(cwd) {
     const names = await fsp.readdir(cwd);
+    /** @type {Record<string, string>} */
     const contents = {};
     for (const name of VERIFIER_FILES) {
         if (!names.includes(name)) continue;
@@ -189,6 +190,7 @@ async function pickVerifier(context, output, cwd) {
         output.warn(`Could not detect check commands in ${cwd}: ${error.message}`);
     }
     const seen = new Set();
+    /** @type {(vscode.QuickPickItem & {args?: string[], custom?: boolean})[]} */
     const items = [];
     const add = (args, description) => {
         const text = JSON.stringify(args);
@@ -377,6 +379,7 @@ function buildElements(jobs) {
     });
 }
 
+/** @param {{icon: string, color?: string}} appearance */
 function themeIcon({ icon, color }) {
     return new vscode.ThemeIcon(icon, color ? new vscode.ThemeColor(color) : undefined);
 }
@@ -709,6 +712,7 @@ function activate(context) {
         }));
     }
 
+    /** @param {{folder?: vscode.WorkspaceFolder, prompt?: string}} request */
     async function startJob({ folder, prompt } = {}) {
         const runner = await runnerConfig();
         const target = folder ?? await vscode.window.showWorkspaceFolderPick({ placeHolder: 'Select the job folder' });
