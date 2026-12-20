@@ -18,12 +18,12 @@ from verification import metrics_report
 ATTEMPT_FIELDS = (
     "provider", "model", "effort", "worker_ok", "check_exit", "verified", "seconds",
     "input_tokens", "output_tokens", "cost_usd", "cache_read_tokens", "thinking_tokens",
-    "resumed", "verification_expected", "failure", "budget_status", "failure_id",
+    "resumed", "verification_expected", "verification_skipped", "failure", "budget_status", "failure_id",
 )
 WORKFLOW_ID_FIELDS = ("workflow_id", "step_id")
 JOB_FIELDS = (
     "job_id", "task", "status", "provider", "model", "effort", "phase", "started_at",
-    "updated_at", "elapsed_seconds", "stop_reason", "verified", "restricted",
+    "updated_at", "elapsed_seconds", "stop_reason", "verified", "verification_skipped", "restricted",
     "resumable", "parent_job", "benchmark_id", "record_metrics", "max_job_seconds",
     "timeout_seconds", "timeout_source",
     "cwd", "changed_files", "risk", "complexity", "author", "host_provider",

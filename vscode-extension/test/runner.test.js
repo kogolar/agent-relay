@@ -355,3 +355,13 @@ test('workspace check refuses relative origins, other folders, and watch records
     assert.equal(inWorkspace({ ...job, origin_cwd: `${root}-other` }, [root]), false);
     assert.equal(inWorkspace({ job_id: job.job_id, status: 'running' }, [root]), false);
 });
+
+
+test('skip check sends the sentinel, explicit flag and only one attempt', () => {
+    const { dispatchArgs } = require('../runner');
+    const args = dispatchArgs('dispatch', '/project', ['claude'], ['true'], { skipCheck: true, maxAttempts: 3 });
+    assert.equal(args[args.indexOf('--verify-json') + 1], '["true"]');
+    assert.ok(args.includes('--skip-check'));
+    assert.equal(args[args.indexOf('--max-attempts') + 1], '1');
+    assert.equal(args.filter(arg => arg === '--max-attempts').length, 1);
+});

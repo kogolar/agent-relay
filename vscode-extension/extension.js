@@ -176,7 +176,8 @@ async function pickVerifier(context, output, cwd) {
     const key = `verifier:${cwd}`;
     const stored = context.workspaceState.get(key);
     let last;
-    if (stored !== undefined) {
+    const lastSkipped = stored?.skipCheck === true;
+    if (stored !== undefined && !lastSkipped) {
         try {
             last = parseVerifier(JSON.stringify(stored));
         } catch (error) {
@@ -190,7 +191,7 @@ async function pickVerifier(context, output, cwd) {
         output.warn(`Could not detect check commands in ${cwd}: ${error.message}`);
     }
     const seen = new Set();
-    /** @type {(vscode.QuickPickItem & {args?: string[], custom?: boolean})[]} */
+    /** @type {(vscode.QuickPickItem & {args?: string[], custom?: boolean, skipCheck?: boolean})[]} */
     const items = [];
     const add = (args, description) => {
         const text = JSON.stringify(args);
@@ -199,7 +200,10 @@ async function pickVerifier(context, output, cwd) {
         items.push({ label: args.join(' '), description, detail: text, args });
     };
     if (last) add(last, 'Last used');
+    const skipItem = { label: 'Skip check (review the result yourself)', description: lastSkipped ? 'Last used' : 'One attempt. No local verification.', args: ['true'], skipCheck: true };
+    if (lastSkipped) items.unshift(skipItem);
     for (const args of suggestions) add(args, 'Detected');
+    if (!lastSkipped) items.push(skipItem);
     items.push({ label: '$(edit) Enter a command…', alwaysShow: true, custom: true });
     const choice = await vscode.window.showQuickPick(items, {
         title: 'Local check command',
@@ -218,8 +222,8 @@ async function pickVerifier(context, output, cwd) {
         if (input === undefined) return;
         verify = parseVerifier(input);
     }
-    await context.workspaceState.update(key, verify);
-    return verify;
+    await context.workspaceState.update(key, choice.skipCheck ? { skipCheck: true } : verify);
+    return { verify, skipCheck: choice.skipCheck === true };
 }
 
 /** @returns {Promise<string | undefined>} undefined when the user cancels the pick. */
@@ -237,7 +241,7 @@ async function editOptions(options, catalog, runner, providers) {
     for (;;) {
         const items = [
             { label: 'Task type', description: label(current.taskType), key: 'taskType' },
-            { label: 'Max attempts', description: String(current.maxAttempts ?? 'runner default'), key: 'maxAttempts' },
+            ...(current.skipCheck ? [] : [{ label: 'Max attempts', description: String(current.maxAttempts ?? 'runner default'), key: 'maxAttempts' }]),
             {
                 label: 'Max job cost (USD)', key: 'maxCostUsd',
                 description: current.maxCostUsd === undefined ? 'no limit' : `$${current.maxCostUsd}`,
@@ -735,8 +739,10 @@ function activate(context) {
             validateInput: value => value.trim() ? undefined : 'Enter a task.',
         });
         if (!task) return;
-        const verify = await pickVerifier(context, output, cwd);
-        if (!verify) return;
+        const check = await pickVerifier(context, output, cwd);
+        if (!check) return;
+        const { verify, skipCheck } = check;
+        if (skipCheck) options = { ...options, skipCheck: true, maxAttempts: 1 };
         if (options.preferredModel && !(await modelCatalog(runner)).some(item => item.id === options.preferredModel)) {
             throw new Error(`The runner does not know the model ${options.preferredModel}. Change Relay: Preferred Model.`);
         }
@@ -755,7 +761,7 @@ function activate(context) {
                 ...model.describeOptions(options),
                 model.planHost(data, options),
                 ...data.plan.map(([provider, name, effort]) => `${provider} / ${name} / ${effort}`),
-                `Check: ${JSON.stringify(verify)}`,
+                skipCheck ? 'Check: skipped. Review the result yourself.' : `Check: ${JSON.stringify(verify)}`,
                 `Task: ${preview}`,
                 'Live quota may change the model. The selected providers can receive the task and work on this folder.',
             ].join('\n');

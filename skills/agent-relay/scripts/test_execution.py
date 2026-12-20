@@ -690,6 +690,25 @@ class ExecutionTests(ExecutionFixture):
         self.assertIsNone(blocked["verification"])
         self.assertEqual(len(blocked["attempts"]), 1)
 
+    def test_dispatch_skip_check_has_one_unverified_attempt(self) -> None:
+        args = ["dispatch", "--allow-provider", "claude", "--task-type", "coding",
+                "--prompt", "edit", "--cwd", str(self.repo), "--max-attempts", "3",
+                "--verify-json", '["true"]', "--skip-check"]
+        plan = self.cli(*args, "--dry-run")
+        self.assertEqual(len(plan["plan"]), 1)
+        self.assertTrue(plan["verification_skipped"])
+        with patch.object(oj, "verify_in_tree", side_effect=AssertionError("Unexpected check")):
+            result = self.cli(*args)
+        self.assertEqual(result["status"], "awaiting_acceptance")
+        self.assertFalse(result["verified"])
+        self.assertTrue(result["verification_skipped"])
+        self.assertIsNone(result["verification"])
+        self.assertEqual(len(result["attempts"]), 1)
+        self.assertFalse(result["attempts"][0]["verification_expected"])
+        self.assertTrue(oj.load_job(result["job_id"])["verification_skipped"])
+        self.cli(*args, "--baseline", expected=2)
+        self.cli(*args, "--verify-json", '["false"]', expected=2)
+
     def test_dry_run_and_invalid_verifier(self) -> None:
         args = ["dispatch", "--allow-provider", "claude", "--task-type", "coding", "--prompt", "edit",
                 "--dry-run", "--worktree", "--verify-json"]

@@ -3315,6 +3315,11 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 raise ValueError(f"Invalid limit for {field}.")
             limits[field] = cap
     verify = verification_command(args.verify_json)
+    skip_check = getattr(args, "skip_check", False)
+    if skip_check:
+        if verify != ["true"] or args.baseline:
+            raise ValueError("--skip-check requires --verify-json '[\"true\"]' and cannot use --baseline.")
+        args.max_attempts = 1
     cwd = resolve_dir(args.cwd)
     prompt = read_prompt(args.prompt, args.prompt_file)
     if args.context_file:
@@ -3333,6 +3338,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             resolve_codex_bin()
     if args.dry_run:
         return 0, {"dry_run": True, "plan": plan, "verify": verify, "selection": args.selection,
+                   "verification_skipped": skip_check,
                    "baseline": args.baseline, "routing_policy": args.routing_policy, "risk": args.risk,
                    "limits": limits, "max_job_seconds": args.max_job_seconds,
                    **policy_fields(args.host_reserve, args.allow_provider)}
@@ -3344,7 +3350,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
               benchmark_id=args.benchmark_id, record_metrics=args.record_metrics,
               record_job_text=args.record_job_text, timeout_seconds=args.timeout,
               timeout_source=getattr(args, "timeout_source", "default"),
-              benchmark_commit=benchmark_commit,
+              benchmark_commit=benchmark_commit, verification_skipped=skip_check,
               parent_job=getattr(args, "parent_job", None), **policy_fields(args.host_reserve, args.allow_provider))
     job.start = started
     attempts: list[dict[str, Any]] = []
@@ -3400,14 +3406,15 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     continue
                 break
             cwd = Path(worker["cwd"]).resolve()
-            record = {**attempt_record(worker, None), "verification_expected": True}
+            record = {**attempt_record(worker, None), "verification_expected": not skip_check,
+                      "verification_skipped": skip_check}
             attempts.append(record)
             changed = list(dict.fromkeys((job.data.get("changed_files") or []) + (worker.get("dirty_files") or [])))
-            job.update("verifying" if rc == 0 else "running", attempts=attempts,
-                       phase="verification" if rc == 0 else "worker",
+            job.update("verifying" if rc == 0 and not skip_check else "running", attempts=attempts,
+                       phase="verification" if rc == 0 and not skip_check else "worker",
                        session_id=worker.get("session_id"), resumable=worker.get("resumable"),
                        changed_files=changed, handoff_file=worker.get("handoff_file"))
-            check = verify_in_tree(job, worker, verify, cwd, args.timeout) if rc == 0 else None
+            check = verify_in_tree(job, worker, verify, cwd, args.timeout) if rc == 0 and not skip_check else None
             reason = worker_failure(worker)
             if check:
                 reason, fingerprint, note = check_failure(check)
@@ -3443,7 +3450,8 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                 elif len(check[stream]) > 2000:
                     check[stream] = "[truncated]\n" + check[stream][-2000:]
     payload = {"job_id": job.key, "status": job.data["status"], "stop_reason": reason,
-               "verified": verified, "attempts": attempts, "worker": worker, "verification": check}
+               "verified": verified, "verification_skipped": skip_check, "attempts": attempts,
+               "worker": worker, "verification": check}
     if skipped_attempts:
         payload["skipped_attempts"] = skipped_attempts
     if args.baseline:
@@ -3452,7 +3460,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         return 124, payload
     if reason == "cancelled":
         return 130, payload
-    return (0 if verified else 1), payload
+    return (0 if verified or (skip_check and reason is None and attempts) else 1), payload
 
 
 def cmd_jobs(args: argparse.Namespace) -> int:
@@ -4205,6 +4213,8 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     dispatch.add_argument("--model", choices=sorted(MODEL_CATALOG), help="Pin a single attempt for comparison.")
     dispatch.add_argument("--effort", help="Reasoning level for a pinned model.")
     dispatch.add_argument("--verify-json", required=True, help="Trusted local command as JSON argv. Exit 1 retries.")
+    dispatch.add_argument("--skip-check", action="store_true",
+                          help="Do not run a check. Requires [\"true\"] and limits the job to one attempt.")
     dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3),
                           default=orchestrator_settings.DEFAULT_DISPATCH_ATTEMPTS)
     dispatch.add_argument("--timeout", type=int, default=orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT)

@@ -690,7 +690,8 @@ function drawDetail(job) {
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
   ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
   ['Stop reason', job.stop_reason], ['Attempt timeout', job.timeout_seconds === null ? 'No worker limit' :
-   Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0 ? job.timeout_seconds + ' s (' + label(job.timeout_source) + ')' : 'Unknown'], ['Verified', job.verified], ['Workspace', job.cwd],
+   Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0 ? job.timeout_seconds + ' s (' + label(job.timeout_source) + ')' : 'Unknown'],
+  ['Verified', job.verification_skipped === true ? 'Skipped' : job.verified], ['Workspace', job.cwd],
   ['Cost across attempts', job.attempts.length ? displayField('cost_total_usd', job.cost_total_usd) +
    (job.cost_total_usd !== null && job.estimated_attempts ? ' (includes estimates)' : '') : undefined],
  ]));
@@ -705,7 +706,7 @@ function drawDetail(job) {
  for (const [index, attempt] of job.attempts.entries()) {
   const item = node('div', undefined, 'attempt');
   item.append(node('h3', 'Attempt ' + (index + 1) + ' · ' + (attempt.model || 'Worker')),
-   facts(attempt, ['provider','effort','worker_ok','verification_expected','verified','check_exit','failure','failure_id',
+   facts(attempt, ['provider','effort','worker_ok','verification_expected','verification_skipped','verified','check_exit','failure','failure_id',
     'budget_status','seconds','input_tokens','output_tokens','cache_read_tokens','thinking_tokens','resumed',
     attempt.estimated_cost_usd === null ? 'cost_usd' : 'estimated_cost_usd']));
   if (attempt.estimate_rates) {

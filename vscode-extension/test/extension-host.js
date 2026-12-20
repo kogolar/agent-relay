@@ -158,6 +158,22 @@ async function checkWorkflow(extension) {
         const dispatched = await waitForJob(runner, job => !existing.has(job.job_id) && job.status === 'awaiting_acceptance');
         assert.equal(dispatched.task, 'tests_fast');
         assert.equal(dispatched.provider, 'claude');
+        answer = 'Run Job';
+        picks.push(items => items.filter(item => item.provider === 'claude'),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => items.find(item => item.skipCheck));
+        await handlers.get('agentRelay.preview')();
+        assert.match(confirmDetail, /Check: skipped/);
+        assert.match(confirmDetail, /Max attempts: 1/);
+        const skipped = await waitForJob(runner, job => job.verification_skipped === true && job.status === 'awaiting_acceptance');
+        assert.equal(skipped.verified, false);
+        assert.equal(skipped.attempts.length, 1);
+        answer = undefined;
+        picks.push(items => items.filter(item => item.provider === 'claude'),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => { assert.equal(items[0].description, 'Last used'); assert.equal(items[0].skipCheck, true); return undefined; });
+        await handlers.get('agentRelay.preview')();
+
         assert.deepEqual(errors, ['Relay cannot open this worktree.']);
 
     } finally {
@@ -168,7 +184,7 @@ async function checkWorkflow(extension) {
 // The Play button asks for the task type, Enter keeps the setting, and the plan uses the chosen type.
 async function checkTaskTypePick(handlers, picks, pickTitles, confirmDetail, setAnswer, refused) {
     const claude = items => items.filter(item => item.provider === 'claude');
-    const verifier = items => items.find(item => item.args) ?? items.find(item => item.custom);
+    const verifier = items => items.find(item => item.args && !item.skipCheck) ?? items.find(item => item.custom);
     setAnswer(undefined);
     let offered;
     picks.push(claude, items => { offered = items; return items.find(item => item.id === 'orchestration'); }, verifier);

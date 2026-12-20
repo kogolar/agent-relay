@@ -26,7 +26,7 @@ For the full documentation, read the [Relay user guide](https://github.com/kogol
 | Python 3.10 or later | Relay runs a small Python program. If VS Code cannot find `python3`, set **Relay: Python Path**. |
 | At least one agent CLI, installed and signed in | `claude` (Claude Code), `codex` (Codex CLI), or `agy` (Antigravity, for Gemini). Relay uses your own sign-in and your own plan. |
 | A trusted workspace | Relay runs programs that can change files. It stays off in Restricted Mode. |
-| A local check command | For example `npm test` or `pytest`. Relay runs it after each attempt. A job passes only when the check passes. |
+| A local check command | For example `npm test` or `pytest`. Relay runs it after each attempt. Select a command that checks your change. For example, use the test command from your project. You can also skip the check. |
 
 You do not have to install the Relay runner. The extension includes it.
 
@@ -47,7 +47,7 @@ Then select the **Relay** icon in the Activity Bar.
 3. Select the agents that can receive the task. The agents in **Relay: Providers** are selected first.
 4. Select the task type. The router uses it to select the model. The type in **Relay: Task Type** is first, so press Enter to keep it.
 5. Type the task, for example `Add input validation to the signup form and add tests`.
-6. Select the check command. Relay shows the last command that you used in this folder, and the commands that it finds in your project. To type another command, select **Enter a command…**.
+6. Select the check command. Relay shows the last command that you used in this folder, and the commands that it finds in your project. To type another command, select **Enter a command…**. If you have no useful command, select **Skip check (review the result yourself)**. Relay makes one attempt and shows that you skipped verification. Inspect the diff before you accept the job.
 7. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
 8. Select **Run Job**.
 9. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.

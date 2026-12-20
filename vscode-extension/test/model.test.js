@@ -326,3 +326,13 @@ test('keeps the catalog order when the current task type is not in the catalog',
     assert.deepEqual(model.taskTypeItems(catalog, 'unknown').map(item => item.id), ['orchestration', 'coding']);
     assert.deepEqual(model.taskTypeItems(catalog, undefined).map(item => item.id), ['orchestration', 'coding']);
 });
+
+
+test('an explicitly skipped check has no verified result', () => {
+    const job = { status: 'awaiting_acceptance', verification_skipped: true, verified: false,
+        attempts: [{ verification_skipped: true, verified: false }] };
+    assert.equal(model.verification(job), 'Check skipped');
+    assert.equal(model.passed(job), false);
+    assert.equal(model.statusIcon(job).color, undefined);
+    assert.match(model.formatAttempt(job.attempts[0], 0), /Check skipped/);
+});

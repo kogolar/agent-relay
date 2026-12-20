@@ -17,11 +17,11 @@ const EDITOR_PROMPT_LIMIT = 100_000;
 /**
  * @typedef {{ status?: string, phase?: string | null, provider?: string | null, model?: string | null,
  *   attempts?: number, at?: string }} Activity
- * @typedef {{ provider?: string, model?: string, effort?: string, verified?: boolean, check_exit?: number | null,
+ * @typedef {{ provider?: string, model?: string, effort?: string, verified?: boolean, verification_skipped?: boolean, check_exit?: number | null,
  *   seconds?: number, cost_usd?: number | null, input_tokens?: number | null, output_tokens?: number | null,
  *   failure?: string | null }} Attempt
  * @typedef {{ job_id: string, cwd: string, status: string, task?: string, model?: string, effort?: string,
- *   verified?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
+ *   verified?: boolean, verification_skipped?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
  *   changed_files?: unknown[], started_at?: string, workflow_id?: string, step_id?: string,
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
@@ -31,7 +31,7 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
- *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean }} JobOptions
+ *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean, skipCheck?: boolean }} JobOptions
  */
 
 /** @param {any} job @returns {job is Job} */
@@ -148,6 +148,7 @@ function lastAttempt(job) {
 
 /** @param {Job} job */
 function verification(job) {
+    if (job.verification_skipped === true) return 'Check skipped';
     const last = lastAttempt(job);
     if (job.verified === true || last?.verified === true) return 'Checks passed';
     if (Number.isInteger(last?.check_exit)) return `Check exited with code ${last?.check_exit}`;
@@ -156,7 +157,7 @@ function verification(job) {
 
 /** @param {Job} job */
 function passed(job) {
-    return job.verified === true || lastAttempt(job)?.verified === true;
+    return job.verification_skipped !== true && (job.verified === true || lastAttempt(job)?.verified === true);
 }
 
 /**
@@ -177,7 +178,7 @@ function statusIcon(job) {
     if (job.status === AWAITING_STEP_APPROVAL) return { icon: 'question', color: 'testing.iconQueued' };
     if (ACTIVE.has(job.status)) return { icon: 'loading~spin' };
     switch (job.status) {
-        case 'completed': return { icon: 'pass', color: 'testing.iconPassed' };
+        case 'completed': return job.verification_skipped === true ? { icon: 'check' } : { icon: 'pass', color: 'testing.iconPassed' };
         case 'awaiting_acceptance':
             return passed(job) ? { icon: 'eye', color: 'testing.iconPassed' } : { icon: 'eye' };
         case 'cancelled': return { icon: 'circle-slash' };
@@ -232,6 +233,7 @@ function tokens(count) {
 
 /** @param {Attempt} attempt */
 function attemptResult(attempt) {
+    if (attempt.verification_skipped === true) return 'Check skipped';
     if (attempt.verified === true) return 'checks passed';
     if (Number.isInteger(attempt.check_exit)) return `check exit ${attempt.check_exit}`;
     if (typeof attempt.failure === 'string' && attempt.failure) return label(attempt.failure);
