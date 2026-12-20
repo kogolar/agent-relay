@@ -1668,6 +1668,25 @@ class WorkflowTests(test_execution.ExecutionFixture):
         recovery = self.cli("recover", row["job_id"], "--prompt", "repair", "--verify-json", '["true"]')
         self.assertTrue(recovery["worker"]["resumed"])
 
+    def test_invalid_saved_resume_policy_fails_only_that_step(self) -> None:
+        calls = self.counting_worker()
+        for index, (invalid, message) in enumerate((
+                ({"allowed_providers": ["codex"]}, "Provider outside original job policy"),
+                ({"required": ["unknown-capability"]}, "Invalid required capabilities"),
+                ({"task": "review", "author": "claude"}, "Independent review requires a different author provider"))):
+            with self.subTest(invalid=invalid):
+                session = f"bad-{index}"
+                atomic_json(runtime_state.session_file("claude", session),
+                            {"cwd": str(self.repo), "model": "claude-sonnet-5-5", "effort": "high", **invalid})
+                report = self.parallel([{"id": "invalid", "resume": session}, {"id": "independent"}],
+                                       "--max-workers", "1", expected=1)
+                failed, independent = report["jobs"]
+                self.assertEqual(failed["status"], "failed")
+                self.assertIn(message, failed["stderr"])
+                self.assertTrue(independent["ok"])
+                self.assertEqual(len(calls.read_text().splitlines()), index + 1)
+                self.assertEqual(json.loads(calls.read_text().splitlines()[-1])[-1], "independent")
+
     def test_producer_exception_means_missing_result(self) -> None:
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
         out = self.repo.parent / "streams"

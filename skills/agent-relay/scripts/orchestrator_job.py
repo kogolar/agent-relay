@@ -1007,7 +1007,7 @@ def restore_policy(saved: dict[str, Any], reserve: HostReserve) -> tuple[HostRes
     return reserve, permitted
 
 
-def restore_execution_policy(saved: dict[str, Any], provider: str, *, host_reserve: HostReserve,
+def restore_execution_policy(saved: dict[str, Any], *, host_reserve: HostReserve,
                              task: str | None, author: str | None, complexity: str, risk: str,
                              policy: str, restricted: bool, required: list[str] | None = None,
                              allowed: list[str] | None = None) -> dict[str, Any]:
@@ -1015,18 +1015,10 @@ def restore_execution_policy(saved: dict[str, Any], provider: str, *, host_reser
     host_reserve, original = restore_policy(saved, host_reserve)
     if original:
         allowed = [p for p in (allowed or original) if p in original]
-    if allowed is not None and provider not in allowed:
-        raise ValueError("Provider outside original job policy.")
     task = saved.get("task") or task
     author = saved.get("author") or author
-    restricted = restricted or saved.get("restricted") == "yes"
+    restricted = restricted or saved.get("restricted") == "yes" or task in REVIEWS
     required = saved.get("required") or required or []
-    if not isinstance(required, list) or any(feature not in CAPABILITIES for feature in required):
-        raise ValueError("Invalid required capabilities.")
-    if task in REVIEWS:
-        if author not in VALID_PROVIDERS or author == provider:
-            raise ValueError("Independent review requires a different author provider.")
-        restricted = True
     return dict(host_reserve=host_reserve, allowed=allowed, task=task, author=author,
                 complexity=saved.get("complexity") or complexity, risk=saved.get("risk") or risk,
                 policy=saved.get("routing_policy") or policy, restricted=restricted, required=required)
@@ -1554,13 +1546,20 @@ def execute_single_run(
     if continue_last and not (model and effort):
         raise ValueError("Use resume with the session ID or supply --model and --effort for --continue.")
     saved = session_settings(prov, resume)
-    effective = restore_execution_policy(saved, prov, host_reserve=host_reserve, task=task, author=author,
+    effective = restore_execution_policy(saved, host_reserve=host_reserve, task=task, author=author,
                                          complexity=complexity, risk=risk, policy=policy, restricted=restricted,
                                          required=required, allowed=allowed)
     host_reserve, allowed, task, author, complexity, risk, policy, restricted, required = (
         effective[key] for key in ("host_reserve", "allowed", "task", "author", "complexity", "risk",
                                    "policy", "restricted", "required"))
+    # Validate attempt-specific policy at launch. A failed step must not stop independent steps.
+    if allowed is not None and prov not in allowed:
+        raise ValueError("Provider outside original job policy.")
     require_cli_worker(host_reserve, prov)
+    if not isinstance(required, list) or any(feature not in CAPABILITIES for feature in required):
+        raise ValueError("Invalid required capabilities.")
+    if task in REVIEWS and (author not in VALID_PROVIDERS or author == prov):
+        raise ValueError("Independent review requires a different author provider.")
     effective_model, eff, cwd = execution_settings(prov, model, effort, resume, cwd, extra_args)
     require_features(capabilities(effective_model, {}), required)
     if fallback_model:
@@ -2506,7 +2505,7 @@ class WorkflowRun:
             # A planned step can become interrupted before execute_single_run restores its policy.
             saved = session_settings(plan["provider"], plan["resume"])
             plan.update(restore_execution_policy(
-                saved, plan["provider"], host_reserve=args.host_reserve,
+                saved, host_reserve=args.host_reserve,
                 **{field: plan[field] for field in ("task", "author", "complexity", "risk", "policy", "restricted")}))
             plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
             if plan["worktree"] is None:
