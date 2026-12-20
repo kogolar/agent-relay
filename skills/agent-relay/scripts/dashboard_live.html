@@ -619,7 +619,16 @@ function workflowFacts(job, jobsByStep) {
   ['Takes results from', job.results_from],
   ['Result', job.result_status && label(job.result_status)], ['Upstream size', upstreamSize],
   ['Blocked by', workflowStepLinks(job.blocked_by, jobsByStep)],
+  ['Earlier checks', upstreamChecks(job.upstream_checks)],
  ]);
+}
+function upstreamChecks(checks) {
+ if (!Array.isArray(checks)) return undefined;
+ return checks.map(check => {
+  const details = [Number.isInteger(check.exit_code) ? 'exit ' + check.exit_code : '',
+   Number.isFinite(check.seconds) ? check.seconds + ' s' : ''].filter(Boolean).join(', ');
+  return `${check.step}: ${check.passed ? 'passed' : 'failed'}${details ? ' (' + details + ')' : ''}`;
+ });
 }
 function drawDetail(job) {
  // Oldest first, because the map keeps the last entry: a repeated step ID links to its newest job.

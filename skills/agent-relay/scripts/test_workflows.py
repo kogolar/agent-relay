@@ -1404,7 +1404,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 "counts": {"Active": 0, "For review": 1, "Accepted": 0, "Stopped": 0},
                 "providers": {"claude": 1}, "cooldowns": [],
                 "rows": [("a" * 32, "ui_prototype", "__ROWS__<b>", "high", "awaiting_acceptance",
-                          "1", "2.0s", "—", "—", "—", "—", "—", "—", "—", "—")]}
+                          "1", "2.0s", "—", "—", "—", "—", "—", "—", "—", "—", "—")]}
         report = dashboard.html_report(view)
         self.assertNotRegex(report, r"__(STAMP|TOTAL|SHOWN|CARDS|PROVIDERS|COOLDOWNS|HEADERS)__")
         self.assertIn("__ROWS__&lt;b&gt;", report)
@@ -1561,7 +1561,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             view = dashboard.snapshot(5, {})
         lines = dashboard.terminal(view).splitlines()
         row = next(line for line in lines if line.startswith(job.key)).split()
-        self.assertEqual(row[1:], ["—"] * 3 + ["completed"] + ["—"] * 10)
+        self.assertEqual(row[1:], ["—"] * 3 + ["completed"] + ["—"] * 11)
         running_row = next(line for line in lines if line.startswith(running.key)).split()
         self.assertEqual(running_row[6], "—")
         self.assertIn("Read<A>", running_row)
@@ -1569,6 +1569,47 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn(job.key, dashboard.html_report(view))
         live = dashboard.snapshot(5, {}, live=True, selected=job.key)
         self.assertEqual(live["detail"]["job_id"], job.key)
+
+    def test_dashboards_show_upstream_checks(self) -> None:
+        checks = [{"step": "Build<A>", "passed": True, "exit_code": 0, "check_seconds": 1.5},
+                  {"step": "Use<A>", "passed": False, "exit_code": 3, "check_seconds": 0.25}]
+        job = Job(task="coding", workflow_id="0123456789abcdef" * 2, step_id="Last<A>",
+                  cwd=str(self.repo / "fixture-tree"), upstream_checks=checks,
+                  upstream_check_stderr_file=str(self.repo / "out" / "private.txt"))
+        job.update("failed", stop_reason="upstream_check_failed")
+        legacy = Job(task="coding", step_id="Old")
+        legacy.update("completed")
+
+        lines = dashboard.terminal(dashboard.snapshot(5, {})).splitlines()
+        self.assertIn("Earlier checks", lines[4])
+        row = next(line for line in lines if line.startswith(job.key))
+        self.assertIn("Build<A> passed, Use<A> failed (exit 3)", row)
+        self.assertEqual(next(line for line in lines if line.startswith(legacy.key)).split()[-2:], ["—", "—"])
+        report = dashboard.html_report(dashboard.snapshot(5, {}))
+        self.assertIn(">Build&lt;A&gt; passed, Use&lt;A&gt; failed (exit 3)<", report)
+        for private in ("private.txt", str(self.repo)):
+            self.assertNotIn(private, report)
+        detail = dashboard.snapshot(5, {}, live=True, selected=job.key)["detail"]
+        self.assertEqual(detail["upstream_checks"], [
+            {"step": "Build<A>", "passed": True, "exit_code": 0, "seconds": 1.5},
+            {"step": "Use<A>", "passed": False, "exit_code": 3, "seconds": 0.25}])
+        self.assertNotIn("upstream_checks", dashboard.snapshot(5, {}, live=True, selected=legacy.key)["detail"])
+        page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+        self.assertIn("['Earlier checks', upstreamChecks(job.upstream_checks)]", page)
+
+    def test_dashboards_skip_malformed_upstream_checks(self) -> None:
+        for value in ("Build passed", 3, [None, "x", {"step": 1, "passed": True}, {"step": "A", "passed": "yes"},
+                                          {"step": "B", "passed": False, "exit_code": "1", "check_seconds": -2}]):
+            with self.subTest(value=value):
+                job = Job(task="coding", step_id="Last", upstream_checks=value)
+                job.update("failed")
+                view = dashboard.snapshot(5, {})
+                self.assertIn(job.key, dashboard.terminal(view))
+                dashboard.html_report(view)
+                detail = dashboard.snapshot(5, {}, live=True, selected=job.key)["detail"]
+                expected = [{"step": "B", "passed": False}] if isinstance(value, list) else None
+                self.assertEqual(detail.get("upstream_checks"), expected)
+                job.path.unlink()
 
     def test_parallel_is_not_in_the_catalogue_and_is_rejected(self) -> None:
         commands = CommandPanel(oj.build_parser(FormParser))

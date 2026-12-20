@@ -42,6 +42,26 @@ def fields(record: dict[str, Any], names: tuple[str, ...]) -> dict[str, Any]:
     return {name: record[name] for name in names if name in record}
 
 
+def upstream_checks(job: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The earlier checks of a recheck_upstream step, without entries of the wrong type, or None."""
+    listed = job.get("upstream_checks")
+    if not isinstance(listed, list):
+        return None
+    checks = []
+    for item in listed:
+        if not (isinstance(item, dict) and isinstance(item.get("step"), str) and item["step"]
+                and type(item.get("passed")) is bool):
+            continue
+        check: dict[str, Any] = {"step": item["step"], "passed": item["passed"]}
+        if type(item.get("exit_code")) is int:
+            check["exit_code"] = item["exit_code"]
+        seconds = item.get("check_seconds")
+        if type(seconds) in (int, float) and seconds >= 0:
+            check["seconds"] = seconds
+        checks.append(check)
+    return checks
+
+
 def job_details(job: dict[str, Any]) -> dict[str, Any]:
     selection = []
     for choice in job.get("selection") or []:
@@ -66,8 +86,10 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
             }
         attempts.append(details)
     baseline = job.get("baseline") or {}
+    checks = upstream_checks(job)
     return {
         **fields(job, JOB_FIELDS),
+        **({"upstream_checks": checks} if checks is not None else {}),
         "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
         **cost_totals(attempts),

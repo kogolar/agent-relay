@@ -25,7 +25,7 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
- *   input_commit?: string, snapshot_commit?: string }} Job
+ *   input_commit?: string, snapshot_commit?: string, upstream_checks?: unknown }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
@@ -70,6 +70,21 @@ function isCount(value) {
     return Number.isSafeInteger(value) && /** @type {number} */ (value) >= 0;
 }
 
+/**
+ * The earlier checks that recheck_upstream ran. Entries of the wrong type give no line.
+ * @param {unknown} checks @returns {string[]}
+ */
+function upstreamCheckFacts(checks) {
+    if (!Array.isArray(checks)) return [];
+    return checks.flatMap(check => {
+        if (!check || typeof check.step !== 'string' || !check.step || typeof check.passed !== 'boolean') return [];
+        const details = [Number.isSafeInteger(check.exit_code) ? `exit ${check.exit_code}` : '',
+            Number.isFinite(check.check_seconds) && check.check_seconds >= 0 ? `${check.check_seconds} s` : '']
+            .filter(Boolean).join(', ');
+        return [`Earlier check ${check.step}: ${check.passed ? 'passed' : 'failed'}${details ? ` (${details})` : ''}`];
+    });
+}
+
 /** @param {Job} job @returns {string[]} */
 function workflowFacts(job) {
     const facts = [];
@@ -92,6 +107,7 @@ function workflowFacts(job) {
         const value = job[field];
         if (typeof value === 'string' && COMMIT_ID.test(value)) facts.push(`${title}: ${value}`);
     }
+    facts.push(...upstreamCheckFacts(job.upstream_checks));
     if (job.status === 'skipped' && typeof job.stop_reason === 'string' && job.stop_reason) {
         const blockers = workflowSteps(job.blocked_by);
         facts.push(`Skipped: ${job.stop_reason}${blockers ? ` (blocked by ${blockers})` : ''}`);

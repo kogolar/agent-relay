@@ -15,7 +15,7 @@ from typing import Any
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
-from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records
+from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records, upstream_checks
 import guide_page
 from job_state import ACTIVE, control, load_job
 from performance import recent_jobs
@@ -64,7 +64,7 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
             (*row[:-1], cell(job.get("workflow_id"), 8), cell(job.get("step_id")),
              cell_list(job.get("depends_on")), cell(job.get("result_status")),
              cell(job.get("base_commit"), 12), cell(job.get("input_commit"), 12),
-             cell(job.get("snapshot_commit"), 12), row[-1])
+             cell(job.get("snapshot_commit"), 12), checks_cell(job), row[-1])
             for job, row in zip(jobs, view["rows"])
         ]
     return view
@@ -81,6 +81,16 @@ def cell_list(value: object) -> str:
     if not isinstance(value, list):
         return "—"
     return ", ".join(item for item in value if isinstance(item, str) and item) or "—"
+
+
+def checks_cell(job: dict[str, Any]) -> str:
+    checks = upstream_checks(job)
+    if not checks:
+        return "—"
+    return ", ".join(
+        f"{check['step']} {'passed' if check['passed'] else 'failed'}"
+        + (f" (exit {check['exit_code']})" if not check["passed"] and "exit_code" in check else "")
+        for check in checks)
 
 
 def elapsed(job: dict[str, Any], now: datetime) -> str:
@@ -104,7 +114,8 @@ def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed",
-           "Workflow", "Step", "Waits for", "Result", "Base commit", "Input commit", "Snapshot", "Reason")
+           "Workflow", "Step", "Waits for", "Result", "Base commit", "Input commit", "Snapshot", "Earlier checks",
+           "Reason")
 
 
 def terminal(view: dict[str, Any]) -> str:

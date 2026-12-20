@@ -125,6 +125,23 @@ test('workflow facts ignore negative and unsafe upstream sizes', () => {
         ['Upstream: 12 characters']);
 });
 
+test('workflow facts list the earlier checks', () => {
+    assert.deepEqual(model.workflowFacts(job({ upstream_checks: [
+        { step: 'build', passed: true, exit_code: 0, check_seconds: 1.5 },
+        { step: 'use', passed: false, exit_code: 3, check_seconds: 0.25 },
+    ] })), ['Earlier check build: passed (exit 0, 1.5 s)', 'Earlier check use: failed (exit 3, 0.25 s)']);
+});
+
+test('workflow facts skip malformed earlier checks', () => {
+    for (const upstream_checks of ['build passed', 3, null, {}]) {
+        assert.deepEqual(model.workflowFacts(job({ upstream_checks })), []);
+    }
+    assert.deepEqual(model.workflowFacts(job({ upstream_checks: [
+        null, 'x', { step: 1, passed: true }, { step: 'a', passed: 'yes' },
+        { step: 'b', passed: false, exit_code: '1', check_seconds: -2 },
+    ] })), ['Earlier check b: failed']);
+});
+
 test('workflow facts ignore malformed fields', () => {
     assert.deepEqual(model.workflowFacts(job({
         workflow_id: 1,

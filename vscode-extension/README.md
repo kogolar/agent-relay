@@ -95,7 +95,7 @@ Each job in the **Relay Jobs** view has an icon:
 
 Expand a job to see its attempts and the changed files.
 
-For a step from `parallel`, the job details show the short workflow ID, the exact step ID, the prerequisites, the result sources and the result status. For worktree steps, the details also show `Base from`, `Base commit`, `Input commit` and `Snapshot commit`. The upstream size shows the character count and an estimate of the token count. A skipped step shows the skip reason and any steps that blocked it. You cannot recover or retry a skipped step. Run the workflow again.
+For a step from `parallel`, the job details show the short workflow ID, the exact step ID, the prerequisites, the result sources and the result status. For worktree steps, the details also show `Base from`, `Base commit`, `Input commit` and `Snapshot commit`. The upstream size shows the character count and an estimate of the token count. A step with `recheck_upstream` shows each earlier check, its result, its exit code and its duration. A skipped step shows the skip reason and any steps that blocked it. You cannot recover or retry a skipped step. Run the workflow again.
 
 The buttons on a job:
 
