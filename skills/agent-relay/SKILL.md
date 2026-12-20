@@ -68,7 +68,7 @@ Producers and consumers always start a fresh session. The runner rejects `resume
 
 The runner cannot read Claude quota, so a Claude producer on a Claude host stops with `provider_stopped` without `--allow-unknown-host-quota`.
 
-To limit workflow admissions, use `workflow_budget_usd` in the jobs object. Each step needs a positive `max_budget_usd` reservation. The scheduler accounts for active reservations before each launch. It settles the charge from reported costs or estimates across all attempts. Unknown usage charges at least the reservation. If a reservation cannot fit after active steps finish, the step stops with `workflow_budget_reached`. Actual provider spend can exceed a reservation. See [the workflow budget](GUIDE.md#checks-between-steps).
+To limit workflow admissions, use `workflow_budget_usd` in the jobs object. Each step needs a positive `max_budget_usd` reservation. The scheduler accounts for active reservations before each launch. It settles the charge from reported costs or estimates across all attempts. Unknown usage charges at least the reservation. An uncertain launch error also consumes the reservation. A step skipped before an attempt costs zero. If a reservation cannot fit after active steps finish, the step stops with `workflow_budget_reached`. Actual provider spend can exceed a reservation. See [the workflow budget](GUIDE.md#checks-between-steps).
 
 ### Start a step from verified code
 
