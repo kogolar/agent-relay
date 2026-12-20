@@ -101,6 +101,8 @@ A step that the runner skips has status `skipped`. Check its reason.
 
 You cannot recover or retry a skipped step. Run the workflow again.
 
+A step in `"max_attempts": {"<step>": 2}` (1 to 3, runner 1.10.0 or newer) retries after a check exit code 1. Only use it for approved retries. The step needs `verify` and cannot be a `results_from` source. A retry uses the same model in the same tree. It stops with `repeated_failure`, `provider_stopped`, `cancelled` or a budget reason. Check `attempts` in the row.
+
 ## Supervise a job
 
 Use dashboard for a terminal summary, dashboard --live to browse jobs and stored records or record decisions in a local browser, or dashboard --html FILE for an offline snapshot. The live dashboard has forms for CLI commands. Use the terminal if you need full command output. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.

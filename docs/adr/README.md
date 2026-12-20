@@ -27,3 +27,4 @@
 | [0023](0023-workflow-step-gates.md) | Gate workflow steps with checks, and recheck earlier checks along a base_from chain | Proposed | 2026-12-20 |
 | [0024](0024-runner-checked-facts.md) | Give base_from consumers runner-checked facts, and add optional result fields | Proposed | 2026-12-20 |
 | [0025](0025-manual-checks-and-step-approval.md) | Carry manual checks to the summary, and let a workflow step wait for the user's approval | Proposed | 2026-12-20 |
+| [0026](0026-workflow-step-retries.md) | Retry a workflow step when its own check fails | Proposed | 2026-12-20 |

@@ -263,6 +263,8 @@ Some checks need a person. List them per step in the jobs object, and add `appro
 
 Relay never runs manual checks and never marks them as passed. The summary lists them with `"run_by_relay": false`. Before `deploy` starts, the runner waits until you run `approve-step <job ID>` or `reject-step <job ID> --reason TEXT`, or use the buttons in the live dashboard or the VS Code extension. A rejection or a timeout skips the step with `approval_rejected` or `approval_timeout`. Unlike `verify`, manual checks do not gate a step by themselves.
 
+A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. Only a check exit code 1 starts another attempt, with the same model in the same tree. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
+
 From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results: the commits, the changed files from `git diff --name-status`, the source's check and its result, and a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
 
 <details>
