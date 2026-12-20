@@ -777,6 +777,19 @@ Give `verify` to every step that changes files when a later step depends on it. 
 - **Trust and cost:** an earlier check runs in the later step's tree. The later step can change the files that the check runs, for example the tests. Use checks that you trust, and review changes to tests. A chain of n steps runs n × (n − 1) / 2 more checks.
 - **Version gate:** a jobs object (`{"strict_gates": ..., "recheck_upstream": ..., "jobs": [...]}`) needs runner 1.7.0 or newer. Older runners reject it with an error. Check that `--version` shows 1.7.0 or newer.
 
+### What the next step gets
+
+A step with `results_from` gets the result of each earlier step as data. A result has the fields `decisions`, `interfaces`, `open_questions` and `warnings`. From runner 1.8.0, it can also have `rejected` (approaches that the step tried and dropped, with the reason) and `commands_run` (exact commands that already ran, with their result). These lists are what the earlier worker reports. The runner does not check them.
+
+From runner 1.8.0, a step with `base_from` also gets a block of **runner-checked facts** before the results. The runner reads them from Git and from the check, not from a worker:
+
+- the base commit, the commit where the earlier step started, and its checked snapshot commit,
+- the changed files from `git diff --name-status` between those two commits,
+- the check command of the earlier step and its result,
+- a warning for each changed file that the earlier step's report does not name, by path or by file name.
+
+The results block then has a heading that says that the reports are not checked. The facts block has at most 3,000 characters. With more changed files, the runner shows as many as fit and says how many it left out. The dry run shows `facts_limit_chars`. The step record shows `facts_chars` and `unmentioned_files`. The warnings come from a text match, so treat them as hints: a file name that two files share can hide one of them, and a report that describes a file in other words gives a warning.
+
 ## Where Relay keeps data
 
 ### The cache

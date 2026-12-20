@@ -4,7 +4,7 @@
 - **Status** Accepted
 - **Decider** The user approved this design after a review by Claude and GPT-6.3 Astra (Codex).
 
-This ADR extends [ADR-0007](0007-job-lifecycle.md) and [ADR-0009](0009-local-workflows.md). [ADR-0020](0020-verified-code-inheritance.md) adds code inheritance on top of it.
+This ADR extends [ADR-0007](0007-job-lifecycle.md) and [ADR-0009](0009-local-workflows.md). [ADR-0020](0020-verified-code-inheritance.md) adds code inheritance on top of it. [ADR-0024](0024-runner-checked-facts.md) adds two optional result fields to §3 and a runner-checked facts block next to the §4 upstream block.
 
 ## Context
 

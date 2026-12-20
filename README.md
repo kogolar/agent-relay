@@ -253,6 +253,8 @@ Include each source in `depends_on`. Check `--version` first. Runner 1.3.0 rejec
 
 Give `verify` to every step that changes files when a later step depends on it. `parallel` warns about each such step without `verify` (`ungated_steps`). Strict mode (`--strict-gates`, `"strict_gates": true` in a jobs object, or the saved setting) stops the workflow before launch. `"recheck_upstream": true` in a jobs object runs the checks of the earlier `base_from` steps again after each step's own check. A jobs object needs runner 1.7.0 or later. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps).
 
+From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results: the commits, the changed files from `git diff --name-status`, the source's check and its result, and a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
+
 <details>
 <summary>Result limits, snapshot checks and Git cleanup</summary>
 

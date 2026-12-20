@@ -25,3 +25,4 @@
 | [0021](0021-user-guide.md) | One user guide for GitHub and the dashboard | Accepted | 2026-12-17 |
 | [0022](0022-dashboard-job-text.md) | Show prompts, answers, work traces and handoffs in the dashboard | Accepted | 2026-12-18 |
 | [0023](0023-workflow-step-gates.md) | Gate workflow steps with checks, and recheck earlier checks along a base_from chain | Proposed | 2026-12-20 |
+| [0024](0024-runner-checked-facts.md) | Give base_from consumers runner-checked facts, and add optional result fields | Proposed | 2026-12-20 |
