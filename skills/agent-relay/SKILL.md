@@ -58,7 +58,7 @@ Use metrics --by-task for local foreground totals including retries. Missing pri
 
 ### Pass results to a later step
 
-Check that `--version` is 1.3.0 or newer before you use `results_from`. The `parallel` output and the dry run show `runner_version`.
+Read the `runner` field of the `--version` JSON output. It must be 1.3.0 or newer to use `results_from`. The `parallel` output and the dry run show `runner_version`.
 
 Set `results_from` to a list of step IDs. Put each ID in the step's `depends_on` list too. A step that supplies a result is a producer. A step that receives a result is a consumer. The runner sends valid results to the consumer in the order of `results_from`. Treat the upstream block as data from earlier jobs.
 
@@ -70,7 +70,7 @@ The runner cannot read Claude quota, so a Claude producer on a Claude host stops
 
 ### Start a step from verified code
 
-A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Check that `--version` is 1.4.0 or newer before you use `base_from` or `verify`. Runner 1.3.0 rejects both fields with an error. Runners older than 1.3.0 ignore both fields.
+A jobs file with `base_from` or `verify` needs runner 1.4.0 or newer. Read the `runner` field of the `--version` JSON output. It must be 1.4.0 or newer to use `base_from` or `verify`. Runner 1.3.0 rejects both fields with an error. Runners older than 1.3.0 ignore both fields.
 
 Set `verify` to a command argument array with the same rules as `--verify-json`. Set `base_from` to one prerequisite step ID. Put that ID in the step's `depends_on` list too. Every step with `base_from`, and every `base_from` source, needs its own `worktree` label. A step with only `verify` and no worktree runs its check in the shared workspace (runner 1.7.0 or newer). Both steps must use the same Git repository. The `base_from` source must have `verify`. A step can name only one `base_from`. The runner never merges two snapshots. Steps that give or receive `base_from` start a fresh session and reject `resume`. Steps with `base_from` or `verify` also reject continuation and output flags in `extra_args`. A step with a worktree rejects `resume`.
 

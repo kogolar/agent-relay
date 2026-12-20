@@ -249,7 +249,7 @@ Use unique step IDs and set each provider. A task type selects a model within th
 | `results_from` | Receive structured results as prompt data. Requires runner 1.3.0 or later. |
 | `base_from` | Start from one prerequisite’s verified code snapshot. Set `verify` on the source. Both fields require runner 1.4.0 or later. |
 
-Include each source in `depends_on`. Check `--version` first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Run the workflow again for skipped steps.
+Include each source in `depends_on`. Check the `runner` field of the `--version` JSON output first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Run the workflow again for skipped steps.
 
 Give `verify` to every step that changes files when a later step depends on it. `parallel` warns about each such step without `verify` (`ungated_steps`). Strict mode (`--strict-gates`, `"strict_gates": true` in a jobs object, or the saved setting) stops the workflow before launch. `"recheck_upstream": true` in a jobs object runs the checks of the earlier `base_from` steps again after each step's own check. A jobs object needs runner 1.7.0 or later. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps).
 
