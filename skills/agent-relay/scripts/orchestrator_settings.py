@@ -154,7 +154,7 @@ def view() -> dict[str, Any]:
         "--strict-gates": "Off",
     }
     descriptions = {
-        "--host-provider": "The provider that runs the supervising AI. The router uses this to protect the host’s quota. The terminal environment can override this setting.",
+        "--host-provider": "The provider of the agent that you use yourself. Relay protects its quota. Balanced routing prefers other providers for workers. To choose a worker, use Allowed providers, Task roles or Pinned dispatch model. The terminal environment can override this setting.",
         "--allow-provider": "The providers the router can use. A model must belong to an allowed provider, even if you set it as a task preference.",
         "--routing-policy": "Balanced follows the task’s normal model order. Economy gives priority to lower estimated cost. Quality favors higher-tier models.",
         "--host-reserve-percent": "The percentage of each reported quota window to keep available for the host. A shared worker cannot start if the remaining quota is at or below this reserve.",

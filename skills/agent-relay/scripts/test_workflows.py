@@ -175,6 +175,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertTrue(all(fields.values()))
         self.assertTrue(all(roles.values()))
         self.assertIn("attempt", fields["--max-attempts"])
+        self.assertIn("prefers other providers", fields["--host-provider"])
+        for choice in ("Allowed providers", "Task roles", "Pinned dispatch model"):
+            self.assertIn(choice, fields["--host-provider"])
         self.assertIn("provider", roles["security_review"])
         self.assertIn("independent", roles["review"])
 

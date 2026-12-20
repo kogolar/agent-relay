@@ -213,7 +213,7 @@ python3 "$RUNNER" preflight
 | Runner | The Python program `orchestrator_job.py`. It does all the work. The extension and the dashboard start it. |
 | Provider | An agent family: `claude`, `codex`, or `gemini`. |
 | Worker | The agent process that does the task. |
-| Host provider | The agent that you use yourself at the same time. Relay protects its quota. |
+| Host provider | The agent that you use yourself at the same time. Relay protects its quota. Balanced routing prefers other providers for workers. |
 | Task type | The kind of work, for example `coding`. It sets the model order and the effort. |
 | Effort | The reasoning level of the model: `medium`, `high`, `xhigh`, or `max`. |
 | Check command, verifier | The command that Relay runs after the worker, for example your tests. |
@@ -547,7 +547,7 @@ The dashboard saves these settings in `settings.json` in the cache. The column "
 
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
-| Host provider | `--host-provider` | No host provider | route, plan, dispatch, benchmark, run, resume, unblock, handoff, parallel, review, bg | The provider that you use yourself at the same time. Relay protects its quota. `AGY_ORCHESTRATOR_HOST_PROVIDER` overrides this setting. |
+| Host provider | `--host-provider` | No host provider | route, plan, dispatch, benchmark, run, resume, unblock, handoff, parallel, review, bg | The provider that you use yourself at the same time. Relay protects its quota. Balanced routing prefers other providers. To choose workers, use Allowed providers, Task roles or Pinned dispatch model. `AGY_ORCHESTRATOR_HOST_PROVIDER` overrides this setting. |
 | Allowed providers | `--allow-provider` | Route can use any provider. Plan, Dispatch, and Benchmark need a selection. | route, plan, dispatch, benchmark | The providers that the router can use. A model must belong to an allowed provider, also when you set it as a task preference. |
 | Routing policy | `--routing-policy` | Balanced | route, plan, dispatch | Balanced follows the normal model order of the task. Economy prefers a lower estimated cost. Quality prefers higher-tier models. |
 | Host quota reserve (%) | `--host-reserve-percent` | 20% with a host provider | the same as Host provider | The part of each reported quota window that Relay keeps for the host. A shared worker does not start when the remaining quota is at or below this reserve. Relay ignores it when no host provider is set. |

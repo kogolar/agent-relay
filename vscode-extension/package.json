@@ -168,7 +168,7 @@
             "You also use Gemini in Antigravity. In VS Code, Relay sends work to Gemini through agy only while more than Host Reserve Percent of each Gemini quota window is left. In the Antigravity editor, Relay does not use agy."
           ],
           "scope": "application",
-          "markdownDescription": "The agent that you use at the same time as Relay, on the same account. Relay then keeps **Host Reserve Percent** of that agent's quota for you. Claude Code does not report its quota, so with `claude` Relay does not send work to Claude unless you also select **Allow Unknown Host Quota**. Only your user settings can set it."
+          "markdownDescription": "The agent that you use at the same time as Relay, on the same account. Relay keeps **Host Reserve Percent** of its quota for you. Balanced routing prefers other providers for workers. To choose a worker, select the providers when you start a job or use **Preferred Model**. You can also set **Task roles**, **Allowed providers** and **Pinned dispatch model** in the dashboard. Claude Code does not report its quota, so with `claude` Relay does not send work to Claude unless you also select **Allow Unknown Host Quota**. Only your user settings can set it."
         },
         "agentRelay.hostReservePercent": {
           "type": ["integer", "null"],
