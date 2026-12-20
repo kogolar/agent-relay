@@ -49,6 +49,10 @@ if "--resume" in sys.argv:
     assert sys.argv[sys.argv.index("--resume")+1] in ("local", "job1")
     assert "original-marker" not in sys.argv[-1]
     Path("resumed.txt").write_text("yes")
+if "sleep-clean" in sys.argv[-1]:
+    if "quota" in sys.argv[-1]:
+        print("Rate limit exceeded, try again in 15 minutes", file=sys.stderr, flush=True)
+    time.sleep(20)
 if "partial" in sys.argv[-1]:
     Path("app.py").write_text("partial")
     print(json.dumps({"session_id":"job1", "is_error": True, "error": "rate_limit_error"}))
@@ -559,6 +563,18 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual((resume["model"], resume["effort"], resume["cwd"]),
                          ("claude-opus-5-5", "high", result["cwd"]))
         self.cli("resume", "unknown", "--provider", "claude", "--prompt", "go", "--dry-run", expected=2)
+
+    def test_timed_out_worker_with_clean_tree_is_mid_task(self) -> None:
+        for prompt in ("sleep-clean", "sleep-clean quota"):
+            with self.subTest(prompt=prompt):
+                result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo),
+                                  "--prompt", prompt, "--timeout", "1", "--wrap-json", expected=124)
+                self.assertTrue(result["timed_out"])
+                self.assertTrue(result["partial_work"])
+                self.assertEqual(result["failure_stage"], "mid_task")
+                self.assertNotEqual(result["recommended_action"], "fallback_now")
+                self.assertEqual(result["dirty_files"], [])
+                self.assertIsNotNone(result["handoff_file"])
 
     def test_preexisting_edits_and_nonresumable_limit(self) -> None:
         (self.repo / "app.py").write_text("local")

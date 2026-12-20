@@ -1216,7 +1216,8 @@ def extract_run_diagnostics(
     )
     output_tokens = usage.get("output_tokens") if usage else None
     has_output = isinstance(output_tokens, int) and output_tokens > 0
-    partial_work = (baseline is not None and has_dirty) or has_turns or has_spend or has_output
+    # A timeout may leave side effects outside the Git tree or no final response.
+    partial_work = timed_out or (baseline is not None and has_dirty) or has_turns or has_spend or has_output
 
     failure_stage: str | None = None
     if not effective_ok:
@@ -2152,7 +2153,8 @@ def cmd_bg(args: argparse.Namespace) -> int:
         "cwd": str(cwd),
         "stdout": result["stdout"].strip(),
         "stderr": result["stderr"].strip(),
-        "failure_stage": None if effective_ok else "before_start",
+        "timed_out": result["timed_out"],
+        "failure_stage": None if effective_ok else ("mid_task" if result["timed_out"] else "before_start"),
         **rate_info,
         **auth_info,
     }
