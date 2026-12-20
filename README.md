@@ -265,7 +265,7 @@ Relay never runs manual checks and never marks them as passed. The summary lists
 
 A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. Only a check exit code 1 starts another attempt, with the same model in the same tree. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
 
-From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results: the commits, the changed files from `git diff --name-status`, the source's check and its result, and a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
+From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results. This block includes the commits and the files from `git diff --name-status`. It also includes the source's check and its result. Relay adds a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
 
 <details>
 <summary>Result limits, snapshot checks and Git cleanup</summary>
@@ -283,7 +283,7 @@ Missing, invalid or oversized results skip the consumer. See the [upstream resul
 ]
 ```
 
-Give each step with `base_from` a separate worktree in the same repository. A step with only `verify` can also run in the shared checkout. Its check then runs there while the step holds the checkout. Relay never merges snapshots. A temporary Git index creates the source snapshot without changing the real index or `HEAD`. Relay rejects conflicts, a moved `HEAD`, changed submodules, tracked or untracked paths that match secret patterns and symlinks outside the worktree.
+Give each step with `base_from` a separate worktree in the same repository. A step with only `verify` can also run in the shared checkout. Its check then runs there while the step holds the checkout. Relay never merges snapshots. Relay uses a temporary Git index to make the source snapshot. It keeps the real index and `HEAD` unchanged. Relay rejects conflicts, a moved `HEAD` and changed submodules. It also rejects paths that match secret patterns, including untracked paths. It rejects symlinks that point outside the worktree.
 
 Relay runs the trusted check in a clean worktree at the snapshot. Only a passing `snapshot_commit` can start the consumer. Look for `base_unverified` or `snapshot_rejected` on skipped jobs. Relay keeps failed worktrees for inspection.
 

@@ -118,7 +118,7 @@ For a job in your open folder, the agent changes the files directly and commits 
 - Select **Open Source Control** on the changes to use the normal Git view.
 - To keep a change, commit it. To undo it, discard it in Source Control.
 
-A terminal workflow step that uses a Relay worktree appears in the workspace folder that started the run. Relay does not open files from outside the workspace in the current window. To review a changed file in a worktree job, select or right-click the file and select **Open Worktree**. Relay checks that Git lists the folder as a worktree of the same repository under `~/.cache/agy-orchestrator/worktrees/` (or `AGY_ORCHESTRATOR_CACHE_DIR/worktrees/`). Then Relay opens the worktree root in a new VS Code window. For `base_from` workflows, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run. In a chain of worktree steps, integrate only the last consumer's worktree.
+A workflow step with a Relay worktree appears in the workspace folder that started the run. Relay does not open files from outside the workspace in the current window. To review a changed file, select or right-click the file. Select **Open Worktree**. Relay checks that Git lists the folder as a worktree of the same repository. The folder must be under `~/.cache/agy-orchestrator/worktrees/` (or `AGY_ORCHESTRATOR_CACHE_DIR/worktrees/`). Relay opens the worktree root in a new VS Code window. For `base_from` workflows, Relay makes snapshot commits only under `refs/relay/workflows/`. Relay deletes the refs at the end of the run. In a chain of worktree steps, integrate only the last consumer's worktree.
 
 Start a job on a clean working tree when you can. Then the diff shows only the agent's changes.
 
