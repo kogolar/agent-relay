@@ -3,8 +3,10 @@ from __future__ import annotations
 
 from collections.abc import Callable
 import json
+import math
 from pathlib import Path
 import re
+import sys
 from typing import Any
 
 from costs import cost_estimate, cost_totals
@@ -47,6 +49,16 @@ def text_list(value: object) -> list[str] | None:
     if not isinstance(value, list):
         return None
     return [item for item in value if isinstance(item, str) and item]
+
+
+def workflow_budget_fields(job: dict[str, Any]) -> dict[str, Any]:
+    """Only expose finite, nonnegative budget figures from the local record."""
+    result = {}
+    for key in ("workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd"):
+        value = job.get(key)
+        if type(value) in (int, float) and 0 <= value <= sys.float_info.max and math.isfinite(value):
+            result[key] = value
+    return result
 
 
 def step_approval(job: dict[str, Any]) -> dict[str, Any] | None:
@@ -117,6 +129,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
     approval = step_approval(job)
     return {
         **fields(job, JOB_FIELDS),
+        **workflow_budget_fields(job),
         **({"upstream_checks": checks} if checks is not None else {}),
         **({"manual_checks": manual} if manual else {}),
         **({"approval": approval} if approval is not None else {}),

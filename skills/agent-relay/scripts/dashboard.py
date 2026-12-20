@@ -15,7 +15,7 @@ from typing import Any
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
-from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records, upstream_checks
+from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records, upstream_checks, workflow_budget_fields
 import guide_page
 from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
@@ -64,7 +64,7 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
             (*row[:-1], cell(job.get("workflow_id"), 8), cell(job.get("step_id")),
              cell_list(job.get("depends_on")), cell(job.get("result_status")),
              cell(job.get("base_commit"), 12), cell(job.get("input_commit"), 12),
-             cell(job.get("snapshot_commit"), 12), checks_cell(job), row[-1])
+             cell(job.get("snapshot_commit"), 12), checks_cell(job), budget_cell(job), row[-1])
             for job, row in zip(jobs, view["rows"])
         ]
     return view
@@ -81,6 +81,17 @@ def cell_list(value: object) -> str:
     if not isinstance(value, list):
         return "—"
     return ", ".join(item for item in value if isinstance(item, str) and item) or "—"
+
+
+def budget_cell(job: dict[str, Any]) -> str:
+    fields = workflow_budget_fields(job)
+    if "workflow_budget_usd" not in fields:
+        return "—"
+    limit = fields["workflow_budget_usd"]
+    reserved = fields.get("workflow_budget_reservation_usd")
+    charged = fields.get("workflow_budget_charge_usd")
+    step = f"${charged:.6g} charged" if charged is not None else f"${reserved:.6g} requested" if reserved is not None else "—"
+    return f"{step} / ${limit:.6g} workflow"
 
 
 def checks_cell(job: dict[str, Any]) -> str:
@@ -114,7 +125,7 @@ def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 HEADERS = ("Job", "Task", "Model", "Effort", "Status", "Attempts", "Elapsed",
-           "Workflow", "Step", "Waits for", "Result", "Base commit", "Input commit", "Snapshot", "Earlier checks",
+           "Workflow", "Step", "Waits for", "Result", "Base commit", "Input commit", "Snapshot", "Earlier checks", "Workflow budget",
            "Reason")
 
 

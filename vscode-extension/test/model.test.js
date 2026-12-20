@@ -336,3 +336,11 @@ test('an explicitly skipped check has no verified result', () => {
     assert.equal(model.statusIcon(job).color, undefined);
     assert.match(model.formatAttempt(job.attempts[0], 0), /Check skipped/);
 });
+
+test('shows workflow budget fields and ignores bad values', () => {
+    assert.deepEqual(model.workflowFacts(job({ workflow_budget_usd: 10, workflow_budget_reservation_usd: 2,
+        workflow_budget_charge_usd: 0 })), ['Workflow budget (USD): 10', 'Step reservation (USD): 2',
+        'Step budget charge (USD): 0']);
+    assert.deepEqual(model.workflowFacts(job({ workflow_budget_usd: '10', workflow_budget_reservation_usd: -1,
+        workflow_budget_charge_usd: Infinity })), []);
+});

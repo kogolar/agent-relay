@@ -3,11 +3,14 @@ from __future__ import annotations
 
 from concurrent.futures import FIRST_COMPLETED, Future, ThreadPoolExecutor, wait
 from graphlib import TopologicalSorter
+from decimal import Decimal
+import math
 import json
 import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 from typing import Any, Callable, Literal
 
 from verification import check_failure
@@ -160,10 +163,47 @@ def base_chain(bases: dict[str, str], key: str) -> list[str]:
     return chain[::-1]
 
 
+def workflow_charge(attempts: list[dict[str, Any]], reservation: float | Decimal) -> Decimal:
+    """Use reported cost first, then an estimate. Unknown usage consumes the reservation."""
+    known = Decimal(0)
+    unknown = False
+    for attempt in attempts:
+        value = attempt.get("cost_usd")
+        if value is None:
+            value = attempt.get("estimated_cost_usd")
+        if type(value) not in (int, float) or not 0 <= value <= sys.float_info.max or not math.isfinite(value):
+            unknown = True
+        else:
+            known += Decimal(str(value))
+    return max(known, Decimal(str(reservation))) if unknown else known
+
+
+class WorkflowBudget:
+    """The scheduler alone owns reservations and settles them when a step ends."""
+
+    def __init__(self, limit: float) -> None:
+        self.limit = Decimal(str(limit))
+        self.charged = Decimal(0)
+        self.reserved: dict[str, Decimal] = {}
+
+    def reserve(self, key: str, amount: float) -> bool:
+        requested = Decimal(str(amount))
+        if self.charged + sum(self.reserved.values()) + requested > self.limit:
+            return False
+        self.reserved[key] = requested
+        return True
+
+    def settle(self, key: str, result: dict[str, Any]) -> None:
+        if key in self.reserved:
+            reservation = self.reserved.pop(key)
+            if result.get("returncode") is not None:
+                self.charged += workflow_charge(result.get("attempts") or [{}], reservation)
+
+
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
              run: Callable[[dict[str, Any], dict[str, dict]], dict[str, Any]],
              on_skip: Callable[[dict[str, Any], str, list[str]], dict[str, Any]],
-             sources: dict[str, list[str]]) -> list[dict[str, Any]]:
+             sources: dict[str, list[str]], budget: WorkflowBudget | None = None) -> list[dict[str, Any]]:
     tasks = dict(zip(graph, plans))
     order = TopologicalSorter(graph)
     order.prepare()
@@ -172,6 +212,8 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
     ready: list[str] = []
 
     def finish(key: str, result: dict[str, Any]) -> None:
+        if budget is not None:
+            budget.settle(key, result)
         done[key] = {**result, "id": key, "depends_on": graph[key]}
         order.done(key)
 
@@ -199,6 +241,12 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                     finish(key, on_skip(tasks[key], reason, unavailable))
                 elif failed:
                     finish(key, on_skip(tasks[key], "prerequisite_failed", failed))
+                elif budget is not None and not budget.reserve(key, tasks[key]["max_budget_usd"]):
+                    # Wait for active steps to settle before deciding that a reservation cannot fit.
+                    if active:
+                        ready.insert(0, key)
+                        break
+                    finish(key, on_skip(tasks[key], "workflow_budget_reached", []))
                 else:
                     if base:
                         tasks[key]["input_commit"] = done[base]["snapshot_commit"]

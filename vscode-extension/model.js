@@ -27,7 +27,8 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
  *   input_commit?: string, snapshot_commit?: string, upstream_checks?: unknown, manual_checks?: unknown,
- *   approval?: unknown }} Job
+ *   approval?: unknown, workflow_budget_usd?: number, workflow_budget_reservation_usd?: number,
+ *   workflow_budget_charge_usd?: number }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
@@ -134,6 +135,13 @@ function workflowFacts(job) {
     facts.push(...upstreamCheckFacts(job.upstream_checks));
     for (const check of textList(job.manual_checks)) facts.push(`Manual check (not run by Relay): ${check}`);
     facts.push(...approvalFacts(job.approval));
+    for (const [title, value] of [
+        ['Workflow budget (USD)', job.workflow_budget_usd],
+        ['Step reservation (USD)', job.workflow_budget_reservation_usd],
+        ['Step budget charge (USD)', job.workflow_budget_charge_usd],
+    ]) {
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) facts.push(`${title}: ${value}`);
+    }
     if (job.status === 'skipped' && typeof job.stop_reason === 'string' && job.stop_reason) {
         const blockers = workflowSteps(job.blocked_by);
         facts.push(`Skipped: ${job.stop_reason}${blockers ? ` (blocked by ${blockers})` : ''}`);

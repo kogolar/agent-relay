@@ -965,6 +965,53 @@ class WorkflowTests(test_execution.ExecutionFixture):
         for changed in (a["dirty_files"], oj.load_job(a["job_id"])["changed_files"]):
             self.assertTrue({"?? run1.txt", "?? run2.txt"} <= set(changed), changed)
 
+    def test_workflow_budget_reserves_before_concurrent_launch(self) -> None:
+        calls = self.counting_worker(replies={"a": {"total_cost_usd": 0.6}, "b": {"total_cost_usd": 0.6}})
+        specs = [{"id": step, "worktree": step, "max_budget_usd": 0.6} for step in ("a", "b")]
+        report, _ = self.run_steps(specs, "--max-workers", "2", jobs={"workflow_budget_usd": 1}, expected=1)
+        self.assertEqual(len(calls.read_text().splitlines()), 1)
+        first, second = report["jobs"]
+        self.assertEqual(first["workflow_budget_charge_usd"], 0.6)
+        self.assertEqual(second["stop_reason"], "workflow_budget_reached")
+        record = oj.load_job(second["job_id"])
+        self.assertEqual(record["status"], "skipped")
+        self.assertEqual(record["workflow_budget_reservation_usd"], 0.6)
+        self.assertEqual(report["workflow_budget_charge_usd"], 0.6)
+
+    def test_workflow_budget_releases_unused_reservation(self) -> None:
+        calls = self.counting_worker(replies={step: {"total_cost_usd": 0.4} for step in ("a", "b")})
+        specs = [{"id": step, "worktree": step, "max_budget_usd": 0.6} for step in ("a", "b")]
+        report, _ = self.run_steps(specs, "--max-workers", "2", jobs={"workflow_budget_usd": 1})
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        self.assertEqual(report["workflow_budget_charge_usd"], 0.8)
+
+    def test_workflow_budget_charges_unknown_attempts(self) -> None:
+        self.counting_worker()
+        specs = [{"id": step, "worktree": step, "max_budget_usd": 0.6} for step in ("a", "b")]
+        report, _ = self.run_steps(specs, jobs={"workflow_budget_usd": 1}, expected=1)
+        self.assertEqual(report["jobs"][0]["workflow_budget_charge_usd"], 0.6)
+        self.assertEqual(report["jobs"][1]["stop_reason"], "workflow_budget_reached")
+
+    def test_workflow_budget_charges_failed_retry_attempts(self) -> None:
+        self.counting_worker(replies={"a": {"total_cost_usd": 0.3}})
+        specs = [{"id": "a", "worktree": "w", "verify": PASS_SECOND, "max_budget_usd": 0.8}]
+        report, _ = self.run_steps(specs, jobs={"workflow_budget_usd": 1, "max_attempts": {"a": 2}})
+        self.assertEqual(report["jobs"][0]["workflow_budget_charge_usd"], 0.6)
+
+    def test_workflow_budget_costs_prefer_reported_and_then_estimated(self) -> None:
+        amounts = [{"cost_usd": 0.1, "estimated_cost_usd": 0.9},
+                   {"cost_usd": None, "estimated_cost_usd": 0.2}]
+        self.assertEqual(float(oj.workflow_charge(amounts, 1)), 0.3)
+        self.assertEqual(float(oj.workflow_charge(amounts + [{}], 1)), 1.0)
+        self.assertEqual(float(oj.workflow_charge(amounts + [{}], 0.1)), 0.3)
+
+    def test_workflow_budget_requires_per_step_reservations(self) -> None:
+        self.run_steps([{"id": "a"}], "--dry-run", jobs={"workflow_budget_usd": 1}, expected=2)
+        for limit in (None, True, 0, -1, "1"):
+            with self.subTest(limit=limit):
+                self.run_steps([{"id": "a", "max_budget_usd": 1}], "--dry-run",
+                               jobs={"workflow_budget_usd": limit}, expected=2)
+
     def test_step_without_max_attempts_runs_once(self) -> None:
         self.counting_worker()
         report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}], expected=1)
@@ -1797,6 +1844,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             "depends_on": ["Read<A>"], "results_from": ["Read<A>"], "result_status": "valid",
             "upstream_sources": ["Read<A>"], "upstream_chars": 41, "upstream_estimated_tokens": 11,
             "blocked_by": [], "origin_cwd": str(self.repo),
+            "workflow_budget_usd": 5, "workflow_budget_reservation_usd": 1, "workflow_budget_charge_usd": 0.5,
         }
         job = Job(task="coding", cwd=str(self.repo / "worktree"), **workflow,
                   result={"decisions": ["fixture-private-result"]})
@@ -1874,7 +1922,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                   provider=["claude"])
         job.update("completed", stop_reason=5)
         record = json.loads(job.path.read_text())
-        record.update(attempts="many", elapsed_seconds="slow")
+        record.update(attempts="many", elapsed_seconds="slow", workflow_budget_usd="bad",
+                      workflow_budget_reservation_usd=-1, workflow_budget_charge_usd=True)
         job.path.write_text(json.dumps(record))
         running = Job(task="coding", depends_on=["Read<A>", 2, ""])
         running.update("running")
@@ -1887,7 +1936,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             view = dashboard.snapshot(5, {})
         lines = dashboard.terminal(view).splitlines()
         row = next(line for line in lines if line.startswith(job.key)).split()
-        self.assertEqual(row[1:], ["—"] * 3 + ["completed"] + ["—"] * 11)
+        self.assertEqual(row[1:], ["—"] * 3 + ["completed"] + ["—"] * 12)
         running_row = next(line for line in lines if line.startswith(running.key)).split()
         self.assertEqual(running_row[6], "—")
         self.assertIn("Read<A>", running_row)

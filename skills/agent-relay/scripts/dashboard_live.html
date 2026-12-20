@@ -623,6 +623,9 @@ function workflowFacts(job, jobsByStep) {
   ['Earlier checks', upstreamChecks(job.upstream_checks)],
   ['Manual checks (not run by Relay)', job.manual_checks],
   ['Approval', approvalText(job.approval)],
+  ['Workflow budget (USD)', job.workflow_budget_usd],
+  ['Step reservation (USD)', job.workflow_budget_reservation_usd],
+  ['Step budget charge (USD)', job.workflow_budget_charge_usd],
  ]);
 }
 function approvalText(approval) {

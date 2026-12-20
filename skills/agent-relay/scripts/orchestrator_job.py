@@ -25,7 +25,8 @@ from benchmark import compare
 from costs import cost_estimate, cost_totals
 from workflow import (CONTEXT_LIMIT, BaselineStopped, base_chain, base_sources, check_summary, compare_checks,
                       compose_prompt, dependencies, gate_mode, has_worktree_label, producers, read_manifest,
-                      render_context, repository_key, result_sources, schedule, ungated_steps, with_context)
+                      render_context, repository_key, result_sources, schedule, ungated_steps, with_context,
+                      WorkflowBudget, workflow_charge)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import (ACTIVE, AWAITING_STEP_APPROVAL, SKIPPED, STEP_DECISIONS, Job, control, load_job,
@@ -1124,6 +1125,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
     "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
+    "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd",
 )
 
 
@@ -2217,7 +2219,7 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
 
 
 JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
-                      "approval_timeout_minutes", "max_attempts")
+                      "approval_timeout_minutes", "max_attempts", "workflow_budget_usd")
 MANUAL_CHECKS_PER_STEP = 20
 MANUAL_CHECK_CHARS = 500
 DEFAULT_APPROVAL_MINUTES = 60
@@ -2233,6 +2235,7 @@ class JobsSpec(NamedTuple):
     approve_before: tuple[str, ...] = ()
     approval_timeout_minutes: int = DEFAULT_APPROVAL_MINUTES
     max_attempts: dict[str, int] = {}
+    workflow_budget_usd: float | None = None
 
 
 def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -2312,7 +2315,7 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
                 raise ValueError("recheck_upstream must be true or false.")
             recheck_upstream = data["recheck_upstream"]
         options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes",
-                                              "max_attempts") if key in data}
+                                              "max_attempts", "workflow_budget_usd") if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
@@ -2346,7 +2349,22 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
         if type(minutes) is not int or not 1 <= minutes <= MAX_APPROVAL_MINUTES:
             raise ValueError(f"approval_timeout_minutes must be an integer from 1 to {MAX_APPROVAL_MINUTES}.")
     attempts = parse_max_attempts(options["max_attempts"], data, graph) if "max_attempts" in options else {}
-    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts)
+    workflow_budget = options.get("workflow_budget_usd")
+    if "workflow_budget_usd" in options:
+        if workflow_budget is None:
+            raise ValueError("workflow_budget_usd must be greater than 0.")
+        validate_positive(workflow_budget, "workflow_budget_usd")
+        if workflow_budget > sys.float_info.max:
+            raise ValueError("workflow_budget_usd is too large.")
+        for key, step in zip(graph, data):
+            if step.get("max_budget_usd") is None:
+                raise ValueError(f"Step {key} needs max_budget_usd to reserve part of workflow_budget_usd.")
+            if step["max_budget_usd"] > sys.float_info.max:
+                raise ValueError(f"Step {key} has a max_budget_usd that is too large.")
+            if any(flag == "--max-budget-usd" or flag.startswith("--max-budget-usd=")
+                   for flag in normalize_str_list(step.get("extra_args"))):
+                raise ValueError(f"Step {key} must set its budget through max_budget_usd only.")
+    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts, workflow_budget)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
@@ -2538,6 +2556,7 @@ class WorkflowRun:
         # Steps where the runner raised before or around the worker are not worker metrics.
         self.runner_raised: set[str] = set()
         self.workflow_id = uuid4().hex
+        self.budget = None if jobs_spec.workflow_budget_usd is None else WorkflowBudget(jobs_spec.workflow_budget_usd)
 
     def execute_plan(self, plan: dict[str, Any], prompt: str | None = None, *, cwd: Path | None = None,
                      resume: str | None = None, max_budget_usd: float | None = None) -> dict[str, Any]:
@@ -2609,8 +2628,11 @@ class WorkflowRun:
             preview["upstream_max_estimated_tokens"] = estimate_tokens(free)
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
+            if self.budget is not None:
+                preview["workflow_budget_reservation_usd"] = plan["max_budget_usd"]
             previews.append(preview)
-        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report,
+        report = {} if self.budget is None else {"workflow_budget_usd": float(self.budget.limit)}
+        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report, **report,
                           "manual_checks": manual_report(plans), "jobs": previews}, indent=2))
         return 0
 
@@ -2632,6 +2654,12 @@ class WorkflowRun:
             if field in job.data:
                 entry[field] = job.data[field]
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
+        if self.budget is not None:
+            reservation = job.data["workflow_budget_reservation_usd"]
+            charge = workflow_charge(job.data["attempts"] or [{}], reservation) if launched else 0
+            job.data["workflow_budget_charge_usd"] = float(charge)
+            entry.update({field: job.data[field] for field in ("workflow_budget_usd",
+                          "workflow_budget_reservation_usd", "workflow_budget_charge_usd")})
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
             self.trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
@@ -2972,9 +3000,13 @@ class WorkflowRun:
                 if plan["result_schema"]:
                     plan["result_sink"] = {}
                 self.stacks[job.key] = controller.enter_context(ExitStack())
+                if self.budget is not None:
+                    job.data.update(workflow_budget_usd=float(self.budget.limit),
+                                    workflow_budget_reservation_usd=plan["max_budget_usd"])
                 plan["job"] = self.stacks[job.key].enter_context(job.track())
             try:
-                results = schedule(plans, graph, min(args.max_workers, len(plans)), self.guarded_run, self.on_skip, sources)
+                schedule_args = (plans, graph, min(args.max_workers, len(plans)), self.guarded_run, self.on_skip, sources)
+                results = schedule(*schedule_args, budget=self.budget) if self.budget is not None else schedule(*schedule_args)
             finally:
                 # Run every cleanup even if another repository reports an error.
                 with ExitStack() as cleanup:
@@ -3082,6 +3114,8 @@ class WorkflowRun:
             "manual_checks": manual_report(plans, {row["index"]: row["status"] for row in results}),
             "jobs": [compact_result(job) for job in results] if args.compact else results,
         }
+        if self.budget is not None:
+            summary.update(workflow_budget_usd=float(self.budget.limit), workflow_budget_charge_usd=float(self.budget.charged))
         print(json.dumps(summary, indent=2))
         return 0 if summary["succeeded"] == len(results) else 1
 
