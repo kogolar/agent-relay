@@ -398,7 +398,7 @@ function treeItem(element) {
         ].filter(Boolean).join('\n');
         item.iconPath = themeIcon(model.statusIcon(job));
         item.contextValue = job.status === AWAITING_STEP_APPROVAL ? 'job.active.approval'
-            : ACTIVE.has(job.status) ? 'job.active' : 'job.finished';
+            : ACTIVE.has(job.status) ? 'job.active' : job.status === 'awaiting_acceptance' ? 'job.awaiting' : 'job.finished';
         return item;
     }
     if (element.kind === 'attempt') {
@@ -842,6 +842,12 @@ function activate(context) {
             await refresh();
             void vscode.window.showInformationMessage(`Cancellation requested for ${jobTitle(job)}.`);
         },
+        async acceptJob(item) {
+            await decideJob(item, 'accept');
+        },
+        async rejectJob(item) {
+            await decideJob(item, 'reject');
+        },
         async approveStep(item) {
             await decideStep(item, 'approve-step');
         },
@@ -861,6 +867,39 @@ function activate(context) {
             }
         },
     };
+    async function decideJob(item, action) {
+        let id = selectedJobId(item);
+        if (!id) {
+            const choices = jobs.filter(job => job.status === 'awaiting_acceptance')
+                .map(job => ({ label: jobTitle(job), description: label(job.status), id: job.job_id }));
+            if (!choices.length) {
+                await vscode.window.showInformationMessage('No job waits for acceptance.');
+                return;
+            }
+            id = (await vscode.window.showQuickPick(choices, { placeHolder: 'Select a job that waits for acceptance' }))?.id;
+        }
+        if (!id) return;
+        const runner = await runnerConfig();
+        const job = await readJob(runner, id);
+        if (job.status !== 'awaiting_acceptance') {
+            await refresh();
+            throw new Error('This job no longer waits for acceptance.');
+        }
+        if (action === 'reject') {
+            const choice = await vscode.window.showWarningMessage(`Reject ${jobTitle(job)}?`, {
+                modal: true, detail: 'This records your decision. It does not undo changes to files.',
+            }, 'Reject Job');
+            if (choice !== 'Reject Job') return;
+        }
+        const { code, data } = await run(runner, [action, id]);
+        const expected = action === 'accept' ? 'completed' : 'rejected';
+        if (code !== 0 || !model.validJob(data) || data.job_id !== id || data.status !== expected) {
+            throw new Error('Check the current job status.');
+        }
+        await refresh();
+        void vscode.window.showInformationMessage(`${label(expected)}: ${jobTitle(job)}.`);
+    }
+
     /** Approve or reject a workflow step that waits. The runner, not the extension, starts or skips it. */
     async function decideStep(item, action) {
         let id = selectedJobId(item);

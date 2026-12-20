@@ -35,6 +35,8 @@
       { "command": "agentRelay.openWorktree", "title": "Open Worktree", "category": "Relay", "icon": "$(folder-opened)" },
       { "command": "agentRelay.showChanges", "title": "Open Source Control", "category": "Relay", "icon": "$(source-control)" },
       { "command": "agentRelay.cancel", "title": "Cancel Active Job", "category": "Relay", "icon": "$(debug-stop)" },
+      { "command": "agentRelay.acceptJob", "title": "Accept Job", "category": "Relay", "icon": "$(check)" },
+      { "command": "agentRelay.rejectJob", "title": "Reject Job", "category": "Relay", "icon": "$(close)" },
       { "command": "agentRelay.approveStep", "title": "Approve Workflow Step", "category": "Relay", "icon": "$(check)" },
       { "command": "agentRelay.rejectStep", "title": "Reject Workflow Step", "category": "Relay", "icon": "$(close)" },
       { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" }
@@ -62,6 +64,10 @@
       "view/item/context": [
         { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "inline@1" },
         { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.active/", "group": "inline@2" },
+        { "command": "agentRelay.acceptJob", "when": "view == agentRelay.jobs && viewItem == job.awaiting", "group": "inline@3" },
+        { "command": "agentRelay.rejectJob", "when": "view == agentRelay.jobs && viewItem == job.awaiting", "group": "inline@4" },
+        { "command": "agentRelay.acceptJob", "when": "view == agentRelay.jobs && viewItem == job.awaiting", "group": "job@4" },
+        { "command": "agentRelay.rejectJob", "when": "view == agentRelay.jobs && viewItem == job.awaiting", "group": "job@5" },
         { "command": "agentRelay.approveStep", "when": "view == agentRelay.jobs && viewItem == job.active.approval", "group": "inline@3" },
         { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@1" },
         { "command": "agentRelay.details", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@2" },

@@ -9,7 +9,7 @@ const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
-    'openChange', 'openWorktree', 'showChanges', 'cancel', 'dashboard'];
+    'openChange', 'openWorktree', 'showChanges', 'cancel', 'acceptJob', 'rejectJob', 'dashboard'];
 
 async function checkWorkflow(extension) {
     const subscriptions = [];
@@ -63,7 +63,7 @@ async function checkWorkflow(extension) {
                 return answer;
             },
             async showErrorMessage(message) { refused.push(message); },
-            async showWarningMessage() {},
+            async showWarningMessage() { return answer; },
         }),
         commands: override(vscode.commands, {
             executeCommand(id, ...args) {
@@ -123,6 +123,22 @@ async function checkWorkflow(extension) {
         assert.equal(worktreeCommands.length, 1, 'Open the worktree when the user selects the button.');
         assert.equal(worktreeCommands[0][0].job.job_id, '1'.repeat(32));
         assert.deepEqual(errors, ['Relay cannot open this worktree.'], 'The prompt branch reports no new error.');
+        const runner = { python: vscode.workspace.getConfiguration('agentRelay').get('pythonPath'),
+            script: vscode.workspace.getConfiguration('agentRelay').get('runnerPath') };
+        const cwd = await fs.realpath(vscode.workspace.workspaceFolders[0].uri.fsPath);
+        for (const [command, expected] of [['acceptJob', 'completed'], ['rejectJob', 'rejected']]) {
+            const result = await invoke(runner, dispatchArgs('dispatch', cwd, ['claude'], ['true']), { input: 'finish' });
+            assert.equal(result.data.status, 'awaiting_acceptance');
+            await handlers.get('agentRelay.refresh')();
+            const awaiting = tree.getChildren().find(row => row.id === result.data.job_id);
+            assert.equal(tree.getTreeItem(awaiting).contextValue, 'job.awaiting');
+            answer = 'Reject Job';
+            await handlers.get(`agentRelay.${command}`)(awaiting);
+            assert.equal((await invoke(runner, ['status', result.data.job_id])).data.status, expected);
+            const finished = tree.getChildren().find(row => row.id === result.data.job_id);
+            assert.equal(tree.getTreeItem(finished).contextValue, 'job.finished');
+        }
+        assert.deepEqual(errors, ['Relay cannot open this worktree.']);
         await checkTaskTypePick(handlers, picks, pickTitles, () => confirmDetail, value => { answer = value; }, refused);
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
