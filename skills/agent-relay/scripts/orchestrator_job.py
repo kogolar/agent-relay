@@ -293,13 +293,13 @@ def resolve_agy_model_slug(model: str | None, effort: str) -> str:
     raw = (model or DEFAULT_MODEL_BY_PROVIDER["gemini"]).strip().lower()
     if re.search(r"-(medium|high|xhigh|max)$", raw):
         return raw
-    if raw == "gemini-4-carbon":
-        # `agy models` exposes gemini-4-carbon-medium and gemini-4-carbon-high
-        mapped_eff = "medium" if eff == "medium" else "high"
-        return f"gemini-4-carbon-{mapped_eff}"
-    if raw in ("gemini-4-neon", "gemini-4-hydrogen"):
-        mapped_eff = "xhigh" if eff in ("xhigh", "max") else eff
-        return f"{raw}-{mapped_eff}"
+    entry = MODEL_CATALOG.get(raw, {})
+    if entry.get("execution") == "native_antigravity":
+        effort_map = entry.get("agy_efforts", {})
+        suffix = effort_map.get(eff) if isinstance(effort_map, dict) else None
+        if suffix not in VALID_EFFORTS:
+            raise ValueError(f"Missing or invalid agy effort map for {raw} ({eff}). Update models.json.")
+        return f"{raw}-{suffix}"
     return raw
 
 

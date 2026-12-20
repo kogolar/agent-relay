@@ -6,6 +6,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 import unittest
+from unittest.mock import patch
+
+import orchestrator_job as oj
 
 import routing
 
@@ -38,6 +41,26 @@ class RoutingDataTest(unittest.TestCase):
         for model, efforts in DATA["effort_limits"].items():
             self.assertIn(model, catalog)
             self.assertTrue(set(efforts) <= set(routing.VALID_EFFORTS), model)
+
+    def test_native_models_define_all_agy_efforts(self) -> None:
+        for model, info in DATA["models"].items():
+            if info["execution"] != "native_antigravity":
+                continue
+            with self.subTest(model=model):
+                self.assertEqual(set(info["agy_efforts"]), set(routing.VALID_EFFORTS))
+                for effort, suffix in info["agy_efforts"].items():
+                    self.assertIn(suffix, routing.VALID_EFFORTS)
+                    self.assertEqual(oj.resolve_agy_model_slug(model, effort), f"{model}-{suffix}")
+
+    def test_agy_model_slug_uses_catalog_for_new_models(self) -> None:
+        model = "gemini-future"
+        info = {"provider": "gemini", "execution": "native_antigravity", "agy_efforts": {"medium": "high"}}
+        with patch.dict(routing.MODEL_CATALOG, {model: info}):
+            self.assertEqual(oj.resolve_agy_model_slug(model, "medium"), model + "-high")
+            with self.assertRaisesRegex(ValueError, "effort map"):
+                oj.resolve_agy_model_slug(model, "max")
+        self.assertEqual(oj.resolve_agy_model_slug(model, "max"), model)
+        self.assertEqual(oj.resolve_agy_model_slug(model + "-high", "medium"), model + "-high")
 
     def test_tiers_drive_quality_economy_and_extreme_routes(self) -> None:
         tiers = DATA["tiers"]

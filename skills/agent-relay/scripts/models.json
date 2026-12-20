@@ -5,6 +5,7 @@
       "provider": "gemini",
       "execution": "native_antigravity",
       "antigravity_tier": "flash",
+      "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"},
       "display_name": "Gemini 4 Hydrogen",
       "input_per_1m": 1.5,
       "output_per_1m": 7.5
@@ -13,6 +14,7 @@
       "provider": "gemini",
       "execution": "native_antigravity",
       "antigravity_tier": "inherit",
+      "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"},
       "display_name": "Gemini 4 Neon",
       "input_per_1m": 3.0,
       "output_per_1m": 15.0
@@ -21,6 +23,7 @@
       "provider": "gemini",
       "execution": "native_antigravity",
       "antigravity_tier": "pro",
+      "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "high", "max": "high"},
       "display_name": "Gemini 4 Carbon",
       "input_per_1m": 4.0,
       "output_per_1m": 20.0
