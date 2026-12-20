@@ -27,5 +27,5 @@ Each of these options would give wrong results, fail in the runner, or weaken a 
 ## Consequences
 
 - Worktree jobs need their own design: how the extension shows a worktree outside the workspace, and how you bring its changes back.
-- An embedded dashboard needs a decision about the dashboard's frame policy first.
+- The [2026-12-21 frame policy decision](../decisions/Codex/2026-12-21-external-dashboard.md) keeps the dashboard in the external browser.
 - ADR-0020 opens worktree jobs through **Open Worktree**.
