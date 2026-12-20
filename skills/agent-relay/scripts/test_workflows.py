@@ -873,6 +873,22 @@ class WorkflowTests(test_execution.ExecutionFixture):
         report, _ = self.run_steps(specs, "--dry-run")
         self.assertEqual((report["approve_before"], report["approval_timeout_minutes"]), ([], None))
 
+    def test_max_attempts_is_validated_before_launch(self) -> None:
+        check = {"verify": ["true"], "worktree": "w"}
+        specs = [{"id": "a", **check}, {"id": "b", "depends_on": ["a"]}]
+        for value in ([], {}, {"x": 2}, {"a": 0}, {"a": 4}, {"a": "2"}, {"a": True}, {"a": 2.0}, {"b": 2}):
+            with self.subTest(value=value):
+                _, err = self.run_steps(specs, "--dry-run", jobs={"max_attempts": value}, expected=2)
+                self.assertIn("max_attempts", err)
+        producer = [{"id": "a", **check}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        _, err = self.run_steps(producer, "--dry-run", jobs={"max_attempts": {"a": 2}}, expected=2)
+        self.assertIn("max_attempts", err)
+        report, _ = self.run_steps(specs, "--dry-run", jobs={"max_attempts": {"a": 3}})
+        self.assertEqual(report["max_attempts"], {"a": 3})
+        self.assertEqual([job["max_attempts"] for job in report["jobs"]], [3, 1])
+        report, _ = self.run_steps(specs, "--dry-run")
+        self.assertEqual(report["max_attempts"], {})
+
     def decide_when_waiting(self, step: str, action: str, reason: str | None = None) -> Thread:
         """Approve or reject the step from another thread, as a user in another terminal would."""
         def decide() -> None:

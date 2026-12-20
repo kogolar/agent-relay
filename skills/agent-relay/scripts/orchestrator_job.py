@@ -2194,11 +2194,12 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
 
 
 JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
-                      "approval_timeout_minutes")
+                      "approval_timeout_minutes", "max_attempts")
 MANUAL_CHECKS_PER_STEP = 20
 MANUAL_CHECK_CHARS = 500
 DEFAULT_APPROVAL_MINUTES = 60
 MAX_APPROVAL_MINUTES = 1440
+MAX_STEP_ATTEMPTS = 3
 
 
 class JobsSpec(NamedTuple):
@@ -2208,6 +2209,7 @@ class JobsSpec(NamedTuple):
     manual_checks: dict[str, list[str]] = {}
     approve_before: tuple[str, ...] = ()
     approval_timeout_minutes: int = DEFAULT_APPROVAL_MINUTES
+    max_attempts: dict[str, int] = {}
 
 
 def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -2239,6 +2241,24 @@ def parse_approvals(value: object, graph: dict[str, list[str]]) -> tuple[str, ..
     return tuple(dict.fromkeys(value))
 
 
+def parse_max_attempts(value: object, specs: list[dict[str, Any]], graph: dict[str, list[str]]) -> dict[str, int]:
+    """Attempts per step. Only a failed check of the step itself starts another attempt."""
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"max_attempts must be an object that maps step IDs to 1 to {MAX_STEP_ATTEMPTS}.")
+    spec_of = dict(zip(graph, specs))
+    producing = producers(result_sources(specs, graph))
+    for step, count in value.items():
+        if step not in graph:
+            raise ValueError(f"max_attempts names an unknown step: {step}.")
+        if type(count) is not int or not 1 <= count <= MAX_STEP_ATTEMPTS:
+            raise ValueError(f"max_attempts of {step} must be 1 to {MAX_STEP_ATTEMPTS}.")
+        if "verify" not in spec_of[step]:
+            raise ValueError(f"max_attempts of {step} needs verify, because only a failed check starts a retry.")
+        if step in producing:
+            raise ValueError(f"max_attempts of {step} is not supported, because other steps read its result.")
+    return dict(value)
+
+
 def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     if bool(args.jobs_file) == bool(args.jobs_json):
         raise ValueError("Provide exactly one of --jobs-file or --jobs-json.")
@@ -2268,8 +2288,8 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             if type(data["recheck_upstream"]) is not bool:
                 raise ValueError("recheck_upstream must be true or false.")
             recheck_upstream = data["recheck_upstream"]
-        options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes")
-                   if key in data}
+        options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes",
+                                              "max_attempts") if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
@@ -2302,7 +2322,8 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             raise ValueError("approval_timeout_minutes needs approve_before.")
         if type(minutes) is not int or not 1 <= minutes <= MAX_APPROVAL_MINUTES:
             raise ValueError(f"approval_timeout_minutes must be an integer from 1 to {MAX_APPROVAL_MINUTES}.")
-    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes)
+    attempts = parse_max_attempts(options["max_attempts"], data, graph) if "max_attempts" in options else {}
+    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
@@ -2400,6 +2421,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 ] if jobs_spec.recheck_upstream else [],
                 "manual_checks": jobs_spec.manual_checks.get(keys[idx], []),
                 "approval": keys[idx] in jobs_spec.approve_before,
+                "max_attempts": jobs_spec.max_attempts.get(keys[idx], 1),
                 "add_dirs": normalize_str_list(spec.get("add_dirs")),
                 "restricted": bool(spec.get("restricted", False)) or task in REVIEWS,
                 "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2471,7 +2493,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     gate_report = {"ungated_steps": gaps, "strict_gates": {"enabled": gates_on, "source": gates_source},
                    "recheck_upstream": jobs_spec.recheck_upstream,
                    "approve_before": list(jobs_spec.approve_before),
-                   "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None}
+                   "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
+                   "max_attempts": jobs_spec.max_attempts}
 
     def execute_plan(plan: dict[str, Any], prompt: str | None = None) -> dict[str, Any]:
         recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
@@ -2528,6 +2551,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["upstream_checks"] = [step for step, _, _ in plan["upstream_verify"]]
             preview["manual_checks"] = plan["manual_checks"]
             preview["needs_approval"] = plan["approval"]
+            preview["max_attempts"] = plan["max_attempts"]
             # The facts block is measured at launch. The dry run plans its limit.
             facts_limit = FACTS_LIMIT if plan["base_from"] is not None else 0
             preview["facts_limit_chars"] = facts_limit
