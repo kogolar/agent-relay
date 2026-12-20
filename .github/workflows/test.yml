@@ -80,7 +80,9 @@ jobs:
 
       - name: Run extension checks and tests
         run: |
+          npm --prefix vscode-extension ci
           npm --prefix vscode-extension run check
+          npm --prefix vscode-extension run typecheck
           npm --prefix vscode-extension test
 
       - name: Check the package contents
