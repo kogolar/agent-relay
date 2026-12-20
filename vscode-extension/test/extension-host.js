@@ -18,6 +18,7 @@ async function checkWorkflow(extension) {
     const errors = [];
     const opened = [];
     const refused = [];
+    const warnings = [];
     const worktreeCommands = [];
     let answer;
     let details;
@@ -63,7 +64,7 @@ async function checkWorkflow(extension) {
                 return answer;
             },
             async showErrorMessage(message) { refused.push(message); },
-            async showWarningMessage() { return answer; },
+            async showWarningMessage(message) { warnings.push(message); return answer; },
         }),
         commands: override(vscode.commands, {
             executeCommand(id, ...args) {
@@ -105,6 +106,8 @@ async function checkWorkflow(extension) {
         await handlers.get('agentRelay.logs')(element);
         assert.ok(log.some(line => line.endsWith(skip)));
         assert.deepEqual(errors, []);
+        assert.deepEqual(refused, []);
+        assert.deepEqual(warnings, []);
         const worktree = await fs.realpath(path.join(process.env.AGY_ORCHESTRATOR_CACHE_DIR, 'worktrees/check_API'));
         await handlers.get('agentRelay.openWorktree')(element);
         assert.equal(opened.length, 1, 'Open the worktree of a workflow step in a new window.');
@@ -123,6 +126,8 @@ async function checkWorkflow(extension) {
         assert.equal(worktreeCommands.length, 1, 'Open the worktree when the user selects the button.');
         assert.equal(worktreeCommands[0][0].job.job_id, '1'.repeat(32));
         assert.deepEqual(errors, ['Relay cannot open this worktree.'], 'The prompt branch reports no new error.');
+        assert.deepEqual(refused, ['Relay cannot open this worktree.']);
+        assert.deepEqual(warnings, [], 'The workflow checks must show no warnings.');
         const runner = { python: vscode.workspace.getConfiguration('agentRelay').get('pythonPath'),
             script: vscode.workspace.getConfiguration('agentRelay').get('runnerPath') };
         const cwd = await fs.realpath(vscode.workspace.workspaceFolders[0].uri.fsPath);
