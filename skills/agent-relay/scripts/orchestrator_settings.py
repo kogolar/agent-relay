@@ -96,10 +96,26 @@ def validate(values: dict[str, Any]) -> dict[str, Any]:
     return values
 
 
+_warned_unknown: set[str] = set()
+
+
+def known_fields(values: object) -> object:
+    """A newer runner can save fields that this runner does not know. Ignore them, so this runner keeps working."""
+    if not isinstance(values, dict):
+        return values
+    unknown = sorted(values.keys() - {field[0] for field in FIELDS})
+    new = [name for name in unknown if name not in _warned_unknown]
+    if new:
+        _warned_unknown.update(new)
+        print(f"Warning: Local settings have fields that this runner does not know: {', '.join(new)}. "
+              "The runner ignores them. A newer runner can have saved them.", file=sys.stderr)
+    return {name: value for name, value in values.items() if name not in unknown}
+
+
 def load() -> dict[str, Any]:
     path = get_cache_dir() / "settings.json"
     try:
-        return validate(json.loads(path.read_text(encoding="utf-8")))
+        return validate(known_fields(json.loads(path.read_text(encoding="utf-8"))))
     except FileNotFoundError:
         return {}
     except (ValueError, RecursionError) as exc:

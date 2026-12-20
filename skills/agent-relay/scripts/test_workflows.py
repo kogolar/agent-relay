@@ -41,6 +41,31 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def head(self, cwd: Path) -> str:
         return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=cwd, text=True).strip()
 
+    def cli_with_stderr(self, *args: str, expected: int = 0) -> tuple[dict, str]:
+        out, err = io.StringIO(), io.StringIO()
+        with redirect_stdout(out), redirect_stderr(err):
+            rc = oj.main(list(args))
+        self.assertEqual(rc, expected, err.getvalue())
+        return (json.loads(out.getvalue()) if out.getvalue().strip() else {}), err.getvalue()
+
+    def test_unknown_saved_fields_from_a_newer_runner_are_ignored(self) -> None:
+        settings._warned_unknown.clear()
+        atomic_json(self.cache / "settings.json", {"--routing-policy": "economy", "--future-a": "on",
+                                                   "--future-b": 3})
+        args = self.dispatch()
+        plan, err = self.cli_with_stderr("plan", *args)
+        self.assertEqual(plan["routing_policy"], "economy")
+        self.assertEqual(err.count("Warning: Local settings have fields"), 1)
+        self.assertIn("--future-a, --future-b", err)
+        _, err = self.cli_with_stderr("plan", *args)
+        self.assertNotIn("Warning: Local settings", err)
+        self.assertEqual(settings.load(), {"--routing-policy": "economy"})
+        with self.assertRaisesRegex(ValueError, "unknown field"):
+            settings.save({"--future-a": "on"})
+        atomic_json(self.cache / "settings.json", {"--routing-policy": "fast", "--future-a": "on"})
+        with self.assertRaisesRegex(ValueError, "Local settings are invalid"):
+            settings.load()
+
     def test_saved_settings_apply_to_cli_with_explicit_overrides(self) -> None:
         settings.save({"--allow-provider": ["claude", "codex"], "--host-provider": "codex",
                        "--host-reserve-percent": 42, "--routing-policy": "economy",
