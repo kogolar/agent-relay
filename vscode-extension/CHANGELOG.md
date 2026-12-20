@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.6.0
+
+- The extension includes runner 1.9.0.
+- A workflow step that waits for approval (`approve_before`) shows a question icon. **Relay: Approve Workflow Step** and **Relay: Reject Workflow Step** record your decision. A rejection needs a one-line reason.
+- The job details list the manual checks of a step (`manual_checks`). Relay never runs them.
+- The job details list each earlier check of a `recheck_upstream` step, with its result, exit code and duration.
+- The details ignore negative upstream sizes, and the details placeholder says when a job has no changed files.
+
 ## 1.5.0
 
 - The extension includes runner 1.7.0.

@@ -2,7 +2,7 @@
   "name": "relay-agents",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
   "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay makes snapshot commits only under refs/relay/workflows/ and deletes the refs at the end of the run.",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "private": true,
   "publisher": "kogolar",
   "icon": "icon.png",
