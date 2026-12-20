@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.5.0
+
+- The extension includes runner 1.7.0.
+- Runner 1.7.0 warns about workflow steps that change files, have later steps, and have no check. Strict mode stops such a workflow before it starts. The dashboard setting **Require checks between steps** turns it on.
+- A jobs object with `"recheck_upstream": true` runs the checks of the earlier `base_from` steps again after each step's own check.
+- A step without a worktree can have `verify`.
+- The runner ignores saved settings that it does not know and prints a warning. Runner 1.6.0 and older stop with "Local settings are invalid" when the cache has the new setting.
+- **Save prompts and answers** is now in the Execution group of the dashboard settings.
+
 ## 1.4.1
 
 - Publish releases with Marketplace Trusted Publishing.

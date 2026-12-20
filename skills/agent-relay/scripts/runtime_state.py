@@ -18,7 +18,7 @@ from uuid import uuid4
 
 
 # Keep in step with plugin.json; test_runtime_state checks that they match.
-RUNNER_VERSION = "1.6.0"
+RUNNER_VERSION = "1.7.0"
 # Several runner versions can share one cache: the skill installs and the VS Code extension.
 # Increase CACHE_FORMAT for any change to a cache path, a lock path, or a state file format
 # that an older runner cannot use safely. Then older runners stop instead of using other locks.
