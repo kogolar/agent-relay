@@ -41,6 +41,12 @@ jobs:
           npm --prefix vscode-extension run typecheck
           npm --prefix vscode-extension test
 
+      - name: Test the live dashboard in a browser
+        working-directory: vscode-extension
+        run: |
+          npx --no-install playwright install --only-shell chromium
+          npm run test:dashboard-browser
+
       - name: Check the package contents
         run: npm --prefix vscode-extension run check-package
 

@@ -1817,12 +1817,6 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertNotIn("verify", detail)
         self.assertNotIn("--secret-verify-arg-91f2", live_payload)
 
-        live_template = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
-        for fact_label in ("'Starts from'", "'Base commit'", "'Input commit'", "'Snapshot'", "'Started in'"):
-            self.assertIn(fact_label, live_template)
-        self.assertIn("job.origin_cwd", live_template)
-        self.assertIn("slice(0, 12)", live_template)
-
         view = dashboard.snapshot(5, {})
         terminal_text = dashboard.terminal(view)
         consumer_line = next(line for line in terminal_text.splitlines() if line.startswith(consumer.key))
@@ -1857,20 +1851,6 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(view["history"][0]["step_id"], workflow["step_id"])
         self.assertNotIn("result", view["detail"])
         self.assertNotIn("fixture-private-result", payload)
-
-    def test_live_dashboard_hides_recovery_for_skipped(self) -> None:
-        page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
-        self.assertRegex(page, r"else if \([^\n]*job\.status !== 'skipped'[^\n]*\) \{\n"
-                               r"\s*for \(const command of \['recover','retry'\]\)")
-
-    def test_live_dashboard_offers_recovery_for_rejected_like_the_cli(self) -> None:
-        # The CLI refuses only active, awaiting_acceptance, completed and skipped jobs.
-        page = Path(dashboard.__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
-        condition = re.search(r"else if \(([^\n]*)\) \{\n\s*for \(const command of \['recover','retry'\]\)", page)
-        self.assertIsNotNone(condition)
-        self.assertIn("job.status !== 'completed'", condition[1])
-        self.assertNotIn("decideStatus", condition[1])
-        self.assertNotIn("rejected", condition[1])
 
     def test_terminal_dashboard_shows_step_and_skip_reason(self) -> None:
         workflow_id = "0123456789abcdef" * 2
