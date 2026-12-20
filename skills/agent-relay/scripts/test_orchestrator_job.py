@@ -20,6 +20,7 @@ if str(SCRIPT_DIR) not in sys.path:
 
 import orchestrator_job as oj  # noqa: E402
 from workflow_results import PRODUCER_INSTRUCTION, RESULT_SCHEMA  # noqa: E402
+from workflow import base_chain, gate_mode, has_worktree_label, schedule, ungated_steps  # noqa: E402
 
 
 class EffortAndCommandTests(unittest.TestCase):
@@ -618,6 +619,50 @@ class DispatchTimeoutDefaultTests(unittest.TestCase):
         self.assertEqual(orchestrator_settings.validate({"--timeout": 10800}), {"--timeout": 10800})
         with self.assertRaises(ValueError):
             orchestrator_settings.validate({"--timeout": 0})
+
+
+
+class WorkflowGateTests(unittest.TestCase):
+    GRAPH = {"a": [], "b": ["a"], "c": ["a", "b"], "d": []}
+
+    def test_ungated_steps_lists_editing_steps_with_dependents(self):
+        self.assertEqual(ungated_steps(self.GRAPH, {"a", "b", "d"}, set()),
+                         [{"id": "a", "dependents": ["b", "c"]}, {"id": "b", "dependents": ["c"]}])
+
+    def test_verified_and_leaf_and_read_only_steps_are_not_listed(self):
+        self.assertEqual(ungated_steps(self.GRAPH, {"a", "d"}, {"a"}), [])
+        self.assertEqual(ungated_steps(self.GRAPH, set(), set()), [])
+
+    def test_worktree_label_rule(self):
+        for value, expected in ((True, True), ("x", True), ("  ", False), ("", False),
+                                (False, False), (None, False), (1, False)):
+            self.assertIs(has_worktree_label(value), expected, value)
+
+    def test_gate_mode_precedence(self):
+        cases = [((None, None, None), (False, "default")), ((None, None, True), (True, "settings")),
+                 ((None, False, True), (False, "jobs_file")), ((False, True, True), (False, "flag")),
+                 ((True, None, False), (True, "flag")), ((None, True, None), (True, "jobs_file"))]
+        for args, expected in cases:
+            self.assertEqual(gate_mode(*args), expected, args)
+
+    def test_base_chain_lists_earlier_steps_root_first(self):
+        bases = {"b": "a", "c": "b", "e": "d"}
+        for key, expected in (("c", ["a", "b"]), ("b", ["a"]), ("a", []), ("e", ["d"]), ("x", [])):
+            self.assertEqual(base_chain(bases, key), expected, key)
+
+    def test_cancelled_base_source_cancels_its_consumer(self):
+        skipped = []
+
+        def on_skip(plan, reason, blocked_by):
+            skipped.append((reason, blocked_by))
+            return {"ok": False, "stop_reason": reason}
+
+        def run(plan, results):
+            return {"ok": False, "stop_reason": "cancelled", "verified": False}
+
+        schedule([{"index": 0}, {"index": 1, "base_from": "a"}], {"a": [], "b": ["a"]}, 1, run, on_skip,
+                 {"a": [], "b": []})
+        self.assertEqual(skipped, [("prerequisite_cancelled", ["a"])])
 
 
 if __name__ == "__main__":

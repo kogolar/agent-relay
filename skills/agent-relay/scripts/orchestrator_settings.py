@@ -61,6 +61,8 @@ FIELDS = (
     ("--max-workers", "Parallel workers", "integer", (1, None), ("parallel",)),
     ("--record-metrics", "Record usage metrics", "choice", ("on", "off"), METRICS_COMMANDS),
     ("--record-job-text", "Save prompts and answers", "choice", ("on", "off"), METRICS_COMMANDS),
+    # Parallel resolves this itself, because a jobs file sits between the flag and the saved setting.
+    ("--strict-gates", "Require checks between steps", "choice", ("on", "off"), ()),
 )
 COMMANDS = frozenset(command for *_, commands in FIELDS for command in commands)
 
@@ -149,6 +151,7 @@ def view() -> dict[str, Any]:
         "--max-workers": str(DEFAULT_PARALLEL_WORKERS),
         "--record-metrics": "On" if DEFAULT_RECORD_METRICS else "Off",
         "--record-job-text": "On" if DEFAULT_RECORD_JOB_TEXT else "Off",
+        "--strict-gates": "Off",
     }
     descriptions = {
         "--host-provider": "The provider that runs the supervising AI. The router uses this to protect the host’s quota. The terminal environment can override this setting.",
@@ -166,6 +169,9 @@ def view() -> dict[str, Any]:
         "--max-workers": "The maximum number of workers that a Parallel command can run at the same time.",
         "--record-metrics": "Save local usage and performance records for foreground workers, such as token counts, duration, and cost.",
         "--record-job-text": "Save each job's prompt and final answer in a local file, so the dashboard can show them. The job record itself never contains them.",
+        "--strict-gates": "Parallel only. Stop a workflow before it starts when a step changes files, later steps "
+                          "depend on it, and it has no verify. Read-only steps are never stopped. A jobs file or "
+                          "the --strict-gates flag takes precedence.",
     }
     for provider, (model, effort) in WORKER_MODEL_FIELDS.items():
         descriptions[model] = "Use this model when a new direct worker command for this provider leaves the model empty."
@@ -199,6 +205,11 @@ def view() -> dict[str, Any]:
 def saved_record_job_text() -> bool:
     """For jobs that a command starts without the settings parser, such as benchmark trials."""
     return load().get("--record-job-text", "on" if DEFAULT_RECORD_JOB_TEXT else "off") == "on"
+
+
+def saved_strict_gates() -> bool | None:
+    value = load().get("--strict-gates")
+    return None if value is None else value == "on"
 
 
 def defaults_for(command: str) -> dict[str, Any]:

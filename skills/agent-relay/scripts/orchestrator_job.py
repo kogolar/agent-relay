@@ -23,9 +23,9 @@ import dashboard
 import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
-from workflow import (CONTEXT_LIMIT, BaselineStopped, base_sources, check_summary, compare_checks, compose_prompt,
-                      dependencies, producers, read_manifest, render_context, repository_key, result_sources,
-                      schedule, with_context)
+from workflow import (CONTEXT_LIMIT, BaselineStopped, base_chain, base_sources, check_summary, compare_checks,
+                      compose_prompt, dependencies, gate_mode, has_worktree_label, producers, read_manifest,
+                      render_context, repository_key, result_sources, schedule, ungated_steps, with_context)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import ACTIVE, SKIPPED, Job, control, load_job, run_process, workspace_root
@@ -42,7 +42,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any
+from typing import Any, NamedTuple
 
 from provider_quota import (
     HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
@@ -1090,6 +1090,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "provider", "model", "effort", "gemini_backend", "cwd", "ok", "returncode", "status", "stop_reason",
     "skipped", "skip_reason", "runner_error", "cancelled", "timed_out", "invalid_response", "duration_sec",
     "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
+    "upstream_checks",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
@@ -2153,7 +2154,8 @@ def cmd_bg(args: argparse.Namespace) -> int:
     return 0 if effective_ok else int(result["returncode"] or 1)
 
 
-def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace) -> None:
+def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
+                    recheck_upstream: bool = False) -> None:
     graph = dependencies(specs)
     bases = base_sources(specs, graph)
     producing = set(bases.values())
@@ -2163,15 +2165,21 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace) -> No
         verifies = "verify" in spec
         if key not in involved and not verifies:
             continue
-        label = spec.get("worktree")
-        if label is not True and not (isinstance(label, str) and label.strip()):
+        labelled = has_worktree_label(spec.get("worktree"))
+        # A step without a worktree can have a check in the shared workspace, but it cannot share a snapshot.
+        if key in involved and not labelled:
             raise ValueError(f"Job {key} needs a worktree label.")
         if key in producing and not verifies:
             raise ValueError(f"Job {key} needs verify to provide a base.")
+        if recheck_upstream and key in bases and not verifies:
+            raise ValueError(f"Job {key} needs verify, because recheck_upstream is on.")
         if verifies:
             verification_arguments(spec["verify"], field=f"verify of {key}")
         if key in involved and spec.get("resume"):
             raise ValueError(f"Job {key} cannot use resume with base_from.")
+        if labelled and spec.get("resume"):
+            raise ValueError(f"Job {key} cannot use resume with a worktree. Remove the worktree label "
+                             "to resume in the original directory.")
         provider = validate_provider(str(spec.get("provider") or args.provider))
         flags = continuation_or_output_flags(provider, normalize_str_list(spec.get("extra_args")))
         if flags:
@@ -2183,7 +2191,16 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace) -> No
             raise ValueError(f"Job {key} and its base_from job {source} must use the same Git repository.")
 
 
-def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
+JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream")
+
+
+class JobsSpec(NamedTuple):
+    steps: list[dict[str, Any]]
+    strict_gates: bool | None
+    recheck_upstream: bool
+
+
+def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     if bool(args.jobs_file) == bool(args.jobs_json):
         raise ValueError("Provide exactly one of --jobs-file or --jobs-json.")
     if args.jobs_file:
@@ -2195,11 +2212,30 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
         raw = args.jobs_json
 
     data = json.loads(raw)
+    strict_gates: bool | None = None
+    recheck_upstream = False
+    # Runners before 1.7.0 reject the object form, so they cannot run a workflow without its gates.
+    if isinstance(data, dict):
+        if data.keys() - set(JOBS_OBJECT_FIELDS) or "jobs" not in data:
+            raise ValueError("A jobs object can only have these fields: " + ", ".join(JOBS_OBJECT_FIELDS)
+                             + ". It needs jobs.")
+        if "strict_gates" in data:
+            if type(data["strict_gates"]) is not bool:
+                raise ValueError("strict_gates must be true or false.")
+            strict_gates = data["strict_gates"]
+        if "recheck_upstream" in data:
+            if type(data["recheck_upstream"]) is not bool:
+                raise ValueError("recheck_upstream must be true or false.")
+            recheck_upstream = data["recheck_upstream"]
+        data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
+        label = item.get("worktree")
+        if not (label is None or type(label) is bool or (isinstance(label, str) and (label == "" or label.strip()))):
+            raise ValueError(f"Job at index {idx} needs a worktree label that is true, false or a name.")
         if "restricted" in item and type(item["restricted"]) is not bool:
             raise ValueError(f"Job at index {idx} needs a boolean restricted flag.")
         if "timeout" in item and type(item["timeout"]) is not int:
@@ -2210,14 +2246,17 @@ def load_jobs_spec(args: argparse.Namespace) -> list[dict[str, Any]]:
             raise ValueError(
                 f"Job at index {idx} must include 'prompt', 'prompt_file', or 'resume'."
             )
-    if any("base_from" in item or "verify" in item for item in data):
-        check_base_jobs(data, args)
-    return data
+    if recheck_upstream or any("base_from" in item or "verify" in item for item in data):
+        check_base_jobs(data, args, recheck_upstream=recheck_upstream)
+    return JobsSpec(data, strict_gates, recheck_upstream)
 
 
-def verify_in_tree(job: Job, worker: dict, verify: list[str], cwd: Path, timeout: int) -> dict:
+DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
+
+
+def verify_in_tree(job: Job, worker: dict, verify: list[str], cwd: Path, timeout: int | None) -> dict:
     """Run the check for the current attempt before the caller decides how to proceed."""
-    check = execute_subprocess(verify, cwd, timeout=timeout, job=job)
+    check = execute_subprocess(verify, cwd, timeout=timeout or DEFAULT_CHECK_TIMEOUT, job=job)
     record = job.data["attempts"][-1]
     record.update(attempt_record(worker, check), verification_expected=True, check_seconds=check["duration_sec"])
     if "outcome" in worker:
@@ -2231,7 +2270,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     validate_positive(args.max_workers, "--max-workers")
     validate_positive(args.timeout, "--timeout")
     default_effort = args.effort
-    specs = load_jobs_spec(args)
+    jobs_spec = load_jobs_spec(args)
+    specs = jobs_spec.steps
     graph = dependencies(specs)
     sources = result_sources(specs, graph)
     bases = base_sources(specs, graph)
@@ -2284,7 +2324,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "skills": skills,
                 "allow_claude_only_skill": bool(spec.get("allow_claude_only_skill", False)),
                 "lean": lean,
-                "worktree": spec.get("worktree"),
+                "worktree": spec.get("worktree") if has_worktree_label(spec.get("worktree")) else None,
+                "upstream_verify": [
+                    (step, specs[keys.index(step)]["verify"], specs[keys.index(step)].get("timeout", args.timeout))
+                    for step in base_chain(bases, keys[idx])
+                ] if jobs_spec.recheck_upstream else [],
                 "add_dirs": normalize_str_list(spec.get("add_dirs")),
                 "restricted": bool(spec.get("restricted", False)) or task in REVIEWS,
                 "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2310,7 +2354,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     base_commits: dict[Path, str] = {}
     queues: dict[Path, threading.Lock] = {}
     for plan in plans:
-        if plan["worktree"]:
+        if plan["worktree"] is not None:
             repo = repository_key(plan["cwd"])
             if repo is not None:
                 if repo not in base_commits:
@@ -2331,9 +2375,30 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 plan[field] = saved.get(field) or plan[field]
             plan["policy"] = saved.get("routing_policy") or plan["policy"]
             plan["restricted"] = plan["restricted"] or saved.get("restricted") == "yes" or plan["task"] in REVIEWS
-        if not plan["restricted"] and not plan["worktree"]:
-            root = workspace_root(plan["cwd"])
-            plan["queue"] = queues.setdefault(root, threading.Lock())
+        plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
+        if plan["worktree"] is None:
+            if plan["verify"] and plan["read_only"]:
+                raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "
+                                 "cannot hold the workspace. Add a worktree label or remove verify.")
+            if not plan["restricted"]:
+                # The check of a shared-workspace step runs while the step still holds this lock.
+                root = workspace_root(plan["cwd"])
+                plan["queue"] = queues.setdefault(root, threading.Lock())
+
+    gaps = ungated_steps(graph, {keys[p["index"]] for p in plans if not p["read_only"]},
+                         {keys[p["index"]] for p in plans if p["verify"]})
+    saved_gates = None if args.ignore_settings else orchestrator_settings.saved_strict_gates()
+    gates_on, gates_source = gate_mode(args.strict_gates, jobs_spec.strict_gates, saved_gates)
+    if gates_on and gaps:
+        raise ValueError(f"Strict gates are on (source: {gates_source}). Add verify to these steps, because they "
+                         f"change files and later steps depend on them: {', '.join(gap['id'] for gap in gaps)}.")
+    for gap in gaps:
+        print(f"Warning: step {gap['id']} changes files and {', '.join(gap['dependents'])} depend on it, "
+              "but it has no verify.", file=sys.stderr)
+    if jobs_spec.recheck_upstream and not bases:
+        print("Warning: recheck_upstream is on, but no step uses base_from.", file=sys.stderr)
+    gate_report = {"ungated_steps": gaps, "strict_gates": {"enabled": gates_on, "source": gates_source},
+                   "recheck_upstream": jobs_spec.recheck_upstream}
 
     def execute_plan(plan: dict[str, Any], prompt: str | None = None) -> dict[str, Any]:
         recovery_prompt = compose_prompt(plan["static_prompt"], plan["context_block"])
@@ -2351,6 +2416,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             lean=plan["lean"],
             include_default_guardrails=plan["include_default_guardrails"],
             worktree=plan["worktree"],
+            # The scheduler sets input_commit for a base_from consumer. Only a dry run plans one without it.
             commit=plan.get("input_commit", "HEAD"),
             add_dirs=plan["add_dirs"],
             restricted=plan["restricted"],
@@ -2386,6 +2452,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["depends_on"] = graph[preview["id"]]
             preview["results_from"] = sources[preview["id"]]
             preview["produces_result"] = plan["result_schema"]
+            preview["upstream_checks"] = [step for step, _, _ in plan["upstream_verify"]]
             free = min(UPSTREAM_LIMIT, CONTEXT_LIMIT - len(plan["context_block"]))
             preview["upstream_limit_chars"] = UPSTREAM_LIMIT
             preview["upstream_free_chars"] = free
@@ -2393,7 +2460,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
             previews.append(preview)
-        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, "jobs": previews}, indent=2))
+        print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report, "jobs": previews},
+                         indent=2))
         return 0
 
     out_dir: Path | None = None
@@ -2415,6 +2483,8 @@ def cmd_parallel(args: argparse.Namespace) -> int:
     stacks: dict[str, ExitStack] = {}
     # Check output goes only to --out-dir files, never into records or printed rows.
     check_streams: dict[str, dict[str, str]] = {}
+    # Steps where the runner raised before or around the worker. Their attempts are not worker metrics.
+    runner_raised: set[str] = set()
 
     def finish_step(job: Job, entry: dict[str, Any]) -> dict[str, Any]:
         launched = entry["returncode"] is not None
@@ -2432,7 +2502,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
                    session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
                    handoff_file=entry.get("handoff_file"))
-        if launched and job.data["record_metrics"]:
+        if launched and job.key not in runner_raised and job.data["record_metrics"]:
             save_metrics("parallel", job.data["attempts"], job_id=job.key)
         # Release the workspace before the next editor leaves the queue.
         stacks[job.key].close()
@@ -2484,9 +2554,42 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
         return check_failure(check)[0]
 
+    def verify_upstream(job: Job, entry: dict[str, Any], checks: list[tuple[str, list[str], int | None]]) -> str | None:
+        """Rerun the checks of the earlier base_from steps in the tree of this step's own check, root first."""
+        tree = Path(entry["check_cwd"])
+        record = job.data["attempts"][-1]
+        ran: list[dict[str, Any]] = []
+        reason = None
+        try:
+            for step, argv, timeout in checks:
+                # Not verify_in_tree: it would replace the result of the step's own check in the record.
+                check = execute_subprocess(argv, tree, timeout=timeout or DEFAULT_CHECK_TIMEOUT, job=job)
+                ran.append({"step": step, "passed": check["ok"], "exit_code": check["returncode"],
+                            "check_seconds": check["duration_sec"]})
+                record["check_seconds"] = round((record.get("check_seconds") or 0) + check["duration_sec"], 3)
+                if not check["ok"]:
+                    if out_dir is not None:
+                        check_streams[f"{job.key}:upstream"] = {"stdout": str(check.get("stdout") or ""),
+                                                                "stderr": str(check.get("stderr") or "")}
+                    entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
+                    reason = check_failure(check)[0]
+                    # A deleted module is a real regression here, not a setup error of this step.
+                    if reason in ("verification_failed", "verification_setup"):
+                        reason = "upstream_check_failed"
+                    break
+        except (OSError, RuntimeError, subprocess.SubprocessError):
+            entry["runner_error"] = "Could not run an earlier check. Check the command and working directory."
+            reason = "verification_setup"
+        job.data["upstream_checks"] = entry["upstream_checks"] = ran
+        if reason:
+            record["verified"] = False
+        return reason
+
     def run_queued(plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         job = plan["job"]
         if plan["base_from"] is not None:
+            if "input_commit" not in plan:
+                raise RuntimeError(f"Step {job.data['step_id']} has no verified commit from {plan['base_from']}.")
             job.data["input_commit"] = plan["input_commit"]
         if job.stop_reason() == "cancelled":
             return on_skip(plan, "cancelled", [])
@@ -2528,6 +2631,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                            rate_limited=exhausted, rate_limit_reason=str(exc) if exhausted else None,
                            host_quota_blocked=not exhausted, recommended_action="fallback_now")
         except Exception as exc:
+            runner_raised.add(job.key)
             message = f"Worker error: {exc}"
             entry = {
                 "provider": prov, "model": plan["model"], "effort": plan["effort"],
@@ -2552,7 +2656,9 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             record["verification_expected"] = True
             if reason is None:
                 job.update("verifying", phase="verification")
-                reason = verify_step(job, entry, plan["verify"], plan["timeout"] or 0)
+                reason = verify_step(job, entry, plan["verify"], plan["timeout"])
+                if reason is None and plan["upstream_verify"]:
+                    reason = verify_upstream(job, entry, plan["upstream_verify"])
                 if reason:
                     entry.update(ok=False, failure_stage="verification")
                     if "outcome" in entry:
@@ -2583,6 +2689,12 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                     path = out_dir / f"{prefix}.check.{stream}.txt"
                     path.write_text(check[stream], encoding="utf-8")
                     entry[f"check_{stream}_file"] = str(path)
+            upstream = check_streams.pop(f"{job.key}:upstream", None)
+            if upstream is not None:
+                for stream in ("stdout", "stderr"):
+                    path = out_dir / f"{prefix}.upstream_check.{stream}.txt"
+                    path.write_text(upstream[stream], encoding="utf-8")
+                    entry[f"upstream_check_{stream}_file"] = str(path)
         return entry
 
     started = time.monotonic()
@@ -2595,11 +2707,11 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                       task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
                       risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
                       record_job_text=args.record_job_text,
-                      restricted=plan["restricted"] or plan["sandbox"] == "read-only",
+                      restricted=plan["read_only"],
                       result_status="missing" if plan["result_schema"] else None,
                       upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
                       required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
-            if plan["worktree"]:
+            if plan["worktree"] is not None:
                 job.data["origin_cwd"] = cwd
             if "base_commit" in plan:
                 job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
@@ -2708,6 +2820,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
         **estimated,
         "usage_totals": _agg_usage(results),
         "duration_sec": round(time.monotonic() - started, 3),
+        **gate_report,
         "jobs": [compact_result(job) for job in results] if args.compact else results,
     }
     print(json.dumps(summary, indent=2))
@@ -3952,6 +4065,8 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_par.add_argument("--out-dir", help="Optional directory for per-job stdout/stderr/meta logs.")
     p_par.add_argument("--no-default-guardrails", action="store_true")
     p_par.add_argument("--dry-run", action="store_true")
+    p_par.add_argument("--strict-gates", action=argparse.BooleanOptionalAction, default=None,
+                       help="Stop before launch when a step that changes files and has dependents has no verify.")
     p_par.set_defaults(func=cmd_parallel)
 
     # skills

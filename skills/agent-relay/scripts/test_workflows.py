@@ -355,8 +355,14 @@ class WorkflowTests(test_execution.ExecutionFixture):
         for argv in (None, "true", [], [False], [""], ["  "], ["bad\0arg"]):
             with self.subTest(verify=argv):
                 self.reject_specs([{**producer, "verify": argv}, consumer], "non-empty JSON array")
-        with self.subTest(rule="standalone verify worktree"):
-            self.reject_specs([{"id": "a", "verify": ["true"]}], "Job a needs a worktree label")
+        with self.subTest(rule="standalone verify in the shared workspace"):
+            report = self.parallel([{"id": "a", "verify": ["true"]}], "--dry-run")
+            self.assertEqual(report["jobs"][0]["serialized_workspace"], True)
+        with self.subTest(rule="read-only verify without a worktree"):
+            self.reject_specs([{"id": "a", "verify": ["true"], "restricted": True}], "cannot hold the workspace")
+        with self.subTest(rule="verify with a worktree and resume"):
+            self.reject_specs([{"id": "a", "worktree": "w", "verify": ["true"], "resume": "local"}],
+                              "Job a cannot use resume with a worktree")
         with self.subTest(rule="standalone verify flags"):
             self.reject_specs([{**producer, "extra_args": ["--continue"]}], "--continue")
         with self.subTest(rule="valid linked worktree"):
@@ -562,6 +568,213 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertNotIn("check-out-5c1e", stored)
         self.assertNotIn("check-err-5c1e", stored)
 
+    def run_steps(self, specs: list[dict], *args: str, jobs: dict | None = None,
+                  expected: int = 0) -> tuple[dict, str]:
+        steps = [dict(s, prompt=s["id"]) for s in specs]
+        spec = steps if jobs is None else {**jobs, "jobs": steps}
+        return self.cli_with_stderr("parallel", "--provider", "claude", "--default-cwd", str(self.repo),
+                                    "--jobs-json", json.dumps(spec), *args, expected=expected)
+
+    def test_jobs_object_runs_like_the_array(self) -> None:
+        report, _ = self.run_steps([{"id": "a"}], "--dry-run", jobs={})
+        self.assertEqual(len(report["jobs"]), 1)
+        self.assertEqual(report["strict_gates"], {"enabled": False, "source": "default"})
+        self.assertIs(report["recheck_upstream"], False)
+
+    def test_jobs_object_rejects_unknown_fields_and_bad_values(self) -> None:
+        for jobs in ({"strict_gate": True}, {"recheck_upstrem": True}, {"strict_gates": "true"},
+                     {"strict_gates": 1}, {"strict_gates": None}, {"recheck_upstream": "true"},
+                     {"recheck_upstream": 1}, {"recheck_upstream": None}):
+            with self.subTest(jobs=jobs):
+                self.run_steps([{"id": "a"}], "--dry-run", jobs=jobs, expected=2)
+        for raw in ({"strict_gates": True}, {"jobs": []}, {"jobs": {}}):
+            with self.subTest(raw=raw):
+                self.cli("parallel", "--default-cwd", str(self.repo), "--dry-run", "--jobs-json", json.dumps(raw),
+                         expected=2)
+
+    def test_worktree_labels_follow_one_rule(self) -> None:
+        for label in ("  ", "\t", 1, ["w"]):
+            with self.subTest(label=label):
+                _, err = self.run_steps([{"id": "a", "worktree": label}], "--dry-run", expected=2)
+                self.assertIn("worktree label that is true, false or a name", err)
+        for label in ("", False, None):
+            with self.subTest(label=label):
+                report, _ = self.run_steps([{"id": "a", "worktree": label, "verify": ["true"]}], "--dry-run")
+                self.assertTrue(report["jobs"][0]["serialized_workspace"])
+                self.run_steps([{"id": "a", "worktree": "w", "verify": ["true"]},
+                                {"id": "b", "worktree": label, "depends_on": ["a"], "base_from": "a"}],
+                               "--dry-run", expected=2)
+
+    def test_ungated_step_is_listed_and_run_continues(self) -> None:
+        specs = [{"id": "a", "worktree": "w-a"}, {"id": "b", "depends_on": ["a"]}]
+        report, err = self.run_steps(specs, "--dry-run")
+        self.assertEqual(report["ungated_steps"], [{"id": "a", "dependents": ["b"]}])
+        self.assertEqual(report["strict_gates"], {"enabled": False, "source": "default"})
+        self.assertIn("Warning: step a changes files and b depend on it, but it has no verify.", err)
+        self.install_workflow_worker({})
+        report, err = self.run_steps(specs, "--compact")
+        self.assertEqual(report["succeeded"], 2)
+        self.assertEqual(report["ungated_steps"], [{"id": "a", "dependents": ["b"]}])
+        self.assertIn("Warning: step a changes files", err)
+
+    def test_no_warning_without_dependents_or_with_verify(self) -> None:
+        specs = [{"id": "a", "worktree": "w-a", "verify": [sys.executable, "-c", "pass"]},
+                 {"id": "b", "depends_on": ["a"]}, {"id": "c", "worktree": "w-c"}]
+        report, err = self.run_steps(specs, "--dry-run")
+        self.assertEqual(report["ungated_steps"], [])
+        self.assertNotIn("Warning: step", err)
+
+    def test_read_only_steps_are_exempt(self) -> None:
+        review = next(iter(oj.REVIEWS))
+        for step in ({"restricted": True}, {"worktree": "w", "restricted": True},
+                     {"worktree": "w", "provider": "codex", "sandbox": "read-only"},
+                     {"worktree": "w", "task_type": review, "author_provider": "codex"}):
+            with self.subTest(step=step):
+                report, _ = self.run_steps([{"id": "a", **step}, {"id": "b", "depends_on": ["a"]}],
+                                           "--dry-run", "--strict-gates")
+                self.assertEqual(report["ungated_steps"], [])
+
+    def test_shared_workspace_steps_are_gated(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}]
+        report, _ = self.run_steps(specs, "--dry-run")
+        self.assertEqual(report["ungated_steps"], [{"id": "a", "dependents": ["b"]}])
+        _, err = self.run_steps(specs, "--dry-run", "--strict-gates", expected=2)
+        self.assertIn("Add verify to these steps", err)
+        self.install_workflow_worker({})
+        marker = "from pathlib import Path; Path('shared-check').touch(); raise SystemExit(1)"
+        specs[0]["verify"] = [sys.executable, "-c", marker]
+        report, _ = self.run_steps(specs, "--strict-gates", expected=1)
+        a, b = report["jobs"]
+        self.assertEqual(a["stop_reason"], "verification_failed")
+        self.assertEqual(a["check_cwd"], str(self.repo.resolve()))
+        self.assertTrue((self.repo / "shared-check").is_file())
+        self.assertEqual(b["stop_reason"], "prerequisite_failed")
+
+    def test_strict_gates_reject_before_any_worker(self) -> None:
+        specs = [{"id": "a", "worktree": "w-a"}, {"id": "b", "depends_on": ["a"]}]
+        for extra in ((), ("--dry-run",)):
+            with self.subTest(extra=extra), patch.object(oj, "execute_single_run") as launch:
+                _, err = self.run_steps(specs, "--strict-gates", *extra, expected=2)
+                launch.assert_not_called()
+                self.assertIn("Strict gates are on (source: flag)", err)
+                self.assertIn(": a.", err)
+        self.assertEqual(oj.recent_jobs(), [])
+        refs = subprocess.check_output(["git", "for-each-ref", "refs/relay/workflows/"], cwd=self.repo, text=True)
+        self.assertEqual(refs, "")
+
+    def test_strict_gates_sources(self) -> None:
+        open_specs = [{"id": "a", "worktree": "w-a"}, {"id": "b", "depends_on": ["a"]}]
+        settings.save({"--strict-gates": "on"})
+        _, err = self.run_steps(open_specs, "--dry-run", expected=2)
+        self.assertIn("source: settings", err)
+        report, _ = self.run_steps(open_specs, "--dry-run", "--ignore-settings")
+        self.assertEqual(report["strict_gates"], {"enabled": False, "source": "default"})
+        report, _ = self.run_steps(open_specs, "--dry-run", jobs={"strict_gates": False})
+        self.assertEqual(report["strict_gates"], {"enabled": False, "source": "jobs_file"})
+        report, _ = self.run_steps(open_specs, "--dry-run", "--no-strict-gates", jobs={"strict_gates": True})
+        self.assertEqual(report["strict_gates"], {"enabled": False, "source": "flag"})
+        gated = [{**open_specs[0], "verify": ["true"]}, open_specs[1]]
+        report, _ = self.run_steps(gated, "--dry-run", "--strict-gates")
+        self.assertEqual(report["strict_gates"], {"enabled": True, "source": "flag"})
+
+    def test_existing_array_jobs_file_is_unchanged(self) -> None:
+        specs = self.snapshot_steps()
+        report = self.parallel(specs, "--compact")
+        self.assertEqual(report["succeeded"], 2)
+        self.assertNotIn("upstream_checks", json.dumps(report["jobs"]))
+        self.assertEqual(report["ungated_steps"], [])
+
+    def regression_steps(self) -> list[dict]:
+        self.snapshot_steps()
+        return [{"id": "A", "worktree": "first",
+                 "verify": [sys.executable, "-c", "from pathlib import Path; assert not Path('B.txt').exists()"]},
+                {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                 "verify": [sys.executable, "-c", "from pathlib import Path; assert Path('B.txt').exists()"]},
+                {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
+                 "verify": [sys.executable, "-c", "pass"]}]
+
+    def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
+        out = self.repo.parent / "out"
+        report, _ = self.run_steps(self.regression_steps(), "--out-dir", str(out),
+                                   jobs={"recheck_upstream": True}, expected=1)
+        a, b, c = report["jobs"]
+        self.assertTrue(a["ok"])
+        self.assertNotIn("upstream_checks", a)
+        self.assertEqual((b["status"], b["stop_reason"], b["verified"]), ("failed", "upstream_check_failed", False))
+        self.assertEqual([(check["step"], check["passed"]) for check in b["upstream_checks"]], [("A", False)])
+        self.assertIn("AssertionError", Path(b["upstream_check_stderr_file"]).read_text(encoding="utf-8"))
+        self.assertEqual((c["status"], c["stop_reason"]), ("skipped", "base_unverified"))
+        record = oj.load_job(b["job_id"])
+        self.assertEqual(record["upstream_checks"], b["upstream_checks"])
+        self.assertFalse(record["verified"])
+        self.assertNotIn("AssertionError", json.dumps(record))
+
+    def test_recheck_upstream_off_keeps_todays_behavior(self) -> None:
+        report, _ = self.run_steps(self.regression_steps())
+        self.assertEqual(report["succeeded"], 3)
+        self.assertNotIn("upstream_checks", json.dumps(report["jobs"]))
+
+    def test_recheck_upstream_records_each_check_and_dry_run_plans_them(self) -> None:
+        specs = self.regression_steps()
+        specs[0]["verify"] = [sys.executable, "-c", "pass"]
+        report, _ = self.run_steps(specs, "--dry-run", jobs={"recheck_upstream": True})
+        self.assertIs(report["recheck_upstream"], True)
+        self.assertEqual([row["upstream_checks"] for row in report["jobs"]], [[], ["A"], ["A", "B"]])
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True})
+        self.assertEqual(report["succeeded"], 3)
+        c = report["jobs"][2]
+        self.assertEqual([(check["step"], check["passed"]) for check in c["upstream_checks"]],
+                         [("A", True), ("B", True)])
+        self.assertTrue(oj.load_job(c["job_id"])["verified"])
+
+    def test_recheck_upstream_needs_verify_on_every_base_from_step(self) -> None:
+        specs = self.regression_steps()
+        del specs[2]["verify"]
+        _, err = self.run_steps(specs, jobs={"recheck_upstream": True}, expected=2)
+        self.assertIn("Job C needs verify, because recheck_upstream is on.", err)
+        self.assertEqual(oj.recent_jobs(), [])
+
+    def test_recheck_upstream_ignores_depends_on_without_base_from(self) -> None:
+        specs = self.regression_steps()[:2]
+        del specs[1]["base_from"]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True})
+        self.assertEqual(report["succeeded"], 2)
+        self.assertEqual(report["jobs"][1].get("upstream_checks", []), [])
+
+    def test_recheck_upstream_without_base_from_warns(self) -> None:
+        self.install_workflow_worker({})
+        _, err = self.run_steps([{"id": "a"}, {"id": "b"}], jobs={"recheck_upstream": True})
+        self.assertIn("Warning: recheck_upstream is on, but no step uses base_from.", err)
+
+    def test_check_without_timeout_gets_the_default_limit(self) -> None:
+        self.install_workflow_worker({})
+        seen = []
+        original = oj.execute_subprocess
+
+        def spy(cmd, cwd, timeout=None, **kwargs):
+            seen.append((cmd, timeout))
+            return original(cmd, cwd, timeout, **kwargs)
+
+        check = [sys.executable, "-c", "pass"]
+        with patch.object(oj, "execute_subprocess", spy):
+            self.run_steps([{"id": "a", "worktree": "w", "verify": check}])
+        self.assertIn((check, oj.DEFAULT_CHECK_TIMEOUT), seen)
+
+    def test_runner_error_saves_no_worker_metrics(self) -> None:
+        with patch.object(oj, "execute_single_run", side_effect=RuntimeError("fixture")), \
+                patch.object(oj, "save_metrics") as saved:
+            report, _ = self.run_steps([{"id": "a"}], expected=1)
+        self.assertIn("Worker error", report["jobs"][0]["stderr"])
+        saved.assert_not_called()
+
+    def test_base_from_consumer_without_a_commit_raises_a_clear_error(self) -> None:
+        def run_consumer(plans, graph, workers, run, on_skip, sources):
+            return [run(plans[1], {})]
+
+        with patch.object(oj, "schedule", run_consumer):
+            _, err = self.run_steps(self.snapshot_steps(), expected=2)
+        self.assertIn("Step B has no verified commit from A.", err)
+
     def test_check_output_files_need_out_dir(self) -> None:
         specs = self.snapshot_steps()
         a, _ = self.parallel(specs)["jobs"]
@@ -650,7 +863,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 attempt, = job["attempts"]
                 self.assertEqual((attempt["failure"], attempt["check_exit"]), (reason, code))
                 self.assertFalse(attempt["verified"])
-                self.assertEqual(b["stop_reason"], "base_unverified")
+                # A cancelled source cancels its consumer. A timed-out check is a failed check.
+                self.assertEqual(b["stop_reason"],
+                                 "prerequisite_cancelled" if reason == "cancelled" else "base_unverified")
 
     def test_failed_worker_does_not_snapshot_or_verify(self) -> None:
         specs = self.snapshot_steps()
@@ -1456,6 +1671,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--max-workers": "2",
                     "--record-metrics": "On",
                     "--record-job-text": "On",
+                    "--strict-gates": "Off",
                 })
                 with patch.dict("os.environ", {"AGY_ORCHESTRATOR_HOST_PROVIDER": "codex"}):
                     host_view = send("/api/settings", saved)[1]
@@ -1475,6 +1691,23 @@ class WorkflowTests(test_execution.ExecutionFixture):
                                                            "preview_id": prepared["preview_id"]})[0], 400)
                     popen.assert_not_called()
                 self.assertEqual(settings.load(), {})
+                with patch("dashboard_commands.subprocess.Popen") as popen, \
+                        patch.object(oj, "cmd_parallel") as run_parallel:
+                    status, gates_view = send("/api/settings", {"--strict-gates": "on"})
+                    self.assertEqual(status, 200)
+                    self.assertIn("--strict-gates", [field["name"] for field in gates_view["fields"]])
+                    self.assertIs(settings.saved_strict_gates(), True)
+                    self.assertEqual(send("/api/settings", {"--strict-gates": "yes"})[0], 400)
+                    self.assertIs(settings.saved_strict_gates(), True)
+                    self.assertEqual(send("/api/settings", {})[0], 200)
+                    self.assertIsNone(settings.saved_strict_gates())
+                    popen.assert_not_called()
+                    run_parallel.assert_not_called()
+                page = (Path(dashboard.__file__).parent / "dashboard_live.html").read_text(encoding="utf-8")
+                execution = re.search(r"const EXECUTION_FIELDS = \[([^\]]*)\]", page).group(1)
+                for name in ("--max-workers", "--record-metrics", "--record-job-text", "--strict-gates"):
+                    self.assertIn(f"'{name}'", execution)
+                self.assertIn("EXECUTION_FIELDS.includes(field.name)) group = 'execution'", page)
             finally:
                 server.shutdown()
                 serving.join()

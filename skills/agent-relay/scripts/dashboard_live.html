@@ -432,6 +432,7 @@ __GUIDE_HTML__
 </footer>
 <script>
 const byId = id => document.getElementById(id);
+const EXECUTION_FIELDS = ['--max-workers', '--record-metrics', '--record-job-text', '--strict-gates'];
 const jobsView = byId('jobs-view');
 const recordsView = byId('records-view');
 const commandsView = byId('commands-view');
@@ -1184,7 +1185,7 @@ function drawSettings(data) {
   }
   let group = 'routing';
   if (/^--(claude|codex|gemini)-(model|effort)$/.test(field.name)) group = 'models';
-  else if (field.name === '--max-workers' || field.name === '--record-metrics') group = 'execution';
+  else if (EXECUTION_FIELDS.includes(field.name)) group = 'execution';
   else if (field.name.startsWith('--max-') || field.name === '--timeout') group = 'limits';
   groups[group].push(wrapper);
  }

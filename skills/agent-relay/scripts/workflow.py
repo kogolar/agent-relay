@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 import re
 import subprocess
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from verification import check_failure
 
@@ -122,6 +122,41 @@ def producers(sources: dict[str, list[str]]) -> set[str]:
     return {source for listed in sources.values() for source in listed}
 
 
+GateSource = Literal["flag", "jobs_file", "settings", "default"]
+
+
+def has_worktree_label(value: object) -> bool:
+    return value is True or (isinstance(value, str) and bool(value.strip()))
+
+
+def ungated_steps(graph: dict[str, list[str]], editing: set[str], verified: set[str]) -> list[dict[str, Any]]:
+    """Editing steps that later steps depend on, but that have no check."""
+    found = []
+    for key in graph:
+        if key not in editing or key in verified:
+            continue
+        dependents = [other for other, deps in graph.items() if key in deps]
+        if dependents:
+            found.append({"id": key, "dependents": dependents})
+    return found
+
+
+def gate_mode(flag: bool | None, jobs_file: bool | None, saved: bool | None) -> tuple[bool, GateSource]:
+    for value, source in ((flag, "flag"), (jobs_file, "jobs_file"), (saved, "settings")):
+        if value is not None:
+            return value, source
+    return False, "default"
+
+
+def base_chain(bases: dict[str, str], key: str) -> list[str]:
+    """The earlier steps of key along base_from, root first."""
+    chain = []
+    while key in bases:
+        key = bases[key]
+        chain.append(key)
+    return chain[::-1]
+
+
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
              run: Callable[[dict[str, Any], dict[str, dict]], dict[str, Any]],
              on_skip: Callable[[dict[str, Any], str, list[str]], dict[str, Any]],
@@ -145,12 +180,13 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                 base = tasks[key].get("base_from")
                 failed = [dep for dep in graph[key] if not done[dep]["ok"]]
                 unavailable = [src for src in sources[key] if done[src].get("result_status") != "valid"]
-                if base and (base in failed or not done[base].get("verified") or not done[base].get("snapshot_commit")):
+                # A cancel comes first, so a cancelled base_from source does not look like a failed check.
+                if any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled") for dep in failed):
+                    finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
+                elif base and (base in failed or not done[base].get("verified")
+                               or not done[base].get("snapshot_commit")):
                     rejected = done[base].get("stop_reason") == "snapshot_rejected"
                     finish(key, on_skip(tasks[key], "snapshot_rejected" if rejected else "base_unverified", [base]))
-                elif any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled")
-                         for dep in failed):
-                    finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
                 elif unavailable:
                     status = done[unavailable[0]].get("result_status")
                     reason = "result_invalid" if status == "invalid" else "result_missing"
