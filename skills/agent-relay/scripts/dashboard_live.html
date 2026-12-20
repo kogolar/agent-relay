@@ -680,12 +680,17 @@ function drawDetail(job) {
    actions.append(button);
   }
  }
+ if (job.status === 'timed_out' && job.stop_reason !== 'job_timeout' && !job.max_job_seconds &&
+    Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0) {
+  header.append(node('p', 'Timed out at the ' + job.timeout_seconds + ' s limit.', 'muted'));
+ }
  if (actions.childElementCount) header.append(actions);
  const body = node('div', undefined, 'detail-body');
  body.append(factList([
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
   ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
-  ['Stop reason', job.stop_reason], ['Verified', job.verified], ['Workspace', job.cwd],
+  ['Stop reason', job.stop_reason], ['Attempt timeout', job.timeout_seconds === null ? 'No worker limit' :
+   Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0 ? job.timeout_seconds + ' s (' + label(job.timeout_source) + ')' : 'Unknown'], ['Verified', job.verified], ['Workspace', job.cwd],
   ['Cost across attempts', job.attempts.length ? displayField('cost_total_usd', job.cost_total_usd) +
    (job.cost_total_usd !== null && job.estimated_attempts ? ' (includes estimates)' : '') : undefined],
  ]));

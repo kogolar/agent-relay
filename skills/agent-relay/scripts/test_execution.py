@@ -564,6 +564,40 @@ class ExecutionTests(ExecutionFixture):
                          ("claude-opus-5-5", "high", result["cwd"]))
         self.cli("resume", "unknown", "--provider", "claude", "--prompt", "go", "--dry-run", expected=2)
 
+    def test_worker_timeout_metadata(self) -> None:
+        from dashboard_data import job_details
+        for flags, limit, source in ((["--timeout", "900"], 900, "cli"), ([], None, "default")):
+            with self.subTest(flags=flags):
+                result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo),
+                                  "--prompt", "edit", "--wrap-json", *flags)
+                status = self.cli("status", result["job_id"])
+                self.assertEqual(status["timeout_seconds"], limit)
+                self.assertEqual(status["timeout_source"], source)
+                self.assertEqual(job_details(status)["timeout_seconds"], limit)
+                status.pop("timeout_seconds")
+                status.pop("timeout_source")
+                self.assertNotIn("timeout_seconds", job_details(status))
+
+    def test_dispatch_timeout_metadata(self) -> None:
+        from orchestrator_settings import parse_args
+        args = ["dispatch", "--task-type", "coding", "--allow-provider", "claude", "--verify-json", '["true"]']
+        with patch.object(oj.orchestrator_settings, "defaults_for", return_value={"--timeout": 300}):
+            for flags, limit, source in (([], 300, "saved_setting"), (["--timeout=300"], 300, "cli"),
+                                         (["--ignore-settings"], 7200, "default")):
+                with self.subTest(flags=flags):
+                    parsed = parse_args(oj.build_parser(), args + flags)
+                    self.assertEqual(parsed.timeout, limit)
+                    self.assertEqual(parsed.timeout_source, source)
+        oj.orchestrator_settings.save({"--timeout": 300})
+        result = self.dispatch("pass")
+        record = self.cli("status", result["job_id"])
+        self.assertEqual((record["timeout_seconds"], record["timeout_source"]), (300, "saved_setting"))
+        workflow = self.cli("parallel", "--jobs-json", json.dumps([
+            {"provider": "claude", "cwd": str(self.repo), "prompt": "edit", "timeout": 45}
+        ]), "--timeout", "100")
+        record = self.cli("status", workflow["jobs"][0]["job_id"])
+        self.assertEqual((record["timeout_seconds"], record["timeout_source"]), (45, "jobs_spec"))
+
     def test_timed_out_worker_with_clean_tree_is_mid_task(self) -> None:
         for prompt in ("sleep-clean", "sleep-clean quota"):
             with self.subTest(prompt=prompt):

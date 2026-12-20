@@ -1458,6 +1458,7 @@ def execute_single_run(
     restricted: bool = False,
     resume: str | None = None,
     timeout: int | None = None,
+    timeout_source: str = "default",
     dry_run: bool = False,
     allow_nested: bool = False,
     # Claude-specific options
@@ -1564,7 +1565,7 @@ def execute_single_run(
         # A resumed step must retain the effective policy from the saved session.
         metadata = dict(task=task or record_as or "run", restricted=restricted or sandbox == "read-only",
                         author=author, complexity=complexity, record_metrics=bool(record_as),
-                        record_job_text=record_text,
+                        record_job_text=record_text, timeout_seconds=timeout, timeout_source=timeout_source,
                         risk=risk, routing_policy=policy, required=required,
                         **policy_fields(host_reserve, allowed))
         if job is None:
@@ -1830,6 +1831,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         restricted=args.restricted,
         resume=args.resume,
         timeout=args.timeout,
+        timeout_source=args.timeout_source,
         dry_run=args.dry_run,
         permission_mode=args.permission_mode,
         permission_mode_explicit=args.permission_mode_explicit,
@@ -1971,6 +1973,7 @@ def cmd_handoff(args: argparse.Namespace) -> int:
         include_default_guardrails=not args.no_default_guardrails,
         restricted=args.restricted,
         timeout=args.timeout,
+        timeout_source=args.timeout_source,
         dry_run=args.dry_run,
         permission_mode=args.permission_mode,
         permission_mode_explicit=args.permission_mode_explicit,
@@ -2433,6 +2436,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                 "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
                 "resume": spec.get("resume"),
                 "timeout": spec.get("timeout", args.timeout),
+                "timeout_source": "jobs_spec" if "timeout" in spec else args.timeout_source,
                 "permission_mode": spec.get("permission_mode") or args.permission_mode,
                 "permission_mode_explicit": "permission_mode" in spec,
                 "allowed_tools": normalize_str_list(spec.get("allowed_tools")),
@@ -2525,7 +2529,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
             add_dirs=plan["add_dirs"],
             restricted=plan["restricted"],
             resume=plan["resume"] if resume is None else resume,
-            timeout=plan["timeout"],
+            timeout=plan["timeout"], timeout_source=plan["timeout_source"],
             permission_mode=plan["permission_mode"],
             permission_mode_explicit=plan["permission_mode_explicit"],
             allowed_tools=plan["allowed_tools"],
@@ -2926,6 +2930,7 @@ def cmd_parallel(args: argparse.Namespace) -> int:
                       task=plan["task"] or "parallel", author=plan["author"], complexity=plan["complexity"],
                       risk=plan["risk"], routing_policy=plan["policy"], record_metrics=args.record_metrics,
                       record_job_text=args.record_job_text,
+                      timeout_seconds=plan["timeout"], timeout_source=plan["timeout_source"],
                       restricted=plan["read_only"],
                       result_status="missing" if plan["result_schema"] else None,
                       upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
@@ -3337,7 +3342,8 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
               plan=plan, selection=args.selection, limits=limits, max_job_seconds=args.max_job_seconds,
               risk=args.risk, routing_policy=args.routing_policy, required=args.require_capability,
               benchmark_id=args.benchmark_id, record_metrics=args.record_metrics,
-              record_job_text=args.record_job_text,
+              record_job_text=args.record_job_text, timeout_seconds=args.timeout,
+              timeout_source=getattr(args, "timeout_source", "default"),
               benchmark_commit=benchmark_commit,
               parent_job=getattr(args, "parent_job", None), **policy_fields(args.host_reserve, args.allow_provider))
     job.start = started
@@ -3963,6 +3969,7 @@ def cmd_review(args: argparse.Namespace) -> int:
         return 0
     job = Job(task="review", restricted=True, author=args.author_provider, complexity="standard",
               record_metrics=args.record_metrics, record_job_text=args.record_job_text,
+              timeout_seconds=args.timeout, timeout_source=args.timeout_source,
               **policy_fields(args.host_reserve, [prov]))
     with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
         job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)

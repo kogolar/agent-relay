@@ -25,6 +25,7 @@ JOB_FIELDS = (
     "job_id", "task", "status", "provider", "model", "effort", "phase", "started_at",
     "updated_at", "elapsed_seconds", "stop_reason", "verified", "restricted",
     "resumable", "parent_job", "benchmark_id", "record_metrics", "max_job_seconds",
+    "timeout_seconds", "timeout_source",
     "cwd", "changed_files", "risk", "complexity", "author", "host_provider",
     "host_reserve_percent", "allowed_providers", "routing_policy", "required",
     *WORKFLOW_ID_FIELDS, "depends_on", "results_from", "result_status", "upstream_sources",

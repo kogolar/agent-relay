@@ -265,12 +265,12 @@ def with_defaults(command: str, explicit: dict[str, Any], defaults: dict[str, An
 
 def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace:
     command = argv[0] if argv else ""
-    if "--ignore-settings" in argv or "-h" in argv or "--help" in argv:
+    if "-h" in argv or "--help" in argv:
         return parser.parse_args(argv)
-    defaults = defaults_for(command)
-    if not defaults:
-        return parser.parse_args(argv)
+    defaults = {} if "--ignore-settings" in argv else defaults_for(command)
     subcommands = next(action for action in parser._actions if isinstance(action, argparse._SubParsersAction))
+    if command not in subcommands.choices:
+        return parser.parse_args(argv)
     selected = subcommands.choices[command]
     options = {flag: action for action in selected._actions for flag in action.option_strings}
     has_model_default = "--model" in defaults or any(pair[0] in defaults for pair in WORKER_MODEL_FIELDS.values())
@@ -281,6 +281,10 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
             managed |= {"--model", "--effort"}
     if "--host-reserve-percent" in defaults:
         managed |= {"--host-provider"}
+    if "--timeout" in options:
+        managed |= {"--timeout"}
+    if not managed:
+        return parser.parse_args(argv)
     managed = {name for name in managed if name in options}
     original = {name: options[name].default for name in managed}
     # Suppressed defaults distinguish omitted options from explicit flags.
@@ -297,6 +301,9 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
             explicit[flag] = getattr(parsed, options[flag].dest)
     if command in ROLE_COMMANDS:
         explicit["--task-type"] = parsed.task_type
+    if "--timeout" in managed:
+        parsed.timeout_source = ("cli" if "--timeout" in explicit else
+                                 "saved_setting" if "--timeout" in defaults else "default")
     resolved = with_defaults(command, explicit, defaults)
     for name in managed - explicit.keys():
         value = resolved.get(name, original[name])

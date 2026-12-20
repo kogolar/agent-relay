@@ -61,6 +61,7 @@ def compare(args: argparse.Namespace, cwd: Path, parser: argparse.ArgumentParser
         for provider in args.allow_provider:
             argv.extend(["--allow-provider", provider])
         trial = parser.parse_args(argv)
+        trial.timeout_source = args.timeout_source
         trial.record_job_text = orchestrator_settings.saved_record_job_text()
         trial.host_reserve = args.host_reserve
         trial.benchmark_commit = commit
