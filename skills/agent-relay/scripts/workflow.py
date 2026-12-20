@@ -183,8 +183,11 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                 base = tasks[key].get("base_from")
                 failed = [dep for dep in graph[key] if not done[dep]["ok"]]
                 unavailable = [src for src in sources[key] if done[src].get("result_status") != "valid"]
-                # A cancel comes first, so a cancelled base_from source does not look like a failed check.
-                if any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled") for dep in failed):
+                # The waiting step's own cancel request takes precedence over its prerequisite state.
+                job = tasks[key].get("job")
+                if job is not None and job.stop_reason() == "cancelled":
+                    finish(key, on_skip(tasks[key], "cancelled", []))
+                elif any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled") for dep in failed):
                     finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
                 elif base and (base in failed or not done[base].get("verified")
                                or not done[base].get("snapshot_commit")):

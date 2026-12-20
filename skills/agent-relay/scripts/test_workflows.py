@@ -1557,6 +1557,26 @@ class WorkflowTests(test_execution.ExecutionFixture):
             self.assertEqual(job["status"], "skipped")
             self.assertEqual(job["stop_reason"], "prerequisite_cancelled")
 
+    def test_cancel_waiting_step_before_prerequisite_failure(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]}]
+
+        def fail_first(**kwargs):
+            self.assertEqual(kwargs["prompt"], "a")
+            waiting = next(j for j in oj.recent_jobs() if j["step_id"] == "b")
+            oj.control(waiting["job_id"], "cancel")
+            return 1, {"ok": False, "provider": "claude", "model": kwargs["model"],
+                       "effort": kwargs["effort"], "duration_sec": 0.1, "usage": None}
+
+        with patch.object(oj, "execute_single_run", side_effect=fail_first) as run:
+            report = self.parallel(specs, expected=1)
+        run.assert_called_once()
+        _, waiting, descendant = [oj.load_job(row["job_id"]) for row in report["jobs"]]
+        self.assertEqual(waiting["status"], "cancelled")
+        self.assertEqual(waiting["stop_reason"], "cancelled")
+        self.assertEqual(waiting["attempts"], [])
+        self.assertEqual(descendant["status"], "skipped")
+        self.assertEqual(descendant["stop_reason"], "prerequisite_cancelled")
+
     def test_prose_around_json_skips_only_the_consumer(self) -> None:
         specs = [{"id": "source", "provider": "codex"},
                  {"id": "consumer", "depends_on": ["source"], "results_from": ["source"]},
