@@ -53,7 +53,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             rc = oj.main(list(args))
-        self.assertEqual(rc, expected, err.getvalue())
+        self.assertEqual(rc, expected, f"stderr:\n{err.getvalue()}\nstdout:\n{out.getvalue()}")
         return (json.loads(out.getvalue()) if out.getvalue().strip() else {}), err.getvalue()
 
     def test_unknown_saved_fields_from_a_newer_runner_are_ignored(self) -> None:
@@ -816,12 +816,16 @@ class WorkflowTests(test_execution.ExecutionFixture):
         # B starts from the snapshot of A, which has 1 line. So B needs 3 lines, which takes 2 attempts.
         three_lines = [sys.executable, "-c", "import sys; from pathlib import Path; "
                        "sys.exit(0 if len(Path('count.txt').read_text().splitlines()) >= 3 else 1)"]
-        specs = [{"id": "A", "worktree": "first", "verify": [sys.executable, "-c", "pass"]},
+        counter = self.repo.parent / "upstream-checks.txt"
+        count_check = [sys.executable, "-c", "from pathlib import Path; import sys; "
+                       "Path(sys.argv[1]).open('a').write('check\\n')", str(counter)]
+        specs = [{"id": "A", "worktree": "first", "verify": count_check},
                  {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A", "verify": three_lines}]
         report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
         b = report["jobs"][1]
         self.assertEqual((b["ok"], len(b["attempts"])), (True, 2))
         self.assertEqual([(c["step"], c["passed"]) for c in b["upstream_checks"]], [("A", True)])
+        self.assertEqual(counter.read_text().splitlines(), ["check", "check"])
 
     def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
         out = self.repo.parent / "out"
@@ -958,6 +962,60 @@ class WorkflowTests(test_execution.ExecutionFixture):
         second = json.loads(calls.read_text().splitlines()[1])[-1]
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
+
+    def test_retry_timeout_clears_previous_snapshot_and_check(self) -> None:
+        self.counting_worker()
+        worker = self.repo.parent / "claude"
+        worker.write_text(worker.read_text().replace("print(json.dumps", "if runs > 1:\n    import time; time.sleep(5)\nprint(json.dumps"))
+        specs = [{"id": "A", "worktree": "first", "verify": PASS_SECOND, "timeout": 2},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A"}]
+        report, _ = self.run_steps(specs, "--out-dir", str(self.repo.parent / "out"),
+                                   jobs={"max_attempts": {"A": 2}}, expected=1)
+        a, b = report["jobs"]
+        record = oj.load_job(a["job_id"])
+        self.assertEqual((a["stop_reason"], len(a["attempts"]), b["status"]), ("timed_out", 2, "skipped"))
+        for row in (a, record):
+            for field in ("snapshot_commit", "check_cwd", "check_stdout_file", "check_stderr_file"):
+                self.assertNotIn(field, row)
+        second_run = [event for event in record["activity"] if event["status"] == "running"][-1]
+        self.assertEqual(second_run["phase"], "worker")
+        self.assertEqual(record["phase"], "worker")
+
+    def test_retry_quota_stop_preserves_detail(self) -> None:
+        self.counting_worker()
+        real = oj.execute_single_run
+
+        def run(**kwargs):
+            if kwargs["job"].data["attempts"]:
+                raise oj.QuotaExhausted("fixture quota exhausted")
+            return real(**kwargs)
+
+        with patch.object(oj, "execute_single_run", side_effect=run):
+            report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                       jobs={"max_attempts": {"a": 2}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("provider_stopped", 1))
+        for row in (a, oj.load_job(a["job_id"])):
+            self.assertEqual(row["retry_stop_detail"], "fixture quota exhausted")
+            self.assertEqual(row["recommended_action"], "fallback_now")
+            self.assertFalse(row.get("rate_limited"))
+
+    def test_retry_runner_error_preserves_first_attempt_metrics(self) -> None:
+        self.counting_worker(replies={"a": {"total_cost_usd": 1.25}})
+        real = oj.execute_single_run
+
+        def run(**kwargs):
+            if kwargs["job"].data["attempts"]:
+                raise RuntimeError("fixture runner error")
+            return real(**kwargs)
+
+        with patch.object(oj, "execute_single_run", side_effect=run):
+            report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                       jobs={"max_attempts": {"a": 2}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("worker_error", 2))
+        metrics = json.loads((self.cache / "metrics" / f"{a['job_id']}.json").read_text())
+        self.assertEqual(metrics["attempts"], a["attempts"][:1])
 
     def test_retried_step_reports_the_cost_and_changes_of_all_attempts(self) -> None:
         reply = {"total_cost_usd": 1.25, "usage": {"input_tokens": 10, "output_tokens": 5}}

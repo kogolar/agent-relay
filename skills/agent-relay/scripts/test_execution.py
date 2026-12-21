@@ -89,7 +89,7 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "re
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             rc = oj.main(list(args))
-        self.assertEqual(rc, expected, err.getvalue())
+        self.assertEqual(rc, expected, f"stderr:\n{err.getvalue()}\nstdout:\n{out.getvalue()}")
         if expected == 2:
             self.assertIn("Error:", err.getvalue())
             return {}
