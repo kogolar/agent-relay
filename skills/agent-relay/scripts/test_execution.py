@@ -539,6 +539,7 @@ class ExecutionTests(ExecutionFixture):
         (tree / "new.txt").write_text("new content")
         original_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo)
         index_before = subprocess.check_output(["git", "diff", "--cached"], cwd=self.repo)
+        self.git("config", "diff.noprefix", "true")
         self.assertEqual(self.cli("worktree-file", job_id, "--file", "app.py"),
                          {"before": "initial", "after": "medium"})
         self.assertEqual(self.cli("worktree-file", job_id, "--file", "new.txt"),

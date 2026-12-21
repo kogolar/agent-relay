@@ -106,8 +106,9 @@ def apply_worktree(job: dict[str, Any], destination: Path) -> dict[str, Any]:
         raise ValueError("Only a finished successful worktree job can transfer changes.")
     with worktree_snapshot(job, destination=destination) as (root, base, snapshot):
         # Git apply aborts on a conflict before it writes, without --reject or --3way.
-        patch = subprocess.run(["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff", "--no-textconv",
-                                base, snapshot], cwd=root, capture_output=True, timeout=60, check=True).stdout
+        patch = subprocess.run(["git", "diff", "--binary", "--full-index", "--no-renames", "--no-ext-diff",
+                                "--no-textconv", "--src-prefix=a/", "--dst-prefix=b/", base, snapshot],
+                               cwd=root, capture_output=True, timeout=60, check=True).stdout
         if not patch:
             return {"applied": False, "reason": "no_changes"}
         result = subprocess.run(["git", "apply", "--whitespace=nowarn", "-"], cwd=root, input=patch,
