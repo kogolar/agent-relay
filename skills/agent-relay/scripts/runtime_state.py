@@ -316,14 +316,14 @@ def delete_workflow_refs(repo: Path, workflow_id: str) -> None:
 Snapshot = dict[str, tuple[str, int, int, int]]
 
 
-def snapshot(cwd: Path) -> Snapshot | None:
+def snapshot(cwd: Path, *, env: dict[str, str] | None = None) -> Snapshot | None:
     root = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, capture_output=True,
                           text=True, timeout=10)
     if root.returncode:
         return None
     base = Path(root.stdout.rstrip("\n"))
     status = subprocess.run(["git", "status", "--porcelain=v1", "--no-renames", "-zuall"],
-                            cwd=base, capture_output=True, timeout=30)
+                            cwd=base, capture_output=True, timeout=30, env={**os.environ, **env} if env else None)
     if status.returncode:
         raise RuntimeError("Cannot inspect Git status for the worker.")
     files: Snapshot = {}
@@ -337,6 +337,17 @@ def snapshot(cwd: Path) -> Snapshot | None:
         except FileNotFoundError:
             files[rel] = (entry[:2].decode(), 0, 0, 0)
     return files
+
+
+def snapshot_against_commit(cwd: Path, commit: str) -> Snapshot:
+    """Measure working tree changes with a fresh index, independent of the worker's index flags."""
+    with tempfile.TemporaryDirectory() as tmp:
+        env = {"GIT_INDEX_FILE": str(Path(tmp) / "index")}
+        _git(cwd, "read-tree", commit, env=env)
+        state = snapshot(cwd, env=env)
+        if state is None:
+            raise RuntimeError("The worker directory is no longer a Git worktree.")
+        return state
 
 
 def changed_files(cwd: Path, before: Snapshot) -> list[str]:

@@ -10,7 +10,7 @@ import shlex
 import subprocess
 from typing import Any, NamedTuple
 
-from runtime_state import Snapshot, changed_files
+from runtime_state import Snapshot, changed_files, snapshot_against_commit
 
 # Counts against the shared context limit of workflow.CONTEXT_LIMIT, next to the upstream block.
 FACTS_LIMIT = 3000
@@ -114,10 +114,13 @@ def path_guard_head(cwd: Path) -> str:
 
 
 def path_guard_result(guard: dict[str, Any], cwd: Path, old_commit: str, new_commit: str = "HEAD",
-                      *, before: Snapshot | None = None) -> dict[str, Any]:
+                      *, before: Snapshot | None = None, fresh_before: Snapshot | None = None) -> dict[str, Any]:
     """Use Git paths measured by the runner for a worker or its verified snapshot."""
     try:
         paths = {item[3:] for item in changed_files(cwd, before)} if before is not None else set()
+        if fresh_before is not None:
+            after = snapshot_against_commit(cwd, old_commit)
+            paths.update(path for path in fresh_before.keys() | after.keys() if fresh_before.get(path) != after.get(path))
         for change in read_changes(cwd, old_commit, new_commit):
             paths.add(change.path)
             if change.old_path is not None:

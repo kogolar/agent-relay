@@ -763,6 +763,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 with self.subTest(field=field, invalid=invalid):
                     _, err = self.run_steps(specs, "--dry-run", jobs={field: invalid}, expected=2)
                     self.assertIn(field, err)
+        for field in ("protected_paths", "allowed_paths"):
+            _, err = self.run_steps([{"id": "a", field: ["app.py"]}], "--dry-run", expected=2)
+            self.assertIn("jobs object", err)
         preview, _ = self.run_steps(specs, "--dry-run", jobs={"protected_paths": {"a": ["tests/**"]}})
         self.assertEqual(preview["protected_paths"], {"a": ["tests/**"]})
         self.assertEqual(preview["jobs"][0]["path_guard"]["protected_paths"], ["tests/**"])
@@ -839,17 +842,41 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertTrue(a["attempts"][0]["worker_ok"])
         self.assertFalse(a["verified"])
 
-    def test_path_guard_checks_the_actual_snapshot_tree(self) -> None:
-        specs = self.snapshot_steps()
+    def test_path_guard_detects_changes_hidden_by_the_worker_index(self) -> None:
         worker = self.repo.parent / "claude"
         worker.write_text("#!" + sys.executable + "\nimport json, subprocess\nfrom pathlib import Path\n"
                           "subprocess.run(['git', 'update-index', '--assume-unchanged', 'app.py'], check=True)\n"
                           "Path('app.py').write_text('hidden edit')\nprint(json.dumps({'result': 'done'}))\n")
-        report, _ = self.run_steps(specs, jobs={"protected_paths": {"A": ["app.py"]}}, expected=1)
+        specs = [{"id": "a", "worktree": "guard"}]
+        report, _ = self.run_steps(specs, jobs={"protected_paths": {"a": ["app.py"]}}, expected=1)
+        self.assertEqual(report["jobs"][0]["path_guard"]["protected_violations"], ["app.py"])
+
+    def test_path_guard_checks_the_actual_snapshot_tree(self) -> None:
+        specs = self.snapshot_steps()
+        real_snapshot = oj.snapshot_worktree
+
+        def changed_before_snapshot(tree, input_commit, ref):
+            (tree / "app.py").write_text("late edit")
+            return real_snapshot(tree, input_commit, ref)
+
+        with patch.object(oj, "snapshot_worktree", side_effect=changed_before_snapshot):
+            report, _ = self.run_steps(specs, jobs={"protected_paths": {"A": ["app.py"]}}, expected=1)
         a, b = report["jobs"]
         self.assertEqual((a["stop_reason"], b["status"]), ("path_rule_failed", "skipped"))
         self.assertEqual(a["path_guard"]["protected_violations"], ["app.py"])
         self.assertNotIn("snapshot_commit", a)
+
+    def test_path_guard_is_measured_again_on_retry(self) -> None:
+        self.counting_worker()
+        worker = self.repo.parent / "claude"
+        worker.write_text(worker.read_text().replace("print(json.dumps", "if runs > 1: Path('app.py').write_text('edit')\nprint(json.dumps"))
+        specs = [{"id": "a", "worktree": "w", "verify": PASS_SECOND}]
+        report, _ = self.run_steps(specs, jobs={"max_attempts": {"a": 3},
+                                   "protected_paths": {"a": ["app.py"]}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("path_rule_failed", 2))
+        self.assertEqual([attempt["path_guard_status"] for attempt in a["attempts"]], ["passed", "failed"])
+        self.assertEqual(a["path_guard"]["protected_violations"], ["app.py"])
 
     def test_path_guard_measurement_error_fails_closed(self) -> None:
         self.install_workflow_worker({})

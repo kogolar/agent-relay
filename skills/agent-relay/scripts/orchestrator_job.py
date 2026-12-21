@@ -70,7 +70,7 @@ from routing import (
 from runtime_state import (
     CACHE_FORMAT, RUNNER_VERSION, Snapshot, SnapshotRejected, atomic_json, changed_files, check_cache_format,
     cooldown_lock, delete_workflow_refs, get_cache_dir, host_worker_lock, prepare_tree, session_file,
-    session_settings, snapshot, snapshot_worktree, workflow_ref,
+    session_settings, snapshot, snapshot_against_commit, snapshot_worktree, workflow_ref,
 )
 
 VALID_PROVIDERS = orchestrator_settings.PROVIDERS
@@ -1742,6 +1742,7 @@ def execute_single_run(
                 raise BaselineStopped(before["failure"])
         guard = job.data.get("path_guard")
         guard_head = None
+        guard_before = None
         try:
             baseline = snapshot(cwd)
             if guard is not None:
@@ -1749,13 +1750,15 @@ def execute_single_run(
                     raise ValueError("Path rules need a Git repository with a HEAD commit.")
                 guard_root = workspace_root(cwd)
                 guard_head = path_guard_head(guard_root)
+                guard_before = snapshot_against_commit(guard_root, guard_head)
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             if guard is not None:
                 job.data["path_guard"] = {**guard, "status": "error"}
             raise
         result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True, job=job)
         if guard is not None and guard_head is not None and baseline is not None:
-            job.data["path_guard"] = path_guard_result(guard, guard_root, guard_head, before=baseline)
+            job.data["path_guard"] = path_guard_result(guard, guard_root, guard_head, before=baseline,
+                                                       fresh_before=guard_before)
         # Capture producer streams before parsing, since a parser error can quote the answer.
         if result_schema and result_sink is not None:
             result_sink["stdout"], result_sink["stderr"] = result["stdout"], result["stderr"]
@@ -2356,6 +2359,8 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
+        if "protected_paths" in item or "allowed_paths" in item:
+            raise ValueError("Set protected_paths and allowed_paths in the jobs object, not on a step.")
         label = item.get("worktree")
         if not (label is None or type(label) is bool or (isinstance(label, str) and (label == "" or label.strip()))):
             raise ValueError(f"Job at index {idx} needs a worktree label that is true, false or a name.")
@@ -2966,7 +2971,9 @@ class WorkflowRun:
             record = attempt_record(entry, None)
             guard = job.data.get("path_guard")
             if guard is not None:
-                if (reason is None and guard["status"] != "passed") or (reason == "worker_error" and guard["status"] == "error"):
+                if guard["status"] == "pending" and reason is not None:
+                    guard = job.data["path_guard"] = {**guard, "status": "not_run"}
+                if (reason is None and guard["status"] != "passed") or (reason == "worker_error" and guard["status"] in ("failed", "error")):
                     reason = "path_rule_failed" if guard["status"] == "failed" else "path_rule_error"
                     entry.update(ok=False, failure_stage="verification")
                     if "outcome" in entry:
