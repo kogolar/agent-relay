@@ -32,7 +32,7 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
- *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean, skipCheck?: boolean }} JobOptions
+ *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean, skipCheck?: boolean, worktree?: boolean }} JobOptions
  */
 
 /** @param {any} job @returns {job is Job} */
@@ -241,7 +241,7 @@ function tokens(count) {
 
 /** @param {Attempt} attempt */
 function attemptResult(attempt) {
-    if (attempt.verification_skipped === true) return 'Check skipped';
+    if (attempt.verification_skipped === true) return ['Check skipped', label(attempt.failure)].filter(Boolean).join(' · ');
     if (attempt.verified === true) return 'checks passed';
     if (Number.isInteger(attempt.check_exit)) return `check exit ${attempt.check_exit}`;
     if (typeof attempt.failure === 'string' && attempt.failure) return label(attempt.failure);
@@ -439,6 +439,7 @@ function planHost(plan, options) {
 /** @param {JobOptions} options */
 function describeOptions(options) {
     return [
+        `Workspace: ${options.worktree ? 'new worktree' : 'current folder'}`,
         `Task type: ${label(options.taskType)}`,
         `Max attempts: ${options.maxAttempts ?? 'runner default'}`,
         `Max job cost: ${options.maxCostUsd === undefined ? 'no limit' : `$${options.maxCostUsd}`}`,

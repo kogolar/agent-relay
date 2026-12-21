@@ -5,10 +5,11 @@ const vscode = require('vscode');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
     inWorkspace, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
-    resolveChangedFile, run, start, supportsOutsideAntigravity,
+    resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures,
 } = require('./runner');
 const model = require('./model');
 
@@ -101,9 +102,13 @@ function isWorktreeJob(job) {
     return typeof job.origin_cwd === 'string' && job.origin_cwd !== '' && job.origin_cwd !== job.cwd;
 }
 
-async function openChange(job, change) {
+async function openChange(job, change, openWorktreeDiff) {
     if (!model.validJob(job) || typeof change?.entry !== 'string') {
         throw new Error('Select a changed file in the Jobs view.');
+    }
+    if (isWorktreeJob(job) && job.base_commit && !ACTIVE.has(job.status)) {
+        await openWorktreeDiff(job, change);
+        return;
     }
     let target;
     try {
@@ -133,7 +138,7 @@ async function openChange(job, change) {
     await vscode.window.showTextDocument(uri);
 }
 
-async function showDetails(job) {
+async function showDetails(job, openWorktreeDiff) {
     /** @type {vscode.QuickPickItem & {change?: ReturnType<typeof model.changeEntries>[number]}} */
     const summary = {
         label: label(job.status),
@@ -148,7 +153,7 @@ async function showDetails(job) {
         title: jobTitle(job),
         placeHolder: changes.length ? 'Select a changed file to see its diff' : 'This job has no changed files to open',
     });
-    if (selected?.change) await openChange(job, selected.change);
+    if (selected?.change) await openChange(job, selected.change, openWorktreeDiff);
 }
 
 async function detectVerifiers(cwd) {
@@ -241,6 +246,7 @@ async function editOptions(options, catalog, runner, providers) {
     for (;;) {
         const items = [
             { label: 'Task type', description: label(current.taskType), key: 'taskType' },
+            { label: 'Workspace', description: current.worktree ? 'New worktree' : 'Current folder', key: 'worktree' },
             ...(current.skipCheck ? [] : [{ label: 'Max attempts', description: String(current.maxAttempts ?? 'runner default'), key: 'maxAttempts' }]),
             {
                 label: 'Max job cost (USD)', key: 'maxCostUsd',
@@ -263,6 +269,11 @@ async function editOptions(options, catalog, runner, providers) {
         if (choice.key === 'taskType') {
             const taskType = await pickTaskType(catalog, current.taskType);
             if (taskType) current.taskType = taskType;
+        } else if (choice.key === 'worktree') {
+            const item = await vscode.window.showQuickPick([
+                { label: 'Current folder', value: false }, { label: 'New Git worktree', value: true },
+            ], { title: 'Workspace' });
+            if (item) current.worktree = item.value;
         } else if (choice.key === 'maxAttempts') {
             const attempts = await vscode.window.showQuickPick([
                 { label: 'Runner default', value: undefined },
@@ -406,6 +417,9 @@ function treeItem(element) {
         item.iconPath = themeIcon(model.statusIcon(job));
         item.contextValue = job.status === AWAITING_STEP_APPROVAL ? 'job.active.approval'
             : ACTIVE.has(job.status) ? 'job.active' : job.status === 'awaiting_acceptance' ? 'job.awaiting' : 'job.finished';
+        if (isWorktreeJob(job) && job.base_commit && ['awaiting_acceptance', 'completed'].includes(job.status)) {
+            item.contextValue += '.worktree';
+        }
         return item;
     }
     if (element.kind === 'attempt') {
@@ -442,6 +456,13 @@ function activate(context) {
     const output = vscode.window.createOutputChannel('Relay', { log: true });
     const catalog = taskCatalog(context);
     const changes = new vscode.EventEmitter();
+    /** @type {Map<string, string>} */
+    const diffDocuments = new Map();
+    context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider('relay-worktree', {
+        provideTextDocumentContent: uri => diffDocuments.get(uri.toString()) ?? '',
+    }), vscode.workspace.onDidCloseTextDocument(document => {
+        if (document.uri.scheme === 'relay-worktree') diffDocuments.delete(document.uri.toString());
+    }));
     const followers = new Map();
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
     status.command = `${SETTINGS}.jobs.focus`;
@@ -678,7 +699,7 @@ function activate(context) {
         for (let attempt = 0; attempt < 20; attempt++) {
             const { code, data } = await run(runner, ['jobs']);
             if (code !== 0 || !Array.isArray(data)) throw new Error('The runner returned an invalid job list.');
-            const job = data.find(item => model.validJob(item) && item.cwd === cwd &&
+            const job = data.find(item => model.validJob(item) && model.jobWorkspace(item) === cwd &&
                 !known.has(item.job_id) && inWorkspace(item, roots));
             if (job && !ACTIVE.has(job.status)) {
                 void vscode.window.showInformationMessage(`${jobTitle(job)} already ended: ${label(job.status)}.`);
@@ -747,6 +768,7 @@ function activate(context) {
             throw new Error(`The runner does not know the model ${options.preferredModel}. Change Relay: Preferred Model.`);
         }
         for (;;) {
+            if (options.skipCheck || options.worktree) requireWorktreeFeatures(runner.version);
             const { code, data } = await vscode.window.withProgress({
                 location: vscode.ProgressLocation.Notification, title: 'Planning Relay job',
             }, () => run(runner, dispatchArgs('plan', cwd, providers, verify, options), { input: task }));
@@ -776,6 +798,33 @@ function activate(context) {
             break;
         }
         await dispatch(runner, cwd, providers, verify, options, task);
+    }
+
+    async function openWorktreeDiff(item, change) {
+        const runner = await runnerConfig();
+        const roots = await workspacePaths();
+        const job = await readJob(runner, item.job_id, roots);
+        await worktreeDestination(job, roots);
+        requireWorktreeFeatures(runner.version);
+        const file = model.changePath(change.entry);
+        const { code, data } = await vscode.window.withProgress({
+            location: vscode.ProgressLocation.Notification, title: 'Reading Relay worktree diff',
+        }, () => run(runner, ['worktree-file', job.job_id, '--file', file], { timeoutMs: 0 }));
+        if (code !== 0 || typeof data?.before !== 'string' || typeof data?.after !== 'string') {
+            throw new Error(typeof data?.error === 'string' ? data.error : 'Cannot open the worktree diff.');
+        }
+        const id = randomUUID();
+        const before = vscode.Uri.from({ scheme: 'relay-worktree', path: `/base/${id}/${file}` });
+        const after = vscode.Uri.from({ scheme: 'relay-worktree', path: `/changed/${id}/${file}` });
+        diffDocuments.set(before.toString(), data.before);
+        diffDocuments.set(after.toString(), data.after);
+        try {
+            await vscode.commands.executeCommand('vscode.diff', before, after, `${path.basename(file)} (Relay base ↔ Worktree)`);
+        } catch (error) {
+            diffDocuments.delete(before.toString());
+            diffDocuments.delete(after.toString());
+            throw error;
+        }
     }
 
     const commands = {
@@ -820,11 +869,11 @@ function activate(context) {
         },
         async details(item) {
             const id = await selectJob(jobs, item);
-            if (id) await showDetails(await readJob(await runnerConfig(), id));
+            if (id) await showDetails(await readJob(await runnerConfig(), id), openWorktreeDiff);
         },
         logs: showLogs,
         async openChange(element) {
-            await openChange(element?.job, element?.change);
+            await openChange(element?.job, element?.change, openWorktreeDiff);
         },
         async openWorktree(item) {
             const id = await selectJob(jobs, item);
@@ -834,6 +883,27 @@ function activate(context) {
             const worktree = await relayWorktree(job, path.dirname(jobsDirectory()), roots);
             if (!worktree) throw new Error('Relay cannot open this worktree.');
             await vscode.commands.executeCommand('vscode.openFolder', vscode.Uri.file(worktree), { forceNewWindow: true });
+        },
+        async applyWorktree(item) {
+            const id = await selectJob(jobs, item);
+            if (!id) return;
+            const runner = await runnerConfig();
+            const roots = await workspacePaths();
+            const job = await readJob(runner, id, roots);
+            const destination = await worktreeDestination(job, roots);
+            requireWorktreeFeatures(runner.version);
+            const choice = await vscode.window.showWarningMessage(`Apply changes from ${jobTitle(job)}?`, {
+                modal: true, detail: `Transfer the full changes since the recorded base to ${destination}. Review them in Source Control.`,
+            }, 'Apply Changes');
+            if (choice !== 'Apply Changes') return;
+            const { code, data } = await vscode.window.withProgress({
+                location: vscode.ProgressLocation.Notification, title: 'Applying Relay worktree changes',
+            }, () => run(runner, ['apply-worktree', id, '--cwd', destination], { timeoutMs: 0 }));
+            if (code !== 0 || typeof data?.applied !== 'boolean') {
+                throw new Error(typeof data?.error === 'string' ? data.error : 'Cannot apply the worktree changes.');
+            }
+            void vscode.window.showInformationMessage(data.applied ? 'Worktree changes applied.' : 'The worktree has no changes.');
+            await refresh();
         },
         async showChanges() {
             await vscode.commands.executeCommand('workbench.view.scm');

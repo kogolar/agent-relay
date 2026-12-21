@@ -335,6 +335,7 @@ test('an explicitly skipped check has no verified result', () => {
     assert.equal(model.passed(job), false);
     assert.equal(model.statusIcon(job).color, undefined);
     assert.match(model.formatAttempt(job.attempts[0], 0), /Check skipped/);
+    assert.match(model.formatAttempt({ ...job.attempts[0], failure: 'worker_error' }, 0), /worker error/);
 });
 
 test('shows workflow budget fields and ignores bad values', () => {

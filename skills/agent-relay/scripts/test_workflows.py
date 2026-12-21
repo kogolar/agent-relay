@@ -620,6 +620,13 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(test_execution.git(tree, "rev-parse", "HEAD^").strip(), a["snapshot_commit"])
         self.assertEqual(b["input_commit"], a["snapshot_commit"])
         self.assertEqual(c["base_commit"], a["base_commit"])
+        self.assertEqual(self.cli("worktree-file", c["job_id"], "--file", "A.txt"),
+                         {"before": "", "after": "A"})
+        self.assertTrue(self.cli("apply-worktree", c["job_id"], "--cwd", str(self.repo))["applied"])
+        for step in ("A", "B", "C"):
+            self.assertEqual((self.repo / f"{step}.txt").read_text(), step)
+        self.assertEqual(self.head(self.repo), a["base_commit"])
+        self.assertEqual(test_execution.git(self.repo, "for-each-ref", "refs/relay"), "")
 
     def test_failed_check_skips_consumer(self) -> None:
         specs = self.snapshot_steps()

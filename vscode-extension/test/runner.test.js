@@ -365,3 +365,12 @@ test('skip check sends the sentinel, explicit flag and only one attempt', () => 
     assert.equal(args[args.indexOf('--max-attempts') + 1], '1');
     assert.equal(args.filter(arg => arg === '--max-attempts').length, 1);
 });
+
+
+test('new worktree and skip-check options require a compatible runner', () => {
+    const { requireWorktreeFeatures, dispatchArgs } = require('../runner');
+    assert.throws(() => requireWorktreeFeatures('1.10.0'), /Update Relay/);
+    assert.throws(() => requireWorktreeFeatures(null), /Update Relay/);
+    assert.doesNotThrow(() => requireWorktreeFeatures('1.11.0'));
+    assert.ok(dispatchArgs('dispatch', '/project', ['claude'], ['true'], { worktree: true }).includes('--worktree'));
+});

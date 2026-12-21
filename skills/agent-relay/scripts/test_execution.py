@@ -521,6 +521,65 @@ class ExecutionTests(ExecutionFixture):
         self.assertTrue(result["verified"])
         self.assertEqual((self.repo / "app.py").read_text(), "initial")
 
+    def test_worktree_diff_and_apply_preserve_workspace_index(self) -> None:
+        result = self.cli("dispatch", "--task-type", "coding", "--allow-provider", "claude",
+                          "--cwd", str(self.repo), "--prompt", "edit", "--worktree", "isolated",
+                          "--verify-json", '["true"]')
+        job_id = result["job_id"]
+        job = oj.load_job(job_id)
+        tree = Path(job["cwd"])
+        self.assertEqual(Path(job["origin_cwd"]), self.repo.resolve())
+        binary = b"\x00\xffbinary"
+        (tree / "new.bin").write_bytes(binary)
+        (tree / "new.txt").write_text("new content")
+        original_head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo)
+        index_before = subprocess.check_output(["git", "diff", "--cached"], cwd=self.repo)
+        self.assertEqual(self.cli("worktree-file", job_id, "--file", "app.py"),
+                         {"before": "initial", "after": "medium"})
+        self.assertEqual(self.cli("worktree-file", job_id, "--file", "new.txt"),
+                         {"before": "", "after": "new content"})
+        self.cli("worktree-file", job_id, "--file", "new.bin", expected=2)
+        self.cli("worktree-file", job_id, "--file", "../app.py", expected=2)
+        (self.repo / "app.py").write_text("conflict")
+        self.cli("apply-worktree", job_id, "--cwd", str(self.repo), expected=2)
+        self.assertEqual((self.repo / "app.py").read_text(), "conflict")
+        self.assertFalse((self.repo / "new.bin").exists())
+        (self.repo / "app.py").write_text("initial")
+        self.assertTrue(self.cli("apply-worktree", job_id, "--cwd", str(self.repo))["applied"])
+        self.assertEqual((self.repo / "app.py").read_text(), "medium")
+        self.assertEqual((self.repo / "new.bin").read_bytes(), binary)
+        self.assertEqual((self.repo / "new.txt").read_text(), "new content")
+        self.assertEqual(subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=self.repo), original_head)
+        self.assertEqual(subprocess.check_output(["git", "diff", "--cached"], cwd=self.repo), index_before)
+        self.assertEqual(subprocess.check_output(["git", "for-each-ref", "refs/relay"], cwd=self.repo), b"")
+
+    def test_worktree_transfer_rejects_unsafe_records_and_paths(self) -> None:
+        result = self.cli("dispatch", "--task-type", "coding", "--allow-provider", "claude",
+                          "--cwd", str(self.repo), "--prompt", "edit", "--worktree", "isolated",
+                          "--verify-json", '["true"]')
+        job_id = result["job_id"]
+        job = oj.load_job(job_id)
+        tree = Path(job["cwd"])
+        record = self.cache / "jobs" / f"{job_id}.json"
+        (tree / "sub").mkdir()
+        for fields in ({"cwd": str(self.repo)}, {"cwd": "relative"}, {"origin_cwd": "relative"},
+                       {"origin_cwd": str(tree / "sub")}, {"input_commit": "malformed"}):
+            with self.subTest(fields=fields):
+                oj.atomic_json(record, {**job, **fields})
+                self.cli("worktree-file", job_id, "--file", "app.py", expected=2)
+                self.cli("apply-worktree", job_id, "--cwd", str(self.repo), expected=2)
+        oj.atomic_json(record, job)
+        self.cli("apply-worktree", job_id, "--cwd", str(tree), expected=2)
+        (tree / "outside").symlink_to(self.repo / "app.py")
+        self.cli("apply-worktree", job_id, "--cwd", str(self.repo), expected=2)
+        (tree / "outside").unlink()
+        (tree / "fixture.pem").touch()  # A synthetic forbidden path, without secret contents.
+        self.cli("apply-worktree", job_id, "--cwd", str(self.repo), expected=2)
+        self.cli("worktree-file", job_id, "--file", "fixture.pem", expected=2)
+        self.assertEqual((self.repo / "app.py").read_text(), "initial")
+        self.assertFalse((self.repo / "fixture.pem").exists())
+        self.assertEqual(subprocess.check_output(["git", "for-each-ref", "refs/relay"], cwd=self.repo), b"")
+
     def test_run_starts_codex_when_quota_remains(self) -> None:
         self.install_codex_fixture(10)
         self.cli("run", "--provider", "codex", "--cwd", str(self.repo), "--prompt", "edit", "--wrap-json")

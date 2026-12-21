@@ -13,7 +13,7 @@ For the full documentation, read the [Relay user guide](https://github.com/kogol
 - **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
 - **Preview the route**: see the folder, the agents, the models, the check command, and the task before you approve the job.
 - **Watch jobs live**: the **Relay Jobs** view, the status bar, and a notification when a job finishes. Jobs that you start in a terminal show too.
-- **Review each change**: select a changed file to open its diff against `HEAD`, or select **Open Worktree** for a file in a Relay worktree.
+- **Review each change**: select a changed file to open its diff. Select **Open Worktree** to open a Relay worktree in a new window.
 - **Control the cost**: set a cost limit for each job, the number of attempts, and a preferred model.
 - **Stop a job** at any time.
 - **Open the dashboard** in your browser for history, costs, and to record your review decision.
@@ -118,7 +118,11 @@ For a job in your open folder, the agent changes the files directly and commits 
 - Select **Open Source Control** on the changes to use the normal Git view.
 - To keep a change, commit it. To undo it, discard it in Source Control.
 
-A workflow step with a Relay worktree appears in the workspace folder that started the run. Relay does not open files from outside the workspace in the current window. To review a changed file, select or right-click the file. Select **Open Worktree**. Relay checks that Git lists the folder as a worktree of the same repository. The folder must be under `~/.cache/agy-orchestrator/worktrees/` (or `AGY_ORCHESTRATOR_CACHE_DIR/worktrees/`). Relay opens the worktree root in a new VS Code window. For `base_from` workflows, Relay makes snapshot commits only under `refs/relay/workflows/`. Relay deletes the refs at the end of the run. In a chain of worktree steps, integrate only the last consumer's worktree.
+A worktree job appears in the workspace folder that started the run. To start one, select **Change Options**, then **Workspace**, then **New Git worktree**. The worker changes the new folder instead of the original one.
+
+Select a changed file to see a read-only diff against the recorded base. Relay checks that Git lists the folder as a worktree of the same repository. The folder must be under `~/.cache/agy-orchestrator/worktrees/` (or `AGY_ORCHESTRATOR_CACHE_DIR/worktrees/`). Open the original repository root for this action. Select **Open Worktree** to open its folder in a new window. Use it for older records without a base commit, or to inspect binary files.
+
+Select **Apply Worktree Changes** on a successful worktree job to copy the changes into the original repository. Relay asks you to confirm first. Git stops the transfer if there is a conflict. Relay keeps your branch and Git index unchanged. Review the changes in Source Control before you commit them. For `base_from` workflows, transfer only the last worktree in the chain. Relay makes temporary snapshot commits under `refs/relay/workflows/` and deletes the refs after these operations.
 
 Start a job on a clean working tree when you can. Then the diff shows only the agent's changes.
 

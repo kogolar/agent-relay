@@ -9,7 +9,7 @@ const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
-    'openChange', 'openWorktree', 'showChanges', 'cancel', 'acceptJob', 'rejectJob', 'dashboard'];
+    'openChange', 'openWorktree', 'showChanges', 'applyWorktree', 'cancel', 'acceptJob', 'rejectJob', 'dashboard'];
 
 async function checkWorkflow(extension) {
     const subscriptions = [];
@@ -20,6 +20,9 @@ async function checkWorkflow(extension) {
     const refused = [];
     const warnings = [];
     const worktreeCommands = [];
+    const modalAnswers = [];
+    const diffs = [];
+    let diffProvider;
     let answer;
     let details;
     // Scripted answers for the Play flow: each quick pick takes the next function, then the stub records the items.
@@ -60,11 +63,21 @@ async function checkWorkflow(extension) {
             },
             async showWorkspaceFolderPick() { return vscode.workspace.workspaceFolders[0]; },
             async showInformationMessage(_message, options) {
-                if (options?.modal) confirmDetail = options.detail;
+                if (options?.modal) {
+                    confirmDetail = options.detail;
+                    if (modalAnswers.length) return modalAnswers.shift();
+                }
                 return answer;
             },
             async showErrorMessage(message) { refused.push(message); },
             async showWarningMessage(message) { warnings.push(message); return answer; },
+        }),
+        workspace: override(vscode.workspace, {
+            registerTextDocumentContentProvider(scheme, provider) {
+                assert.equal(scheme, 'relay-worktree');
+                diffProvider = provider;
+                return new vscode.Disposable(() => {});
+            },
         }),
         commands: override(vscode.commands, {
             executeCommand(id, ...args) {
@@ -72,6 +85,7 @@ async function checkWorkflow(extension) {
                     worktreeCommands.push(args);
                     return Promise.resolve();
                 }
+                if (id === 'vscode.diff') { diffs.push(args); return Promise.resolve(); }
                 if (id !== 'vscode.openFolder') return vscode.commands.executeCommand(id, ...args);
                 opened.push(args);
                 return Promise.resolve();
@@ -180,7 +194,36 @@ async function checkWorkflow(extension) {
         await handlers.get('agentRelay.preview')();
 
         assert.deepEqual(errors, ['Relay cannot open this worktree.']);
-
+        // Start a worktree through the same options flow as a normal job.
+        modalAnswers.push('Change Options', 'Run Job');
+        picks.push(items => items.filter(item => item.provider === 'claude'),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => items.find(item => item.custom),
+            items => items.find(item => item.key === 'worktree'),
+            items => items.find(item => item.value === true),
+            items => items.find(item => item.key === 'done'));
+        await handlers.get('agentRelay.preview')();
+        assert.match(confirmDetail, /Workspace: new worktree/, JSON.stringify({ errors, pickTitles, remainingPicks: picks.length }));
+        const worktreeJob = await waitForJob(runner, job => job.origin_cwd === cwd && job.status === 'awaiting_acceptance');
+        assert.ok(worktreeJob.base_commit);
+        assert.notEqual(worktreeJob.cwd, cwd);
+        await handlers.get('agentRelay.refresh')();
+        const worktreeRow = tree.getChildren().find(row => row.id === worktreeJob.job_id);
+        assert.equal(tree.getTreeItem(worktreeRow).contextValue, 'job.awaiting.worktree');
+        const changedFiles = tree.getChildren(worktreeRow).find(row => row.kind === 'changes');
+        const file = tree.getChildren(changedFiles).find(row => row.change.file === 'changed.txt');
+        await handlers.get('agentRelay.openChange')(file);
+        assert.equal(diffs.length, 1);
+        assert.equal(diffProvider.provideTextDocumentContent(diffs[0][0]), '');
+        assert.equal(diffProvider.provideTextDocumentContent(diffs[0][1]), 'verified');
+        answer = 'Apply Changes';
+        await handlers.get('agentRelay.applyWorktree')(worktreeRow);
+        assert.match(errors.at(-1), /Cannot apply the worktree changes/);
+        // Remove the conflicting file in this isolated test workspace and try again.
+        await fs.unlink(path.join(cwd, 'changed.txt'));
+        await handlers.get('agentRelay.applyWorktree')(worktreeRow);
+        assert.equal(await fs.readFile(path.join(cwd, 'changed.txt'), 'utf8'), 'verified');
+        assert.equal(errors.length, 2);
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }

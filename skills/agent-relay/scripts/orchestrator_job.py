@@ -56,6 +56,7 @@ from worker_output import (
 )
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
+from worktree_changes import apply_worktree, worktree_file
 from workflow_facts import FACTS_LIMIT, BaseFacts, read_changes, render_facts, unmentioned_files
 from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
 from performance import evidence, performance, rank, recent_jobs
@@ -1593,7 +1594,13 @@ def execute_single_run(
         if worktree:
             if resume or continue_last:
                 raise ValueError("Resume in the existing worktree.")
+            origin = cwd
             cwd = prepare_tree(cwd, worktree, dry_run, commit=commit)
+            if not dry_run and job is not None and not job.data.get("workflow_id"):
+                # Workflow records already have the pinned root commit and the input snapshot.
+                base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd,
+                                      capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+                job.data.update(origin_cwd=str(origin), base_commit=base, input_commit=base)
             worktree = None
 
         skill_block, attached_skills, skill_warnings = resolve_skills_for_injection(
@@ -3538,6 +3545,17 @@ def cmd_jobs(args: argparse.Namespace) -> int:
         jobs = recent_jobs()
         print(json.dumps(jobs, indent=2))
         return 0
+    if args.subcommand in ("worktree-file", "apply-worktree"):
+        job = load_job(args.job_id)
+        try:
+            result = (worktree_file(job, args.file) if args.subcommand == "worktree-file"
+                      else apply_worktree(job, resolve_dir(args.cwd)))
+        except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
+            print(json.dumps({"error": str(exc)}))
+            print(f"Error: {exc}", file=sys.stderr)
+            return 2
+        print(json.dumps(result))
+        return 0
     if args.subcommand in ("recover", "retry"):
         previous = load_job(args.job_id)
         if previous["status"] == SKIPPED:
@@ -4256,7 +4274,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_route.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS)
     p_route.set_defaults(func=cmd_route)
 
-    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain",
+    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain", "worktree-file", "apply-worktree",
                    *STEP_DECISIONS):
         help_text = {"approve-step": "Let a workflow step that awaits approval start.",
                      "reject-step": "Skip a workflow step that awaits approval, with a reason."}
@@ -4264,6 +4282,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
         command.set_defaults(func=cmd_jobs)
         if action != "jobs":
             command.add_argument("job_id")
+        if action == "worktree-file":
+            command.add_argument("--file", required=True)
+        if action == "apply-worktree":
+            command.add_argument("--cwd", required=True)
         if action == "reject-step":
             command.add_argument("--reason", required=True, help="One line that says why the step must not start.")
         if action in ("recover", "retry"):

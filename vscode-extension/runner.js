@@ -274,6 +274,19 @@ async function relayWorktree(job, cacheDir, roots) {
     return listed.includes(worktree) ? worktree : undefined;
 }
 
+/** @param {import('./model').Job} job @param {string[]} roots */
+async function worktreeDestination(job, roots) {
+    if (!await relayWorktree(job, path.dirname(jobsDirectory()), roots)) {
+        throw new Error('Relay cannot open this worktree.');
+    }
+    const output = await gitOutput(job.origin_cwd, ['rev-parse', '--show-toplevel']);
+    const root = output === undefined ? undefined : await realPathOrUndefined(output.replace(/\r?\n$/, ''));
+    if (!root || !roots.some(folder => containsPath(folder, root))) {
+        throw new Error('Open the original repository root in VS Code to apply or inspect these changes.');
+    }
+    return root;
+}
+
 /** @param {string} input */
 function parseVerifier(input) {
     let args;
@@ -295,6 +308,7 @@ function parseVerifier(input) {
  */
 function dispatchArgs(command, cwd, providers, verify, options = {}) {
     const flags = [];
+    if (options.worktree) flags.push('--worktree');
     if (options.skipCheck) flags.push('--skip-check', '--max-attempts', '1');
     else if (options.maxAttempts !== undefined) flags.push('--max-attempts', String(options.maxAttempts));
     if (options.maxCostUsd !== undefined) flags.push('--max-job-cost-usd', String(options.maxCostUsd));
@@ -324,6 +338,13 @@ function start({ python, script }, args, options) {
     return spawn(python, [script, ...args], { cwd: os.homedir(), ...options, shell: false });
 }
 
+/** @param {string | null} version */
+function requireWorktreeFeatures(version) {
+    if (compareVersions(version, '1.11.0') < 0) {
+        throw new Error('This feature needs Relay runner 1.11.0 or later. Update Relay or clear the older Relay: Runner Path setting.');
+    }
+}
+
 /** Runners before 1.2.0 reject the --outside-antigravity flag on dispatch and plan. */
 const OUTSIDE_ANTIGRAVITY_RUNNER = '1.2.0';
 
@@ -335,10 +356,10 @@ function supportsOutsideAntigravity(version) {
 /**
  * Run one runner command and parse its JSON result.
  * @param {Runner} runner @param {string[]} args
- * @param {{ input?: string, detached?: boolean }} [options]
+ * @param {{ input?: string, detached?: boolean, timeoutMs?: number }} [options]
  * @returns {Promise<{ code: number | null, data: any }>}
  */
-function run(runner, args, { input, detached = false } = {}) {
+function run(runner, args, { input, detached = false, timeoutMs = 15_000 } = {}) {
     return new Promise((resolve, reject) => {
         const child = start(runner, args, {
             detached,
@@ -349,10 +370,10 @@ function run(runner, args, { input, detached = false } = {}) {
         /** @type {Buffer[]} */
         const chunks = [];
         let size = 0;
-        const timer = detached ? undefined : setTimeout(() => {
+        const timer = detached || timeoutMs === 0 ? undefined : setTimeout(() => {
             child.kill();
             reject(new Error('The runner timed out. Check the Python path and retry.'));
-        }, 15_000);
+        }, timeoutMs);
         child.once('error', () => {
             clearTimeout(timer);
             reject(new Error('Could not start Python. Check Relay: Python Path.'));
@@ -437,5 +458,5 @@ function follow(runner, args, onRecord) {
 
 module.exports = {
     compareVersions, containsPath, inWorkspace, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
-    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity,
+    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures,
 };
