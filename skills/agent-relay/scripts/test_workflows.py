@@ -53,7 +53,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         out, err = io.StringIO(), io.StringIO()
         with redirect_stdout(out), redirect_stderr(err):
             rc = oj.main(list(args))
-        self.assertEqual(rc, expected, err.getvalue())
+        self.assertEqual(rc, expected, f"stderr:\n{err.getvalue()}\nstdout:\n{out.getvalue()}")
         return (json.loads(out.getvalue()) if out.getvalue().strip() else {}), err.getvalue()
 
     def test_unknown_saved_fields_from_a_newer_runner_are_ignored(self) -> None:
