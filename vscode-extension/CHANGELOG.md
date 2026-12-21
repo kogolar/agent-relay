@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.9.0
+
+- The extension includes runner 1.12.0.
+- Workflow steps can use `protected_paths` and `allowed_paths` to enforce the scope of Git changes before verification.
+- Claude plan-mode steps qualify as read-only in workflow gates.
+- Retry records preserve the final attempt's state and earlier worker metrics.
+- CLI help and the guide explain worker and check timeout limits.
+
 ## 1.8.0
 
 - The extension includes runner 1.11.0.
