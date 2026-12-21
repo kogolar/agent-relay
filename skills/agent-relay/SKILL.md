@@ -56,6 +56,13 @@ Use --context-file for a small explicit task manifest. Use --baseline only with 
 
 Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
+### Time limits
+
+- `run` has no worker time limit by default.
+- `dispatch` has a default of 7200 seconds (2 hours) for each worker attempt and each check. A saved dispatch timeout setting can change this default. `--max-job-seconds` sets a total dispatch deadline.
+- `parallel` has no worker time limit by default. Each check has a default of 7200 seconds. A step's `timeout` or the `--timeout` flag sets a separate limit for its worker and its check on each attempt. There is no total step deadline.
+- Do not pass `--timeout` or set a step's `timeout` unless the user asks for a strict time limit. Use the existing defaults. If a job takes time, monitor it until it finishes.
+
 ### Pass results to a later step
 
 Read the `runner` field of the `--version` JSON output. It must be 1.3.0 or newer to use `results_from`. The `parallel` output and the dry run show `runner_version`.

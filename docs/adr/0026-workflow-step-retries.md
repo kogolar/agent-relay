@@ -34,6 +34,7 @@ The same rules as `dispatch` keep one model of retries for users and for the cod
 ## Consequences
 
 - A step with `max_attempts` can cost up to three times as much. `max_budget_usd` limits this.
+- The step's `timeout` applies separately to each worker attempt and its check. Without a timeout, the worker has no time limit and each check has a limit of 7200 seconds. Earlier checks use their original step's timeout. A workflow step has no total deadline. A separate total step limit is deferred until a design can define how it treats queue time, approval waits and earlier checks. For now, the per-process limits, retry count and cancellation control the run time.
 - A step without a worktree holds the workspace for all its attempts.
 - Each check of a `base_from` producer creates a check tree. A retried producer leaves one more tree for each attempt.
 - `max_attempts` needs runner 1.10.0 or newer.
