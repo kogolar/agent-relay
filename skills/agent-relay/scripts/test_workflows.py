@@ -754,6 +754,113 @@ class WorkflowTests(test_execution.ExecutionFixture):
                                         "--dry-run", "--strict-gates", expected=2)
                 self.assertIn("Add verify", err)
 
+    def test_path_guard_validation_and_dry_run(self) -> None:
+        specs = [{"id": "a"}]
+        for field in ("protected_paths", "allowed_paths"):
+            for invalid in (None, [], {}, {"unknown": ["a"]}, {"a": []}, {"a": "a"},
+                            {"a": [1]}, {"a": ["/abs"]}, {"a": ["../escape"]}, {"a": ["foo//bar"]},
+                            {"a": ["x"] * 101}, {"a": ["a" * 501]}):
+                with self.subTest(field=field, invalid=invalid):
+                    _, err = self.run_steps(specs, "--dry-run", jobs={field: invalid}, expected=2)
+                    self.assertIn(field, err)
+        preview, _ = self.run_steps(specs, "--dry-run", jobs={"protected_paths": {"a": ["tests/**"]}})
+        self.assertEqual(preview["protected_paths"], {"a": ["tests/**"]})
+        self.assertEqual(preview["jobs"][0]["path_guard"]["protected_paths"], ["tests/**"])
+        self.assertEqual(preview["jobs"][0]["path_guard"]["status"], "pending")
+
+    def test_path_guard_stops_edits_deletes_renames_and_outside_paths(self) -> None:
+        (self.repo / "tests").mkdir()
+        (self.repo / "tests" / "test_app.py").write_text("test")
+        self.git("add", "tests")
+        self.git("-c", "user.name=Test", "-c", "user.email=test@example.com", "commit", "-m", "tests")
+        cases = (
+            ("Path('tests/test_app.py').write_text('weaker')", ["tests/test_app.py"], []),
+            ("Path('tests/test_app.py').unlink()", ["tests/test_app.py"], []),
+            ("Path('tests/test_app.py').rename('renamed.py')", ["tests/test_app.py"], ["renamed.py"]),
+            ("Path('other.py').write_text('outside')", [], ["other.py"]),
+        )
+        for i, (action, protected, outside) in enumerate(cases):
+            with self.subTest(action=action):
+                worker = self.repo.parent / "claude"
+                worker.write_text("#!" + sys.executable + "\nimport json, sys\nfrom pathlib import Path\n"
+                                  + action + "\nprint(json.dumps({'result': 'done'}))\n")
+                check = self.repo.parent / f"check-{i}"
+                specs = [{"id": "a", "worktree": f"guard-{i}",
+                          "verify": [sys.executable, "-c", "from pathlib import Path; import sys; Path(sys.argv[1]).touch()", str(check)]},
+                         {"id": "b", "depends_on": ["a"], "worktree": f"consumer-{i}"}]
+                report, _ = self.run_steps(specs, "--compact", jobs={"protected_paths": {"a": ["tests/**"]},
+                                           "allowed_paths": {"a": ["tests/**", "app.py"]},
+                                           "max_attempts": {"a": 2}}, expected=1)
+                a, b = report["jobs"]
+                self.assertEqual((a["stop_reason"], len(a["attempts"]), b["status"]), ("path_rule_failed", 1, "skipped"))
+                self.assertFalse(check.exists())
+                guard = a["path_guard"]
+                self.assertEqual(guard["status"], "failed")
+                self.assertEqual(guard["protected_violations"], protected)
+                self.assertEqual(guard["outside_allowed_paths"], outside)
+                self.assertEqual(oj.load_job(a["job_id"])["path_guard"], guard)
+                self.assertEqual(report["path_guards"], [{"step": "a", **guard}])
+
+    def test_path_guard_allows_matching_nested_paths_and_committed_changes_are_checked(self) -> None:
+        self.install_workflow_worker({})
+        worker = self.repo.parent / "claude"
+        worker.write_text("#!" + sys.executable + "\nimport json, subprocess\nfrom pathlib import Path\n"
+                          "Path('src/nested').mkdir(parents=True)\nPath('src/nested/app.py').write_text('ok')\n"
+                          "subprocess.run(['git', 'add', 'src'], check=True)\n"
+                          "subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.com', 'commit', '-qm', 'edit'], check=True)\n"
+                          "print(json.dumps({'result': 'done'}))\n")
+        specs = [{"id": "a", "worktree": "allow"}]
+        report, _ = self.run_steps(specs, jobs={"allowed_paths": {"a": ["src/**/*.py"]}})
+        self.assertEqual(report["jobs"][0]["path_guard"]["status"], "passed")
+        report, _ = self.run_steps(specs, jobs={"allowed_paths": {"a": ["src/*.py"]}}, expected=1)
+        self.assertEqual(report["jobs"][0]["path_guard"]["outside_allowed_paths"], ["src/nested/app.py"])
+
+    def test_path_guard_does_not_count_existing_edits_but_detects_new_edits(self) -> None:
+        (self.repo / "app.py").write_text("existing edit")
+        self.install_workflow_worker({})
+        specs = [{"id": "a"}]
+        rules = {"protected_paths": {"a": ["app.py"]}}
+        report, _ = self.run_steps(specs, jobs=rules)
+        self.assertEqual(report["jobs"][0]["path_guard"]["status"], "passed")
+        worker = self.repo.parent / "claude"
+        worker.write_text("#!" + sys.executable + "\nimport json\nfrom pathlib import Path\n"
+                          "Path('app.py').write_text('new edit')\nprint(json.dumps({'result': 'done'}))\n")
+        report, _ = self.run_steps(specs, jobs=rules, expected=1)
+        self.assertEqual(report["jobs"][0]["path_guard"]["protected_violations"], ["app.py"])
+
+    def test_path_guard_failure_stops_snapshot_and_result_consumers(self) -> None:
+        specs = self.snapshot_steps()
+        specs[1]["results_from"] = ["A"]
+        report, _ = self.run_steps(specs, "--compact", jobs={"protected_paths": {"A": ["A.txt"]}}, expected=1)
+        a, b = report["jobs"]
+        self.assertEqual((a["stop_reason"], b["status"]), ("path_rule_failed", "skipped"))
+        self.assertNotIn("snapshot_commit", a)
+        self.assertEqual(a["path_guard"]["protected_violations"], ["A.txt"])
+        self.assertTrue(a["attempts"][0]["worker_ok"])
+        self.assertFalse(a["verified"])
+
+    def test_path_guard_checks_the_actual_snapshot_tree(self) -> None:
+        specs = self.snapshot_steps()
+        worker = self.repo.parent / "claude"
+        worker.write_text("#!" + sys.executable + "\nimport json, subprocess\nfrom pathlib import Path\n"
+                          "subprocess.run(['git', 'update-index', '--assume-unchanged', 'app.py'], check=True)\n"
+                          "Path('app.py').write_text('hidden edit')\nprint(json.dumps({'result': 'done'}))\n")
+        report, _ = self.run_steps(specs, jobs={"protected_paths": {"A": ["app.py"]}}, expected=1)
+        a, b = report["jobs"]
+        self.assertEqual((a["stop_reason"], b["status"]), ("path_rule_failed", "skipped"))
+        self.assertEqual(a["path_guard"]["protected_violations"], ["app.py"])
+        self.assertNotIn("snapshot_commit", a)
+
+    def test_path_guard_measurement_error_fails_closed(self) -> None:
+        self.install_workflow_worker({})
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}]
+        with patch("workflow_facts.read_changes", side_effect=RuntimeError("fixture")):
+            report, _ = self.run_steps(specs, jobs={"allowed_paths": {"a": ["**"]}}, expected=1)
+        a, b = report["jobs"]
+        self.assertEqual((a["stop_reason"], b["status"]), ("path_rule_error", "skipped"))
+        self.assertEqual(a["path_guard"]["status"], "error")
+        self.assertIn("Could not measure", a["runner_error"])
+
     def test_shared_workspace_steps_are_gated(self) -> None:
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}]
         report, _ = self.run_steps(specs, "--dry-run")

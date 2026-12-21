@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import json
+from fnmatch import fnmatchcase
 import os
 from pathlib import Path, PurePosixPath
 import re
 import shlex
 import subprocess
-from typing import NamedTuple
+from typing import Any, NamedTuple
+
+from runtime_state import Snapshot, changed_files
 
 # Counts against the shared context limit of workflow.CONTEXT_LIMIT, next to the upstream block.
 FACTS_LIMIT = 3000
@@ -64,6 +67,68 @@ def read_changes(cwd: Path, old: str, new: str) -> list[FileChange]:
     if result.returncode:
         raise RuntimeError(f"Cannot list the changes between {old} and {new}.")
     return parse_name_status(result.stdout)
+
+
+MAX_PATH_PATTERNS = 100
+MAX_PATTERN_CHARS = 500
+
+
+def parse_path_rules(field: str, value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
+    if not isinstance(value, dict) or not value:
+        raise ValueError(f"{field} must be an object that maps step IDs to lists of globs.")
+    rules = {}
+    for step, patterns in value.items():
+        if step not in graph:
+            raise ValueError(f"{field} names an unknown step: {step}.")
+        if (not isinstance(patterns, list) or not 1 <= len(patterns) <= MAX_PATH_PATTERNS
+                or not all(isinstance(pattern, str) and 1 <= len(pattern) <= MAX_PATTERN_CHARS
+                           and pattern.isprintable() and "\\" not in pattern and ":" not in pattern
+                           and all(part not in ("", ".", "..") and ("**" not in part or part == "**")
+                                   for part in pattern.split("/")) for pattern in patterns)):
+            raise ValueError(f"{field} of {step} must contain 1 to {MAX_PATH_PATTERNS} repository-relative "
+                             f"globs of at most {MAX_PATTERN_CHARS} characters. Use ** as a full path component.")
+        rules[step] = list(dict.fromkeys(patterns))
+    return rules
+
+
+def matches_path(path: str, pattern: str) -> bool:
+    parts, globs = path.split("/"), pattern.split("/")
+
+    positions = {0}
+    for component in globs:
+        if component == "**":
+            positions = set(range(min(positions), len(parts) + 1))
+        else:
+            positions = {i + 1 for i in positions if i < len(parts) and fnmatchcase(parts[i], component)}
+        if not positions:
+            return False
+    return len(parts) in positions
+
+
+def path_guard_head(cwd: Path) -> str:
+    try:
+        return subprocess.run(["git", "rev-parse", "--verify", "HEAD"], cwd=cwd,
+                              capture_output=True, text=True, timeout=10, check=True).stdout.strip()
+    except (OSError, subprocess.SubprocessError):
+        raise ValueError("Path rules need a Git repository with a HEAD commit.") from None
+
+
+def path_guard_result(guard: dict[str, Any], cwd: Path, old_commit: str, new_commit: str = "HEAD",
+                      *, before: Snapshot | None = None) -> dict[str, Any]:
+    """Use Git paths measured by the runner for a worker or its verified snapshot."""
+    try:
+        paths = {item[3:] for item in changed_files(cwd, before)} if before is not None else set()
+        for change in read_changes(cwd, old_commit, new_commit):
+            paths.add(change.path)
+            if change.old_path is not None:
+                paths.add(change.old_path)
+        protected = sorted(path for path in paths if any(matches_path(path, rule) for rule in guard["protected_paths"]))
+        allowed = guard["allowed_paths"]
+        outside = sorted(path for path in paths if allowed and not any(matches_path(path, rule) for rule in allowed))
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return {**guard, "status": "error"}
+    return {**guard, "status": "failed" if protected or outside else "passed",
+            "protected_violations": protected, "outside_allowed_paths": outside}
 
 
 def _mentioned(text: str, name: str) -> bool:
