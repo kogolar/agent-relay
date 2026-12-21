@@ -1462,6 +1462,16 @@ def require_cli_worker(reserve: HostReserve, provider: str) -> None:
                                "Outside Antigravity, add --outside-antigravity.")
 
 
+def read_only_execution(provider: str, restricted: bool, sandbox: str, permission_mode: str | None,
+                        extra_args: list[str]) -> bool:
+    if restricted:
+        return True
+    if provider == "codex":
+        return sandbox == "read-only"
+    return provider == "claude" and permission_mode == "plan" and not any(
+        arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions") for arg in extra_args)
+
+
 def execute_single_run(
     *,
     provider: str,
@@ -1576,10 +1586,11 @@ def execute_single_run(
     guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
                                lean=lean, dry_run=dry_run, route_quota=route_quota)
     independent = job is None
+    read_only = read_only_execution(prov, restricted, sandbox, permission_mode, extra_args or [])
     if not dry_run and (job is None or job.data.get("workflow_id")):
         # A resumed step must retain the effective policy from the saved session.
         metadata = dict(task=task or ("parallel" if job and job.data.get("workflow_id") else record_as or "run"),
-                        restricted=restricted or sandbox == "read-only",
+                        restricted=read_only,
                         author=author, complexity=complexity, record_metrics=bool(record_as),
                         record_job_text=record_text, timeout_seconds=timeout, timeout_source=timeout_source,
                         risk=risk, routing_policy=policy, required=required,
@@ -2514,7 +2525,8 @@ class WorkflowRun:
             plan.update(restore_execution_policy(
                 saved, host_reserve=args.host_reserve,
                 **{field: plan[field] for field in ("task", "author", "complexity", "risk", "policy", "restricted")}))
-            plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
+            plan["read_only"] = read_only_execution(plan["provider"], plan["restricted"], plan["sandbox"],
+                                                   plan["permission_mode"], plan["extra_args"])
             if plan["worktree"] is None:
                 if plan["verify"] and plan["read_only"]:
                     raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "

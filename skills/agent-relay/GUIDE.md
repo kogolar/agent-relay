@@ -782,7 +782,7 @@ python3 "$RUNNER" parallel --jobs-file jobs.json --compact
 
 ### Checks between steps
 
-Give `verify` to every step that changes files when a later step depends on it. Do this also for small steps. Without a check, the next step starts when the worker only ended without an error. Read-only steps (`restricted`, review tasks, `sandbox: "read-only"`) do not need a check. Do not add `verify: ["true"]`. That check proves nothing.
+Give `verify` to every step that changes files when a later step depends on it. Do this also for small steps. Without a check, the next step starts when the worker only ended without an error. Read-only steps (`restricted`, review tasks, Codex `sandbox: "read-only"`, or Claude `permission_mode: "plan"`) do not need a check. Do not add `verify: ["true"]`. That check proves nothing.
 
 - **Warning:** `parallel` and its dry run list each editing step that has dependents and no `verify` in `ungated_steps`, and print a warning. The run continues.
 - **Strict mode:** strict mode stops the workflow before any worker starts (exit code 2). Turn it on with `--strict-gates`, with `"strict_gates": true` in a jobs object, or with **Require checks between steps** in the dashboard. The first source that is set wins, in this order: the flag (`--strict-gates` or `--no-strict-gates`), the jobs file, the saved setting. Else it is off. `--ignore-settings` drops the saved setting. The output field `strict_gates` shows the value and its source.

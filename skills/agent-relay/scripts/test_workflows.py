@@ -740,6 +740,20 @@ class WorkflowTests(test_execution.ExecutionFixture):
                                            "--dry-run", "--strict-gates")
                 self.assertEqual(report["ungated_steps"], [])
 
+    def test_claude_plan_mode_is_read_only_in_gate_and_record(self) -> None:
+        self.install_workflow_worker({})
+        specs = [{"id": "a", "permission_mode": "plan"}, {"id": "b", "depends_on": ["a"]}]
+        preview, _ = self.run_steps(specs, "--dry-run", "--strict-gates")
+        self.assertEqual(preview["ungated_steps"], [])
+        report, _ = self.run_steps(specs, "--strict-gates")
+        self.assertTrue(oj.load_job(report["jobs"][0]["job_id"])["restricted"])
+        for options in ({"provider": "codex", "permission_mode": "plan"},
+                        {"permission_mode": "plan", "extra_args": ["--permission-mode=auto"]}):
+            with self.subTest(options=options):
+                _, err = self.run_steps([{"id": "a", **options}, {"id": "b", "depends_on": ["a"]}],
+                                        "--dry-run", "--strict-gates", expected=2)
+                self.assertIn("Add verify", err)
+
     def test_shared_workspace_steps_are_gated(self) -> None:
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}]
         report, _ = self.run_steps(specs, "--dry-run")
