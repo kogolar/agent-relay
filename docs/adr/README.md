@@ -32,3 +32,4 @@
 | [0028](0028-worktree-transfer.md) | Inspect and transfer Relay worktree changes in VS Code | Accepted | 2026-12-21 |
 | [0031](0031-workflow-budget.md) | Reserve a dollar budget across a workflow | Accepted | 2026-12-21 |
 | [0035](0035-windows-routing.md) | Windows routing and preflight | Accepted | 2026-12-21 |
+| [0036](0036-workflow-path-guards.md) | Enforce workflow step path rules | Accepted | 2026-12-21 |

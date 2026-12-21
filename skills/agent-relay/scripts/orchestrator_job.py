@@ -57,7 +57,8 @@ from worker_output import (
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
 from worktree_changes import apply_worktree, worktree_file
-from workflow_facts import FACTS_LIMIT, BaseFacts, read_changes, render_facts, unmentioned_files
+from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard_head, path_guard_result, read_changes,
+                            render_facts, unmentioned_files)
 from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
 from performance import evidence, performance, rank, recent_jobs
 from routing import (
@@ -69,7 +70,7 @@ from routing import (
 from runtime_state import (
     CACHE_FORMAT, RUNNER_VERSION, Snapshot, SnapshotRejected, atomic_json, changed_files, check_cache_format,
     cooldown_lock, delete_workflow_refs, get_cache_dir, host_worker_lock, prepare_tree, session_file,
-    session_settings, snapshot, snapshot_worktree, workflow_ref,
+    session_settings, snapshot, snapshot_against_commit, snapshot_worktree, workflow_ref,
 )
 
 VALID_PROVIDERS = orchestrator_settings.PROVIDERS
@@ -1118,7 +1119,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
     "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
-    "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd",
+    "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd", "path_guard",
 )
 
 
@@ -1462,6 +1463,16 @@ def require_cli_worker(reserve: HostReserve, provider: str) -> None:
                                "Outside Antigravity, add --outside-antigravity.")
 
 
+def read_only_execution(provider: str, restricted: bool, sandbox: str, permission_mode: str | None,
+                        extra_args: list[str]) -> bool:
+    if restricted:
+        return True
+    if provider == "codex":
+        return sandbox == "read-only"
+    return provider == "claude" and permission_mode == "plan" and not any(
+        arg.split("=", 1)[0] in ("--permission-mode", "--dangerously-skip-permissions") for arg in extra_args)
+
+
 def execute_single_run(
     *,
     provider: str,
@@ -1576,10 +1587,11 @@ def execute_single_run(
     guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
                                lean=lean, dry_run=dry_run, route_quota=route_quota)
     independent = job is None
+    read_only = read_only_execution(prov, restricted, sandbox, permission_mode, extra_args or [])
     if not dry_run and (job is None or job.data.get("workflow_id")):
         # A resumed step must retain the effective policy from the saved session.
         metadata = dict(task=task or ("parallel" if job and job.data.get("workflow_id") else record_as or "run"),
-                        restricted=restricted or sandbox == "read-only",
+                        restricted=read_only,
                         author=author, complexity=complexity, record_metrics=bool(record_as),
                         record_job_text=record_text, timeout_seconds=timeout, timeout_source=timeout_source,
                         risk=risk, routing_policy=policy, required=required,
@@ -1714,7 +1726,7 @@ def execute_single_run(
             return 0, preview
 
         assert job is not None
-        if not restricted and not (prov == "codex" and sandbox == "read-only"):
+        if "path_guard" in job.data or (not restricted and not (prov == "codex" and sandbox == "read-only")):
             job.claim(cwd)
         job.update("running", phase="worker", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
                    session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
@@ -1728,8 +1740,25 @@ def execute_single_run(
             job.update("running", phase="worker", baseline=before)
             if before["failure"] not in (None, "verification_failed"):
                 raise BaselineStopped(before["failure"])
-        baseline = snapshot(cwd)
+        guard = job.data.get("path_guard")
+        guard_head = None
+        guard_before = None
+        try:
+            baseline = snapshot(cwd)
+            if guard is not None:
+                if baseline is None:
+                    raise ValueError("Path rules need a Git repository with a HEAD commit.")
+                guard_root = workspace_root(cwd)
+                guard_head = path_guard_head(guard_root)
+                guard_before = snapshot_against_commit(guard_root, guard_head)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            if guard is not None:
+                job.data["path_guard"] = {**guard, "status": "error"}
+            raise
         result = execute_subprocess(cmd, cwd, timeout=timeout, mark_as_worker=True, job=job)
+        if guard is not None and guard_head is not None and baseline is not None:
+            job.data["path_guard"] = path_guard_result(guard, guard_root, guard_head, before=baseline,
+                                                       fresh_before=guard_before)
         # Capture producer streams before parsing, since a parser error can quote the answer.
         if result_schema and result_sink is not None:
             result_sink["stdout"], result_sink["stderr"] = result["stdout"], result["stderr"]
@@ -2225,7 +2254,7 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
 
 
 JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
-                      "approval_timeout_minutes", "max_attempts", "workflow_budget_usd")
+                      "approval_timeout_minutes", "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths")
 MANUAL_CHECKS_PER_STEP = 20
 MANUAL_CHECK_CHARS = 500
 DEFAULT_APPROVAL_MINUTES = 60
@@ -2242,6 +2271,8 @@ class JobsSpec(NamedTuple):
     approval_timeout_minutes: int = DEFAULT_APPROVAL_MINUTES
     max_attempts: dict[str, int] = {}
     workflow_budget_usd: float | None = None
+    protected_paths: dict[str, list[str]] = {}
+    allowed_paths: dict[str, list[str]] = {}
 
 
 def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -2321,13 +2352,15 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
                 raise ValueError("recheck_upstream must be true or false.")
             recheck_upstream = data["recheck_upstream"]
         options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes",
-                                              "max_attempts", "workflow_budget_usd") if key in data}
+                                              "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths") if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
+        if "protected_paths" in item or "allowed_paths" in item:
+            raise ValueError("Set protected_paths and allowed_paths in the jobs object, not on a step.")
         label = item.get("worktree")
         if not (label is None or type(label) is bool or (isinstance(label, str) and (label == "" or label.strip()))):
             raise ValueError(f"Job at index {idx} needs a worktree label that is true, false or a name.")
@@ -2370,7 +2403,10 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             if any(flag == "--max-budget-usd" or flag.startswith("--max-budget-usd=")
                    for flag in normalize_str_list(step.get("extra_args"))):
                 raise ValueError(f"Step {key} must set its budget through max_budget_usd only.")
-    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts, workflow_budget)
+    protected = parse_path_rules("protected_paths", options["protected_paths"], graph) if "protected_paths" in options else {}
+    allowed = parse_path_rules("allowed_paths", options["allowed_paths"], graph) if "allowed_paths" in options else {}
+    return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts, workflow_budget,
+                    protected, allowed)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
@@ -2514,13 +2550,19 @@ class WorkflowRun:
             plan.update(restore_execution_policy(
                 saved, host_reserve=args.host_reserve,
                 **{field: plan[field] for field in ("task", "author", "complexity", "risk", "policy", "restricted")}))
-            plan["read_only"] = plan["restricted"] or plan["sandbox"] == "read-only"
+            plan["read_only"] = read_only_execution(plan["provider"], plan["restricted"], plan["sandbox"],
+                                                   plan["permission_mode"], plan["extra_args"])
+            if plan["step"] in jobs_spec.protected_paths or plan["step"] in jobs_spec.allowed_paths:
+                path_guard_head(plan["cwd"])
+                plan["path_guard"] = {"protected_paths": jobs_spec.protected_paths.get(plan["step"], []),
+                                      "allowed_paths": jobs_spec.allowed_paths.get(plan["step"], []),
+                                      "status": "pending"}
             if plan["worktree"] is None:
                 if plan["verify"] and plan["read_only"]:
                     raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "
                                      "cannot hold the workspace. Add a worktree label or remove verify.")
-                if not plan["restricted"]:
-                    # The check of a shared-workspace step runs while the step still holds this lock.
+                if not plan["restricted"] or "path_guard" in plan:
+                    # The check and path guard of a shared-workspace step need a stable workspace.
                     root = workspace_root(plan["cwd"])
                     plan["queue"] = queues.setdefault(root, threading.Lock())
 
@@ -2541,6 +2583,9 @@ class WorkflowRun:
                        "approve_before": list(jobs_spec.approve_before),
                        "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
                        "max_attempts": jobs_spec.max_attempts}
+        for field in ("protected_paths", "allowed_paths"):
+            if getattr(jobs_spec, field):
+                gate_report[field] = getattr(jobs_spec, field)
 
         self.args = args
         self.jobs_spec = jobs_spec
@@ -2624,6 +2669,8 @@ class WorkflowRun:
             preview["manual_checks"] = plan["manual_checks"]
             preview["needs_approval"] = plan["approval"]
             preview["max_attempts"] = plan["max_attempts"]
+            if "path_guard" in plan:
+                preview["path_guard"] = plan["path_guard"]
             # The facts block is measured at launch. The dry run plans its limit.
             facts_limit = FACTS_LIMIT if plan["base_from"] is not None else 0
             preview["facts_limit_chars"] = facts_limit
@@ -2656,6 +2703,11 @@ class WorkflowRun:
                      upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
         if "facts_chars" in job.data:
             entry.update(facts_chars=job.data["facts_chars"], unmentioned_files=job.data["unmentioned_files"])
+        if "path_guard" in job.data:
+            guard = job.data["path_guard"]
+            if guard["status"] == "pending":
+                guard = job.data["path_guard"] = {**guard, "status": "not_run"}
+            entry["path_guard"] = guard
         for field in ("manual_checks", "approval"):
             if field in job.data:
                 entry[field] = job.data[field]
@@ -2746,6 +2798,15 @@ class WorkflowRun:
             if needs_snapshot:
                 ref = workflow_ref(self.workflow_id, job.key)
                 commit = snapshot_worktree(tree, job.data["input_commit"], ref)
+                if "path_guard" in job.data:
+                    guard = path_guard_result(job.data["path_guard"], tree, job.data["input_commit"], commit)
+                    job.data["path_guard"] = guard
+                    job.data["attempts"][-1]["path_guard_status"] = guard["status"]
+                    if guard["status"] == "error":
+                        entry["runner_error"] = "Could not measure the path rule result. Check the Git worktree."
+                        return "path_rule_error", None, ""
+                    if guard["status"] == "failed":
+                        return "path_rule_failed", None, ""
                 entry["snapshot_commit"] = commit
                 job.update("verifying", snapshot_commit=commit)
                 tree = prepare_tree(tree, "check", False, commit=commit)
@@ -2908,6 +2969,18 @@ class WorkflowRun:
             runs.append(entry)
             reason = worker_failure(entry)
             record = attempt_record(entry, None)
+            guard = job.data.get("path_guard")
+            if guard is not None:
+                if guard["status"] == "pending" and reason is not None:
+                    guard = job.data["path_guard"] = {**guard, "status": "not_run"}
+                if (reason is None and guard["status"] != "passed") or (reason == "worker_error" and guard["status"] in ("failed", "error")):
+                    reason = "path_rule_failed" if guard["status"] == "failed" else "path_rule_error"
+                    entry.update(ok=False, failure_stage="verification")
+                    if "outcome" in entry:
+                        entry["outcome"].update(status="failed", failure=reason)
+                    if reason == "path_rule_error":
+                        entry["runner_error"] = "Could not measure the path rule result. Check the Git worktree."
+                record.update(path_guard_status=guard["status"], failure=reason)
             attempts.append(record)
             note = ""
             if plan["verify"]:
@@ -2944,6 +3017,8 @@ class WorkflowRun:
                 job.data.pop(field, None)
                 entry.pop(field, None)
             self.check_streams.pop(job.key, None)
+            if "path_guard" in plan:
+                job.data["path_guard"] = dict(plan["path_guard"])
             job.update("retry_pending", phase="worker", attempts=attempts)
         entry["attempts"] = attempts
         if len(runs) > 1:
@@ -3009,6 +3084,8 @@ class WorkflowRun:
                     job.data.update(base_commit=plan["base_commit"], input_commit=plan.get("input_commit"))
                 if plan["base_from"] is not None:
                     job.data.update(base_from=plan["base_from"], facts_chars=0, unmentioned_files=None)
+                if "path_guard" in plan:
+                    job.data["path_guard"] = dict(plan["path_guard"])
                 if plan["manual_checks"]:
                     job.data["manual_checks"] = plan["manual_checks"]
                 if plan["approval"]:
@@ -3130,6 +3207,9 @@ class WorkflowRun:
             "manual_checks": manual_report(plans, {row["index"]: row["status"] for row in results}),
             "jobs": [compact_result(job) for job in results] if args.compact else results,
         }
+        if self.jobs_spec.protected_paths or self.jobs_spec.allowed_paths:
+            summary["path_guards"] = [{"step": row["step_id"], **row["path_guard"]}
+                                      for row in results if "path_guard" in row]
         if self.budget is not None:
             summary.update(workflow_budget_usd=float(self.budget.limit), workflow_budget_charge_usd=float(self.budget.charged))
         print(json.dumps(summary, indent=2))
