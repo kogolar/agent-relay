@@ -1716,7 +1716,7 @@ def execute_single_run(
         assert job is not None
         if not restricted and not (prov == "codex" and sandbox == "read-only"):
             job.claim(cwd)
-        job.update("running", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
+        job.update("running", phase="worker", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
                    session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
         if record_text:
             # The task as the user gave it, so a retry note or the producer instruction is not saved.
@@ -2559,7 +2559,7 @@ class WorkflowRun:
         self.stacks: dict[str, ExitStack] = {}
         # Check output goes only to --out-dir files, never into records or printed rows.
         self.check_streams: dict[str, dict[str, str]] = {}
-        # Steps where the runner raised before or around the worker are not worker metrics.
+        # A runner exception excludes only the final, synthetic attempt from worker metrics.
         self.runner_raised: set[str] = set()
         self.workflow_id = uuid4().hex
         self.budget = None if jobs_spec.workflow_budget_usd is None else WorkflowBudget(jobs_spec.workflow_budget_usd)
@@ -2675,8 +2675,11 @@ class WorkflowRun:
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
                    session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
                    handoff_file=entry.get("handoff_file"))
-        if launched and job.key not in self.runner_raised and job.data["record_metrics"]:
-            save_metrics("parallel", job.data["attempts"], job_id=job.key)
+        measurements = job.data["attempts"]
+        if job.key in self.runner_raised:
+            measurements = measurements[:-1]
+        if launched and measurements and job.data["record_metrics"]:
+            save_metrics("parallel", measurements, job_id=job.key)
         # Release the workspace before the next editor leaves the queue.
         self.stacks[job.key].close()
         return entry
@@ -2858,7 +2861,6 @@ class WorkflowRun:
             job.data.update(upstream_sources=requested, upstream_chars=len(block),
                             upstream_estimated_tokens=estimate_tokens(len(block)))
 
-        start = time.monotonic()
         limits = {} if plan["max_budget_usd"] is None else {"cost_usd": plan["max_budget_usd"]}
         attempts: list[dict[str, Any]] = []
         job.data["attempts"] = attempts
@@ -2869,12 +2871,16 @@ class WorkflowRun:
         resume: str | None = None
         budget: float | None = None
         while True:
+            start = time.monotonic()
             try:
                 entry = self.execute_plan(plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
             except (QuotaExhausted, HostQuotaBlocked) as exc:
                 if attempts:
-                    # The last attempt stays the result. Its check failed, so the step stays failed.
+                    # No new worker started. Keep the failed attempt and report why the retry stopped.
                     reason = "provider_stopped"
+                    details = {"retry_stop_detail": str(exc), "recommended_action": "fallback_now"}
+                    entry.update(details)
+                    job.data.update(details)
                     break
                 exhausted = isinstance(exc, QuotaExhausted)
                 return self.on_skip(plan, "provider_stopped", [], skip_reason=str(exc),
@@ -2934,7 +2940,11 @@ class WorkflowRun:
             prompt = retry_instruction(note) if resume else first_prompt + "\n" + retry_instruction(note)
             if limits:
                 budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
-            job.update("retry_pending", attempts=attempts)
+            for field in ("snapshot_commit", "check_cwd"):
+                job.data.pop(field, None)
+                entry.pop(field, None)
+            self.check_streams.pop(job.key, None)
+            job.update("retry_pending", phase="worker", attempts=attempts)
         entry["attempts"] = attempts
         if len(runs) > 1:
             entry.update(combined_runs(runs))
@@ -3512,7 +3522,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             if limit_reason:
                 reason = limit_reason
                 break
-            job.update("retry_pending", attempts=attempts)
+            job.update("retry_pending", phase="worker", attempts=attempts)
         verified = bool(attempts and attempts[-1]["verified"])
         job.update(job_status(reason), attempts=attempts, verified=verified,
                    stop_reason=reason, skipped_attempts=skipped_attempts)

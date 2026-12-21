@@ -963,6 +963,60 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
 
+    def test_retry_timeout_clears_previous_snapshot_and_check(self) -> None:
+        self.counting_worker()
+        worker = self.repo.parent / "claude"
+        worker.write_text(worker.read_text().replace("print(json.dumps", "if runs > 1:\n    import time; time.sleep(5)\nprint(json.dumps"))
+        specs = [{"id": "A", "worktree": "first", "verify": PASS_SECOND, "timeout": 2},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A"}]
+        report, _ = self.run_steps(specs, "--out-dir", str(self.repo.parent / "out"),
+                                   jobs={"max_attempts": {"A": 2}}, expected=1)
+        a, b = report["jobs"]
+        record = oj.load_job(a["job_id"])
+        self.assertEqual((a["stop_reason"], len(a["attempts"]), b["status"]), ("timed_out", 2, "skipped"))
+        for row in (a, record):
+            for field in ("snapshot_commit", "check_cwd", "check_stdout_file", "check_stderr_file"):
+                self.assertNotIn(field, row)
+        second_run = [event for event in record["activity"] if event["status"] == "running"][-1]
+        self.assertEqual(second_run["phase"], "worker")
+        self.assertEqual(record["phase"], "worker")
+
+    def test_retry_quota_stop_preserves_detail(self) -> None:
+        self.counting_worker()
+        real = oj.execute_single_run
+
+        def run(**kwargs):
+            if kwargs["job"].data["attempts"]:
+                raise oj.QuotaExhausted("fixture quota exhausted")
+            return real(**kwargs)
+
+        with patch.object(oj, "execute_single_run", side_effect=run):
+            report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                       jobs={"max_attempts": {"a": 2}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("provider_stopped", 1))
+        for row in (a, oj.load_job(a["job_id"])):
+            self.assertEqual(row["retry_stop_detail"], "fixture quota exhausted")
+            self.assertEqual(row["recommended_action"], "fallback_now")
+            self.assertFalse(row.get("rate_limited"))
+
+    def test_retry_runner_error_preserves_first_attempt_metrics(self) -> None:
+        self.counting_worker(replies={"a": {"total_cost_usd": 1.25}})
+        real = oj.execute_single_run
+
+        def run(**kwargs):
+            if kwargs["job"].data["attempts"]:
+                raise RuntimeError("fixture runner error")
+            return real(**kwargs)
+
+        with patch.object(oj, "execute_single_run", side_effect=run):
+            report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                                       jobs={"max_attempts": {"a": 2}}, expected=1)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("worker_error", 2))
+        metrics = json.loads((self.cache / "metrics" / f"{a['job_id']}.json").read_text())
+        self.assertEqual(metrics["attempts"], a["attempts"][:1])
+
     def test_retried_step_reports_the_cost_and_changes_of_all_attempts(self) -> None:
         reply = {"total_cost_usd": 1.25, "usage": {"input_tokens": 10, "output_tokens": 5}}
         self.counting_worker(replies={"a": reply})
