@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.8.0
+
+- The extension includes runner 1.11.0.
+- Start a worktree job, inspect its changed files in read-only diffs, and apply the changes to the original repository.
+- Accept or reject finished jobs from the Jobs view.
+- Select **Skip check** for a single unverified attempt that waits for your review.
+- See workflow admission budgets and timeout limits in job details.
+- Windows can run the Python routing and preflight commands. Worker execution still requires macOS or Linux.
+
 ## 1.7.0
 
 - The extension includes runner 1.10.0.

@@ -266,7 +266,7 @@ Relay never runs manual checks and never marks them as passed. The summary lists
 
 A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. Only a check exit code 1 starts another attempt, with the same model in the same tree. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
 
-Use `workflow_budget_usd` in a jobs object to limit which steps the runner starts. Each step needs its own `max_budget_usd` reservation. Actual provider spend can exceed a reservation. See the [workflow budget rules](skills/agent-relay/GUIDE.md#checks-between-steps).
+Use `workflow_budget_usd` in a jobs object to limit which steps the runner starts (runner 1.11.0 or newer). Each step needs its own `max_budget_usd` reservation. Actual provider spend can exceed a reservation. See the [workflow budget rules](skills/agent-relay/GUIDE.md#checks-between-steps).
 
 From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step with `base_from` gets a "Runner-checked facts" block before the upstream results. This block includes the commits and the files from `git diff --name-status`. It also includes the source's check and its result. Relay adds a warning for each changed file that the source's report does not name. The upstream results are then labeled as reported and not checked. See [What the next step gets](skills/agent-relay/GUIDE.md#what-the-next-step-gets) and [ADR-0024](docs/adr/0024-runner-checked-facts.md).
 
@@ -275,7 +275,7 @@ From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step 
 
 `parallel` and its dry run show `runner_version`. Relay rejects duplicate IDs, missing prerequisites and cycles before launch. Use a shared checkout for sequential steps that inspect the same files. Producers, result consumers and steps that pass or receive code start fresh sessions.
 
-Missing, invalid or oversized results skip the consumer. See the [upstream result limits](skills/agent-relay/SKILL.md#pass-results-to-a-later-step) for the size limits and token estimate. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
+Missing, invalid or oversized results skip the consumer. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema, size limits and token estimate](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
 
 ```json
 [

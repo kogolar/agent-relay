@@ -2,7 +2,7 @@
 
 This guide tells you how Relay works and how to use it. It covers the VS Code extension, the terminal runner, the dashboard, and every setting. You can read the guide on GitHub or in the **Guide** tab of the dashboard. The two copies come from the same file.
 
-This guide is for runner 1.10.0 and the VS Code extension 1.7.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.8.0", "cache_format": 1}`.
+This guide is for runner 1.11.0 and the VS Code extension 1.8.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.8.0", "cache_format": 1}`.
 
 ## Contents of this guide
 
@@ -74,7 +74,7 @@ Relay has three parts. They all use the same runner and the same local records.
 
 ### The life of a dispatch job
 
-A **dispatch** is a job with a check command. The VS Code extension always starts a dispatch. This is the sequence:
+A **dispatch** is a job that runs a worker and usually a check command. The VS Code extension always starts a dispatch. This is the sequence:
 
 ```text
  1. Plan      Relay reads your options and the saved settings.
@@ -154,6 +154,8 @@ Relay also stops the retries in these cases:
 On a retry, Relay reuses the same session when the provider, the model, and the folder stay the same. Then it sends only a short failure summary. A different model starts a fresh session with the original task.
 
 If your test tool uses exit code 1 for setup errors, wrap the tool in a script, or use one attempt only.
+
+If no trusted check is available, select **Skip check** in VS Code. Runner 1.11.0 or newer permits one attempt without a check. A successful worker waits for your review and the job records that verification was skipped.
 
 A workflow step uses the same rules when you give it `max_attempts` in the jobs object (runner 1.10.0 or newer). A workflow step always keeps its model. See [Checks between steps](#checks-between-steps).
 
@@ -257,9 +259,9 @@ Use **Run Job from Editor Text** for a long task with steps, file names, and acc
 2. **Select the providers.** Relay asks: "Select the providers that can receive the task". The providers in **Relay: Providers** are selected first. Only the providers that you select can receive the task. If you select none, the job does not start.
 3. **Select the task type.** Relay asks for the task type. The router uses it to select the model. The type in **Relay: Task Type** is first, so press Enter to keep it. If you press Esc, the job does not start.
 4. **Type the task.** Only **Preview and Run Job** asks for the task. The selection and file commands ask for an instruction.
-5. **Select the check command.** The list shows the command that you used last in this folder ("Last used"), and the commands that Relay finds in your project ("Detected"). To type another command, select **Enter a command…** and type a JSON array, for example `["npm", "test"]`.
+5. **Select the check command.** The list shows the command that you used last in this folder ("Last used"), and the commands that Relay finds in your project ("Detected"). To type another command, select **Enter a command…** and type a JSON array, for example `["npm", "test"]`. Select **Skip check** only if you will review the result yourself.
 6. **Read the plan.** Relay runs `plan` and shows the dialog "Run this Relay job?". The dialog shows the folder, the providers, the options, the host provider and its reserve, each planned attempt (provider / model / effort), the check command, and the start of the task.
-7. **Change the options (optional).** Select **Change Options** to change the task type, the attempts, the cost limit, the attempt timeout, the preferred model, or the preferred effort. These changes apply to this job only. Relay then makes a new plan. You cannot change the host settings here.
+7. **Change the options (optional).** Select **Change Options** to change the task type, workspace, attempts, cost limit, timeout, model or effort. Select **Workspace**, then **New Git worktree**, to keep the job separate from the open checkout. These changes apply to this job only. Relay then makes a new plan. You cannot change the host settings here.
 8. **Run the job.** Select **Run Job**. A notification "Running Relay job" stays open until the job ends. Select **Cancel** in the notification to stop the job.
 
 Relay finds these check commands in the root of the folder:
@@ -311,11 +313,13 @@ Expand a job to see its attempts and its changed files. Each attempt shows the m
 | **Show Job Logs** | Opens the **Relay** output channel. It shows the state changes and the result of each attempt. For an active job, new lines appear live. The log does not show the model output. |
 | **Show Job Details** | Shows the status, the check result, the model, and the changed files. Select a file to open it. |
 | **Cancel Active Job** | Asks the runner to stop the worker. |
+| **Accept Job**, **Reject Job** | Record your review decision for a finished job that waits for acceptance. |
 | **Approve Workflow Step** | For a step that waits for approval: lets it start. A dialog lists the manual checks of its prerequisites. Relay does not run them. |
 | **Reject Workflow Step** | For a step that waits for approval: skips it. You must give a one-line reason. |
-| Select a changed file | Opens a diff against `HEAD`. |
+| Select a changed file | Opens a diff against `HEAD`, or against the recorded base for a finished worktree job. |
 | **Open Source Control** | Opens the normal Git view. |
 | **Open Worktree** | Opens a Relay worktree in a new window. It is for a file in a worktree job. |
+| **Apply Worktree Changes** | Transfers the changes of a finished successful worktree job. Open the original repository root first. Relay stops on a conflict. |
 
 The status bar shows the number of active jobs. When a job ends, a notification shows the result, with **Show Logs** and **Show Changes**. To turn off the notification, clear **Relay: Notify On Finish**.
 
@@ -344,6 +348,7 @@ Then run it. Replace `plan` with `dispatch`. Add options as necessary:
 | Option | What it does |
 | --- | --- |
 | `--max-attempts 2` or `3` | Permits retries after a failed check. The default is 1. |
+| `--skip-check --verify-json '["true"]'` | Runs one attempt without a check when you have chosen to review the result yourself. Requires runner 1.11.0 or newer. |
 | `--max-job-cost-usd 2.50` | Stops retries when the reported cost reaches the limit. |
 | `--timeout 1800` | The time limit for each attempt, in seconds. The default is 7200. |
 | `--max-job-seconds 3600` | The time limit for all attempts and checks together. |
@@ -788,7 +793,7 @@ Give `verify` to every step that changes files when a later step depends on it. 
 - **Manual checks:** some checks need a person, for example "open the page and see that it still shows the banner". Put them in the jobs object: `"manual_checks": {"build": ["Open /login and see the banner"]}`. Each step can have 1 to 20 one-line checks of up to 500 characters. Relay never runs these checks and never marks them as passed. The dry run, each step's record and row, and the summary list them with `"run_by_relay": false`. Do them yourself before you integrate the work. A check that a command can do belongs in `verify`, because only `verify` gates the next step.
 - **Step approval:** `"approve_before": ["deploy"]` makes the runner wait before `deploy` starts, until you approve the results of its prerequisites. The step must have `depends_on`. The step shows the status **Waits for step approval**, and the runner prints the two commands on stderr: `approve-step <job ID>` lets the step start, and `reject-step <job ID> --reason TEXT` skips it with `approval_rejected` and your reason. You can also use the **Approve step** and **Reject step** buttons in the live dashboard or the VS Code extension. The first decision wins. Without a decision, the step is skipped with `approval_timeout` after `approval_timeout_minutes` (default 60, from 1 to 1440). **Cancel** also ends the wait. The manual checks of the prerequisites show as the checklist of the approval. A waiting step uses one worker slot of `--max-workers`, but it does not hold the workspace.
 - **Retries:** a step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts. The step must have `verify`. A step whose result other steps read (`results_from`) cannot use it. Only check exit code 1 (`verification_failed`) of the step's own check starts another attempt. The attempt uses the same model and the same tree, and it resumes the session when it can. Then the worker gets only the check note and "Correct the failure. Preserve valid edits." Else it gets the original prompt and the note. The runner stops before another attempt on cancel, on a provider stop (`provider_stopped`), on the same check output as before (`repeated_failure`), or at the step's `max_budget_usd`. Between attempts the step shows **Retry pending**. The row and the record keep all attempts in `attempts`. A `base_from` consumer starts from the snapshot of the attempt that passed. Each attempt costs like a new run. See [ADR-0026](../../docs/adr/0026-workflow-step-retries.md).
-- **Workflow budget:** set `"workflow_budget_usd": 5` in the jobs object. Give each step a positive `max_budget_usd`, for example `1.5`. The scheduler reserves this amount before it starts a step. It waits for active steps to settle if their reservations use the remaining budget. If the step still cannot reserve, it is skipped with `workflow_budget_reached`. Failed attempts also count. The runner uses reported costs or catalog estimates. If costs are unknown, it charges at least the reservation. This includes an attempted launch that gives an error before the runner can confirm that the worker started. A step skipped before an attempt costs zero. This budget controls which steps start. Actual provider spend can exceed a reservation. The summary and step details show the budget charges. Older runners reject the new field. See [ADR-0031](../../docs/adr/0031-workflow-budget.md).
+- **Workflow budget:** set `"workflow_budget_usd": 5` in the jobs object. Give each step a positive `max_budget_usd`, for example `1.5`. The scheduler reserves this amount before it starts a step. It waits for active steps to settle if their reservations use the remaining budget. If the step still cannot reserve, it is skipped with `workflow_budget_reached`. Failed attempts also count. The runner uses reported costs or catalog estimates. If costs are unknown, it charges at least the reservation. This includes an attempted launch that gives an error before the runner can confirm that the worker started. A step skipped before an attempt costs zero. This budget controls which steps start. Actual provider spend can exceed a reservation. The summary and step details show the budget charges. This field needs runner 1.11.0 or newer. Older runners reject it. See [ADR-0031](../../docs/adr/0031-workflow-budget.md).
 - **Version gate for checks and approvals:** `manual_checks`, `approve_before` and `approval_timeout_minutes` need runner 1.9.0 or newer. `max_attempts` needs runner 1.10.0 or newer. Older runners reject these fields, so no runner can drop them without an error.
 
 ### What the next step gets

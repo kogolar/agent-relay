@@ -2,7 +2,7 @@
 
 Relay sends one coding task to an AI coding agent on your computer: **Claude Code**, **Codex**, or **Gemini** (through Antigravity). It selects the model for the task, checks your quota, runs your test command on the result, and shows every changed file as a diff in VS Code.
 
-You decide which agents can receive the task. You see the plan before anything runs. Relay never commits to your branches, merges, or pushes your code. In terminal workflows that pass verified code between worktrees, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run.
+You decide which agents can receive the task. You see the plan before anything runs. Relay never commits to your branches, merges, or pushes your code. Terminal workflows can pass verified code between worktrees. Relay makes snapshot commits only under `refs/relay/workflows/`. Relay deletes the refs at the end of the run.
 
 ![The Relay Jobs view with a finished job, its attempt and changed files, and the diff of a changed file](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
 
@@ -51,7 +51,7 @@ Then select the **Relay** icon in the Activity Bar.
 7. Read the plan. To change the task type, attempts, cost limit, model, or effort for this job only, select **Change Options**.
 8. Select **Run Job**.
 9. When the job finishes, expand it in the **Relay Jobs** view and select each changed file to review its diff.
-9. Keep or undo the changes with your usual Git tools. Relay does not commit to your branches. In terminal workflows with `base_from`, Relay makes snapshot commits only under `refs/relay/workflows/` and deletes the refs at the end of the run.
+9. Keep or undo the changes with your usual Git tools. Relay does not commit to your branches. In terminal workflows with `base_from`, Relay makes snapshot commits only under `refs/relay/workflows/`. Relay deletes the refs at the end of the run.
 
 ## Four ways to start a job
 
@@ -126,7 +126,7 @@ Select **Apply Worktree Changes** on a successful worktree job to copy the chang
 
 Start a job on a clean working tree when you can. Then the diff shows only the agent's changes.
 
-To record your decision, open the dashboard and select **Record approval** or **Record rejection**. This only saves the decision in the job history. It does not change files.
+To record your decision, select **Accept Job** or **Reject Job** on a job that needs review. You can also record the decision in the dashboard. These actions save the decision in the job history. They do not change files.
 
 ## The dashboard
 
