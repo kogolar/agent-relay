@@ -816,12 +816,16 @@ class WorkflowTests(test_execution.ExecutionFixture):
         # B starts from the snapshot of A, which has 1 line. So B needs 3 lines, which takes 2 attempts.
         three_lines = [sys.executable, "-c", "import sys; from pathlib import Path; "
                        "sys.exit(0 if len(Path('count.txt').read_text().splitlines()) >= 3 else 1)"]
-        specs = [{"id": "A", "worktree": "first", "verify": [sys.executable, "-c", "pass"]},
+        counter = self.repo.parent / "upstream-checks.txt"
+        count_check = [sys.executable, "-c", "from pathlib import Path; import sys; "
+                       "Path(sys.argv[1]).open('a').write('check\\n')", str(counter)]
+        specs = [{"id": "A", "worktree": "first", "verify": count_check},
                  {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A", "verify": three_lines}]
         report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
         b = report["jobs"][1]
         self.assertEqual((b["ok"], len(b["attempts"])), (True, 2))
         self.assertEqual([(c["step"], c["passed"]) for c in b["upstream_checks"]], [("A", True)])
+        self.assertEqual(counter.read_text().splitlines(), ["check", "check"])
 
     def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
         out = self.repo.parent / "out"
