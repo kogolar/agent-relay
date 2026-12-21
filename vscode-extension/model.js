@@ -352,7 +352,7 @@ function editorPrompt(text) {
  * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, attemptTimeoutMinutes?: unknown,
  *   preferredModel?: unknown,
  *   preferredEffort?: unknown, hostProvider?: unknown, hostReservePercent?: unknown,
- *   allowUnknownHostQuota?: unknown, outsideAntigravity?: unknown }} raw
+ *   allowUnknownHostQuota?: unknown, outsideAntigravity?: unknown, skipCheck?: unknown, worktree?: unknown }} raw
  * @param {string[]} taskTypes
  * @returns {JobOptions}
  */
@@ -411,6 +411,12 @@ function normalizeOptions(raw, taskTypes) {
     // The editor sets this, not the user. A host can also come from the dashboard settings or the environment,
     // so the flag does not depend on Host Provider.
     if (raw.outsideAntigravity === true) options.outsideAntigravity = true;
+    // Keep explicit job choices when the options picker validates the edited options again.
+    if (raw.worktree === true) options.worktree = true;
+    if (raw.skipCheck === true) {
+        options.skipCheck = true;
+        options.maxAttempts = 1;
+    }
     return options;
 }
 

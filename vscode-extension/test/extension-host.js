@@ -177,10 +177,13 @@ async function checkWorkflow(extension) {
         const dispatched = await waitForJob(runner, job => !existing.has(job.job_id) && job.status === 'awaiting_acceptance');
         assert.equal(dispatched.task, 'tests_fast');
         assert.equal(dispatched.provider, 'claude');
-        answer = 'Run Job';
+        modalAnswers.push('Change Options', 'Run Job');
         picks.push(items => items.filter(item => item.provider === 'claude'),
             items => items.find(item => item.id === 'tests_fast'),
-            items => items.find(item => item.skipCheck));
+            items => items.find(item => item.skipCheck),
+            items => items.find(item => item.key === 'taskType'),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => items.find(item => item.key === 'done'));
         await handlers.get('agentRelay.preview')();
         assert.match(confirmDetail, /Check: skipped/);
         assert.match(confirmDetail, /Max attempts: 1/);
@@ -338,4 +341,12 @@ async function run() {
     await fs.writeFile(path.join(process.env.AGY_ORCHESTRATOR_CACHE_DIR, 'cancel-ok'), '');
 }
 
-module.exports = { run };
+module.exports = { async run() {
+    try {
+        await run();
+    } catch (error) {
+        const cache = process.env.AGY_ORCHESTRATOR_CACHE_DIR;
+        await fs.writeFile(path.join(cache, 'smoke-error.txt'), error.stack ?? String(error));
+        throw error;
+    }
+} };

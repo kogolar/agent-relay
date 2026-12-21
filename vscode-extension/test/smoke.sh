@@ -95,14 +95,18 @@ for phase in restricted start cancel; do
     if [[ "$phase" != restricted ]]; then
         launch_args+=(--disable-workspace-trust)
     fi
+    launch_failed=0
     env -u ELECTRON_RUN_AS_NODE ORCHESTRATOR_EXTENSION_TEST_PHASE="$phase" "$code_cli" \
         --user-data-dir "$test_dir/profile" --extensions-dir "$test_dir/extensions" \
         --wait --disable-extensions --skip-welcome --skip-release-notes --disable-telemetry \
         "${launch_args[@]}" \
         --extensionDevelopmentPath="$extension_dir" \
-        --extensionTestsPath="$extension_dir/test/extension-host.js" "$test_dir/workspace"
-    if [[ ! -f "$test_dir/cache/$phase-ok" ]]; then
+        --extensionTestsPath="$extension_dir/test/extension-host.js" "$test_dir/workspace" || launch_failed=$?
+    if [[ "$launch_failed" != 0 || ! -f "$test_dir/cache/$phase-ok" ]]; then
         echo "VS Code did not complete the $phase test." >&2
+        if [[ -f "$test_dir/cache/smoke-error.txt" ]]; then
+            cat "$test_dir/cache/smoke-error.txt" >&2
+        fi
         exit 1
     fi
 done

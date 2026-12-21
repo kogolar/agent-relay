@@ -239,6 +239,14 @@ test('validates job options from settings', () => {
     assert.throws(() => model.normalizeOptions({ preferredModel: 'm', preferredEffort: 'low' }, tasks), /Preferred Effort/);
 });
 
+test('keeps the explicit worktree and skip-check choices when options change', () => {
+    const tasks = ['coding'];
+    const selected = model.normalizeOptions({ worktree: true, skipCheck: true, maxAttempts: 3 }, tasks);
+    assert.deepEqual(selected, { taskType: 'coding', maxAttempts: 1, worktree: true, skipCheck: true });
+    assert.deepEqual(model.normalizeOptions({ ...selected, worktree: false }, tasks),
+        { taskType: 'coding', maxAttempts: 1, skipCheck: true });
+});
+
 test('validates the attempt timeout in minutes', () => {
     const tasks = ['coding'];
     assert.deepEqual(model.normalizeOptions({ attemptTimeoutMinutes: 180 }, tasks), { taskType: 'coding', attemptTimeoutMinutes: 180 });
