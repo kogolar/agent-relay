@@ -493,7 +493,12 @@ class ExecutionTests(ExecutionFixture):
                 self.assertIn("already uses", job["skip_reason"])
             finally:
                 (self.repo / "release-worker").touch()
-                _, stderr = worker.communicate(timeout=10)
+                try:
+                    _, stderr = worker.communicate(timeout=10)
+                except subprocess.TimeoutExpired:
+                    worker.kill()
+                    worker.communicate()
+                    raise
             self.assertEqual(worker.returncode, 0, stderr)
         self.assertTrue(self.cli(*args, "--prompt", "edit")["ok"])
 

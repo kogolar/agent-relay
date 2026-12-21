@@ -83,6 +83,7 @@ class SupervisorTests(test_execution.ExecutionFixture):
 
     def test_same_checkout_steps_do_not_deadlock(self) -> None:
         jobs = [{"id": "a", "prompt": "edit"}, {"id": "b", "prompt": "edit", "depends_on": ["a"]}]
+        # subprocess.run kills and waits for the runner if the deadlock test times out.
         result = subprocess.run([sys.executable, oj.__file__, "parallel", "--max-workers", "2",
                                  "--provider", "claude", "--default-cwd", str(self.repo),
                                  "--jobs-json", json.dumps(jobs)], timeout=10, text=True, capture_output=True)
@@ -214,14 +215,21 @@ class SupervisorTests(test_execution.ExecutionFixture):
         args = self.args() + ["--prompt", "hold-reserve"]
         with subprocess.Popen([sys.executable, oj.__file__, *args], stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) as process:
-            deadline = time.monotonic() + 6
-            while not (self.repo / "worker-ready").exists() and time.monotonic() < deadline:
-                time.sleep(0.02)
-            self.assertTrue((self.repo / "worker-ready").exists())
-            key = self.cli("jobs")[0]["job_id"]
-            self.assertEqual(self.cli("status", key)["status"], "running")
-            self.assertTrue(self.cli("cancel", key)["cancel_requested"])
-            stdout, stderr = process.communicate(timeout=5)
-            self.assertEqual(process.returncode, 130, stderr)
-            self.assertEqual(json.loads(stdout)["status"], "cancelled")
-            self.assertEqual(self.cli("status", key)["status"], "cancelled")
+            try:
+                deadline = time.monotonic() + 6
+                while not (self.repo / "worker-ready").exists() and time.monotonic() < deadline:
+                    time.sleep(0.02)
+                self.assertTrue((self.repo / "worker-ready").exists())
+                key = self.cli("jobs")[0]["job_id"]
+                self.assertEqual(self.cli("status", key)["status"], "running")
+                self.assertTrue(self.cli("cancel", key)["cancel_requested"])
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 130, stderr)
+                self.assertEqual(json.loads(stdout)["status"], "cancelled")
+                self.assertEqual(self.cli("status", key)["status"], "cancelled")
+            finally:
+                # The fake worker runs in a separate process group. Release it before killing a stuck runner.
+                (self.repo / "release-worker").touch()
+                if process.poll() is None:
+                    process.kill()
+                    process.communicate()
