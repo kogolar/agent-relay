@@ -4175,7 +4175,7 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     )
     parser.add_argument("--no-default-guardrails", action="store_true", help="Skip default safety guardrails.")
     parser.add_argument("--extra-arg", action="append", default=[], help="Extra raw CLI argument (repeatable).")
-    parser.add_argument("--timeout", type=int, help="Hard timeout in seconds.")
+    parser.add_argument("--timeout", type=int, help="CLI process time limit in seconds (default: no limit).")
     parser.add_argument("--dry-run", action="store_true", help="Print resolved command without running.")
 
     # Claude-specific options
@@ -4318,7 +4318,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
                           help="Do not run a check. Requires [\"true\"] and limits the job to one attempt.")
     dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3),
                           default=orchestrator_settings.DEFAULT_DISPATCH_ATTEMPTS)
-    dispatch.add_argument("--timeout", type=int, default=orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT)
+    dispatch.add_argument("--timeout", type=int, default=orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT,
+                          help=f"Time limit in seconds for each worker and each check (default: "
+                               f"{orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT}, unless a saved setting overrides it). "
+                               "Use --max-job-seconds for a total dispatch time limit.")
     dispatch.add_argument("--max-job-seconds", type=int)
     dispatch.add_argument("--max-input-tokens", type=int)
     dispatch.add_argument("--max-output-tokens", type=int)
@@ -4425,7 +4428,9 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_par.add_argument("--gemini-backend", choices=VALID_GEMINI_BACKENDS, default="auto")
     p_par.add_argument("--allow-nested", action="store_true")
     p_par.add_argument("--full-context", action="store_true")
-    p_par.add_argument("--timeout", type=int)
+    p_par.add_argument("--timeout", type=int,
+                       help=f"Time limit in seconds for each worker and each check (default: no worker limit, "
+                            f"{DEFAULT_CHECK_TIMEOUT} seconds per check). A step can override it with timeout.")
     p_par.add_argument("--out-dir", help="Optional directory for per-job stdout/stderr/meta logs.")
     p_par.add_argument("--no-default-guardrails", action="store_true")
     p_par.add_argument("--dry-run", action="store_true")

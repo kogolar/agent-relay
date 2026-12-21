@@ -629,6 +629,23 @@ class ExecutionTests(ExecutionFixture):
                          ("claude-opus-5-5", "high", result["cwd"]))
         self.cli("resume", "unknown", "--provider", "claude", "--prompt", "go", "--dry-run", expected=2)
 
+    def test_timeout_help_describes_defaults_and_scope(self) -> None:
+        cases = {
+            "run": ("default: no limit",),
+            "dispatch": ("each worker and each check", "default: 7200", "saved setting",
+                         "Use --max-job-seconds for a total dispatch time limit"),
+            "parallel": ("each worker and each check", "default: no worker limit", "7200 seconds per check"),
+        }
+        for command, phrases in cases.items():
+            with self.subTest(command=command):
+                out = io.StringIO()
+                with redirect_stdout(out), self.assertRaises(SystemExit) as exited:
+                    oj.main([command, "--help"])
+                self.assertEqual(exited.exception.code, 0)
+                help_text = " ".join(out.getvalue().split())
+                for phrase in phrases:
+                    self.assertIn(phrase, help_text)
+
     def test_worker_timeout_metadata(self) -> None:
         from dashboard_data import job_details
         for flags, limit, source in ((["--timeout", "900"], 900, "cli"), ([], None, "default")):

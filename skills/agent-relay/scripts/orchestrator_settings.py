@@ -161,7 +161,7 @@ def view() -> dict[str, Any]:
         "--model": "Use this model for one Plan or Dispatch attempt. A pin takes precedence over task preferences and turns off automatic fallback for that command.",
         "--effort": "Set the reasoning level for the pinned model. Leave this empty to use the task’s routing effort.",
         "--max-attempts": "The maximum number of attempts for one dispatch. Increase this to allow a retry after a failed verification. One attempt can still use an eligible fallback if the preferred model is unavailable.",
-        "--timeout": "The time limit in seconds for each worker attempt. A long plan can need more time. Use Total dispatch time to limit all attempts together.",
+        "--timeout": "The time limit in seconds for each worker attempt and each check. A long plan can need more time. Use Total dispatch time to limit all attempts together.",
         "--max-job-seconds": "The total time budget in seconds for dispatch, including worker attempts and verification.",
         "--max-input-tokens": "The cumulative input token limit for a dispatch. The runner checks reported usage before it starts a retry.",
         "--max-output-tokens": "The cumulative output token limit for a dispatch. The runner checks reported usage before it starts a retry.",
