@@ -975,6 +975,99 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual([(c["step"], c["passed"]) for c in b["upstream_checks"]], [("A", True)])
         self.assertEqual(counter.read_text().splitlines(), ["check", "check"])
 
+    def test_upstream_failure_retries_and_uses_passing_snapshot(self) -> None:
+        calls = self.counting_worker(session=True)
+        counter = "len(Path('count.txt').read_text().splitlines())"
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 f"n = {counter}; print('FAIL: test_original PRIVATE_LOG') if n == 2 else None; "
+                 "sys.exit(1 if n == 2 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]},
+                 {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
+                  "verify": [sys.executable, "-c", "import sys; from pathlib import Path; "
+                             f"sys.exit(0 if {counter} == 4 else 1)"]}]
+        out = self.repo.parent / "out"
+        report, _ = self.run_steps(specs, "--out-dir", str(out),
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+        _, b, c = report["jobs"]
+        self.assertTrue(b["ok"])
+        self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", None])
+        self.assertEqual([(check["step"], check["passed"]) for check in b["upstream_checks"]], [("A", True)])
+        self.assertEqual(oj.load_job(b["job_id"])["upstream_checks"], b["upstream_checks"])
+        self.assertFalse(any(out.glob("02_*.upstream_check.*")))
+        self.assertTrue(c["ok"])
+        self.assertEqual(oj.load_job(c["job_id"])["input_commit"], b["snapshot_commit"])
+        retry = json.loads(calls.read_text().splitlines()[2])[-1]
+        self.assertIn("step A", retry)
+        self.assertIn("test_original", retry)
+        self.assertNotIn("PRIVATE_LOG", retry)
+
+    def test_repeated_upstream_failure_stops_retry(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "n = len(Path('count.txt').read_text().splitlines()); "
+                 "print('FAIL: test_original'); sys.exit(1 if n > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("repeated_failure", 2))
+        self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", "repeated_failure"])
+
+    def test_own_and_upstream_failures_with_equal_output_are_distinct(self) -> None:
+        self.counting_worker()
+        check = "import sys; from pathlib import Path; n = len(Path('count.txt').read_text().splitlines()); "
+        command = [sys.executable, "-c"]
+        specs = [{"id": "A", "worktree": "first", "verify": command + [
+                    check + "print('same'); sys.exit(1 if n == 3 else 0)"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": command + [check + "print('same'); sys.exit(1 if n == 2 else 0)"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}})
+        b = report["jobs"][1]
+        self.assertEqual([a["failure"] for a in b["attempts"]],
+                         ["verification_failed", "upstream_check_failed", None])
+
+    def test_retry_clears_earlier_checks_when_own_check_fails(self) -> None:
+        self.counting_worker()
+        check = "import sys; from pathlib import Path; n = len(Path('count.txt').read_text().splitlines()); "
+        command = [sys.executable, "-c"]
+        specs = [{"id": "A", "worktree": "first", "verify": command + [
+                    check + "print('upstream failure'); sys.exit(1 if n == 2 else 0)"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": command + [check + "sys.exit(1 if n == 3 else 0)"]}]
+        out = self.repo.parent / "out"
+        report, _ = self.run_steps(specs, "--out-dir", str(out),
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual(b["stop_reason"], "verification_failed")
+        self.assertNotIn("upstream_checks", b)
+        self.assertNotIn("upstream_checks", oj.load_job(b["job_id"]))
+        self.assertFalse(any(out.glob("02_*.upstream_check.*")))
+
+    def test_empty_upstream_failure_output_does_not_stop_retries(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "sys.exit(1 if len(Path('count.txt').read_text().splitlines()) > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("upstream_check_failed", 3))
+
+    def test_upstream_setup_failure_does_not_retry(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "sys.exit(2 if len(Path('count.txt').read_text().splitlines()) > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("verification_setup", 1))
+
     def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
         out = self.repo.parent / "out"
         report, _ = self.run_steps(self.regression_steps(), "--out-dir", str(out),
@@ -1075,8 +1168,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 _, err = self.run_steps(specs, "--dry-run", jobs={"max_attempts": value}, expected=2)
                 self.assertIn("max_attempts", err)
         producer = [{"id": "a", **check}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
-        _, err = self.run_steps(producer, "--dry-run", jobs={"max_attempts": {"a": 2}}, expected=2)
-        self.assertIn("max_attempts", err)
+        report, _ = self.run_steps(producer, "--dry-run", jobs={"max_attempts": {"a": 2}})
+        self.assertEqual(report["jobs"][0]["max_attempts"], 2)
+        self.assertTrue(report["jobs"][0]["produces_result"])
         report, _ = self.run_steps(specs, "--dry-run", jobs={"max_attempts": {"a": 3}})
         self.assertEqual(report["max_attempts"], {"a": 3})
         self.assertEqual([job["max_attempts"] for job in report["jobs"]], [3, 1])
@@ -1110,6 +1204,150 @@ class WorkflowTests(test_execution.ExecutionFixture):
         second = json.loads(calls.read_text().splitlines()[1])[-1]
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
+
+    def test_retry_escalation_is_a_top_level_boolean(self) -> None:
+        for value in (1, "true", None, {}):
+            with self.subTest(value=value):
+                _, err = self.run_steps([{"id": "a"}], "--dry-run", jobs={"retry_escalation": value}, expected=2)
+                self.assertIn("retry_escalation", err)
+        _, err = self.run_steps([{"id": "a", "retry_escalation": True}], "--dry-run", expected=2)
+        self.assertIn("retry_escalation", err)
+
+    def test_retry_escalation_increases_effort_and_keeps_same_tree(self) -> None:
+        calls = self.counting_worker(session=True)
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND,
+                "extra_args": ["--verbose"]}
+        report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertEqual([(row["model"], row["effort"]) for row in a["attempts"]],
+                         [("claude-sonnet-5-5", "medium"), ("claude-sonnet-5-5", "high")])
+        self.assertTrue(a["verified"])
+        self.assertEqual(len(Path(a["cwd"], "count.txt").read_text().splitlines()), 2)
+        second = json.loads(calls.read_text().splitlines()[1])
+        self.assertIn("--resume", second)
+
+    def test_retry_escalation_is_opt_in_and_respects_pins(self) -> None:
+        for enabled, extra in ((False, {"task_type": "coding"}), (True, {}),
+                               (True, {"task_type": "coding", "model": "claude-sonnet-5-5"})):
+            with self.subTest(enabled=enabled, extra=extra):
+                self.counting_worker()
+                spec = {"id": "a", "worktree": "w", "verify": PASS_SECOND, **extra}
+                report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": enabled})
+                attempts = report["jobs"][0]["attempts"]
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual((attempts[0]["model"], attempts[0]["effort"]),
+                                 (attempts[1]["model"], attempts[1]["effort"]))
+
+    def test_retry_escalation_without_eligible_route_keeps_current_model(self) -> None:
+        calls = self.counting_worker(session=True)
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        with patch.object(oj, "route_report", return_value={"fallback_chain": []}):
+            report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertTrue(a["verified"])
+        self.assertEqual([(row["provider"], row["model"], row["effort"]) for row in a["attempts"]],
+                         [("claude", "claude-sonnet-5-5", "medium")] * 2)
+        self.assertIn("--resume", json.loads(calls.read_text().splitlines()[1]))
+
+    def test_retry_escalation_routing_error_preserves_failed_attempt_and_other_steps(self) -> None:
+        self.counting_worker()
+        specs = [{"id": "a", "worktree": "first", "task_type": "coding", "verify": PASS_SECOND},
+                 {"id": "b", "worktree": "second", "verify": ["true"]}]
+        with patch.object(oj.WorkflowRun, "escalated_routes", side_effect=RuntimeError("fixture-private-detail")):
+            report, _ = self.run_steps(specs, "--max-workers", "1", jobs={
+                "max_attempts": {"a": 2}, "retry_escalation": True}, expected=1)
+        a, b = report["jobs"]
+        self.assertEqual((a["stop_reason"], len(a["attempts"]), b["ok"]), ("retry_routing_error", 1, True))
+        self.assertEqual(a["attempts"][0]["failure"], "verification_failed")
+        self.assertFalse(a["verified"])
+        for row in (a, oj.load_job(a["job_id"])):
+            self.assertIn("Check the routing configuration", row["runner_error"])
+            self.assertNotIn("fixture-private-detail", json.dumps(row))
+            self.assertIn("check_cwd", row)
+
+    def test_retry_escalation_respects_global_model_pin(self) -> None:
+        self.counting_worker()
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        with patch.object(oj, "route_report", side_effect=AssertionError("model was pinned")):
+            report, _ = self.run_steps([spec], "--model", "claude-haiku-5-5",
+                                       jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        self.assertEqual([row["model"] for row in report["jobs"][0]["attempts"]], ["claude-haiku-5-5"] * 2)
+
+    def test_retry_escalation_changes_model_in_fresh_session(self) -> None:
+        self.counting_worker(session=True)
+        self.install_codex_fixture(10)
+        codex = self.repo.parent / "codex"
+        codex.write_text(codex.read_text().replace('    Path("codex-started").touch()',
+            '    assert "resume" not in sys.argv\n'
+            '    assert "a\\n" in sys.argv[-1] and "Correct the failure." in sys.argv[-1]\n'
+            '    with Path("count.txt").open("a") as count: count.write("run\\n")\n'
+            '    Path("codex-started").touch()'))
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        # Isolate the ordering from the machine's installed model catalog and quota.
+        def routes(*args, **kwargs):
+            allowed = kwargs["allowed_providers"]
+            return {"fallback_chain": [{"provider": "codex", "model": "gpt-6.2-sol", "effort": "high",
+                                         "available": "codex" in allowed}]}
+        with patch.object(oj, "route_report", side_effect=routes):
+            report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertTrue(a["verified"])
+        self.assertEqual([row["provider"] for row in a["attempts"]], ["claude", "codex"])
+        self.assertEqual([row["model"] for row in a["attempts"]], ["claude-sonnet-5-5", "gpt-6.2-sol"])
+        self.assertTrue(Path(a["cwd"], "codex-started").exists())
+        self.assertEqual(oj.load_job(a["job_id"])["provider"], "codex")
+        self.assertEqual(report["by_provider"]["codex"]["usage_totals"]["output_tokens"], 1)
+        self.assertEqual(report["by_provider"]["claude"]["total"], 0)
+
+    def test_producer_retry_passes_only_the_final_result_to_consumer(self) -> None:
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                calls = self.counting_worker(session=resume)
+                calls.unlink(missing_ok=True)
+                worker = self.repo.parent / "claude"
+                answer = test_execution.ProducerResultTests.RESULT
+                worker.write_text(worker.read_text().replace(
+                    "print(json.dumps", f"if '--json-schema' in sys.argv:\n"
+                    f"    reply['structured_output'] = dict({answer!r}, decisions=[f'producer-attempt-{{runs}}'])\n"
+                    "print(json.dumps"))
+                specs = [{"id": "a", "worktree": f"producer-{resume}", "verify": PASS_SECOND},
+                         {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+                out = self.repo.parent / f"producer-retry-{resume}"
+                report, _ = self.run_steps(specs, "--out-dir", str(out), jobs={"max_attempts": {"a": 2}})
+                source, consumer = report["jobs"]
+                self.assertEqual((source["ok"], source["verified"], source["result_status"]), (True, True, "valid"))
+                self.assertEqual(oj.load_job(source["job_id"])["result_status"], "valid")
+                self.assertEqual(len(source["attempts"]), 2)
+                self.assertTrue(consumer["ok"])
+                first, second, third = [json.loads(line) for line in calls.read_text().splitlines()]
+                for argv in (first, second):
+                    self.assertIn("--json-schema", argv)
+                    self.assertIn(PRODUCER_INSTRUCTION, argv[-1])
+                self.assertEqual("--resume" in second, resume)
+                self.assertIn("Correct the failure.", second[-1])
+                self.assertIn("producer-attempt-2", third[-1])
+                self.assertNotIn("producer-attempt-1", third[-1])
+                stream = Path(source["stdout_file"]).read_text()
+                self.assertIn("producer-attempt-2", stream)
+                self.assertNotIn("producer-attempt-1", stream)
+                self.assertNotIn("producer-attempt-", json.dumps(report))
+
+    def test_producer_retry_does_not_reuse_result_when_final_result_is_missing(self) -> None:
+        calls = self.counting_worker()
+        worker = self.repo.parent / "claude"
+        answer = dict(test_execution.ProducerResultTests.RESULT, decisions=["first-answer"])
+        worker.write_text(worker.read_text().replace(
+            "print(json.dumps", f"if runs == 1: reply['structured_output'] = {answer!r}\nprint(json.dumps"))
+        specs = [{"id": "a", "worktree": "producer", "verify": PASS_SECOND},
+                 {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        out = self.repo.parent / "producer-retry"
+        report, _ = self.run_steps(specs, "--out-dir", str(out), jobs={"max_attempts": {"a": 2}}, expected=1)
+        source, consumer = report["jobs"]
+        self.assertNotEqual(source["result_status"], "valid")
+        self.assertEqual(len(source["attempts"]), 2)
+        self.assertIn(consumer["stop_reason"], ("result_missing", "result_invalid"))
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        self.assertNotIn("first-answer", Path(source["stdout_file"]).read_text())
 
     def test_retry_timeout_clears_previous_snapshot_and_check(self) -> None:
         self.counting_worker()
