@@ -26,3 +26,6 @@ Thumbs.db
 
 # Runner copy that the VS Code extension build makes
 vscode-extension/bundled-runner/
+
+# Local research notes
+/docs/research/
