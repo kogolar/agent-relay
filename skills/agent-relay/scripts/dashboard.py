@@ -119,9 +119,11 @@ def elapsed(job: dict[str, Any], now: datetime) -> str:
 
 
 def activity_events(job: dict[str, Any]) -> list[dict[str, Any]]:
+    attempts = job.get("attempts")
     events = job.get("activity") or [{
         "at": job.get("updated_at", job["started_at"]), "status": job["status"],
-        "phase": job.get("phase"), "model": job.get("model"), "attempts": len(job.get("attempts", [])),
+        "phase": job.get("phase"), "model": job.get("model"),
+        "attempts": len(attempts) if isinstance(attempts, list) else 0,
     }]
     return [{key: event.get(key) for key in ("at", "status", "phase", "model", "attempts")} for event in events]
 
@@ -289,6 +291,9 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 job = load_job(key)
             except FileNotFoundError:
                 self.respond(404, "text/plain", "This job record is unavailable.")
+                return
+            except (OSError, ValueError):
+                self.respond(500, "text/plain", "Could not read this job record.")
                 return
             try:
                 body = json.dumps(job_trace(job) if part == "trace" else job_handoff(job), allow_nan=False)

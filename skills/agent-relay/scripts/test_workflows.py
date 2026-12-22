@@ -2356,6 +2356,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def test_legacy_record_without_workflow_fields_renders(self) -> None:
         job = Job(task="coding", model="legacy-model")
         job.update("completed")
+        job.data.pop("activity")
+        job.data["attempts"] = None
+        job.path.write_text(json.dumps(job.data))
 
         view = dashboard.snapshot(5, {})
         self.assertIn("legacy-model", dashboard.terminal(view))
@@ -2370,9 +2373,12 @@ class WorkflowTests(test_execution.ExecutionFixture):
         good = Job(task="coding", model="healthy")
         good.update("completed")
         bad = []
-        for field, value in (("status", []), ("started_at", 5), ("status", None)):
+        for status, field, value in (("completed", "status", []), ("completed", "started_at", 5),
+                                     ("completed", "status", None), ("running", "attempts", None),
+                                     ("running", "attempts", [None]), ("completed", "activity", [None]),
+                                     ("completed", "activity", None)):
             job = Job(task="fixture-private-text")
-            job.update("completed")
+            job.update(status)
             job.data[field] = value
             job.path.write_text(json.dumps(job.data))
             bad.append(job.path)
@@ -2549,7 +2555,14 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     self.assertEqual(get("/api/records", **{"Sec-Fetch-Site": "cross-site"})[0], 403)
                     self.assertEqual(get("/api/dashboard?job=../job.json")[0], 404)
                     self.assertEqual(get("/../job.json")[0], 404)
+                    invalid = legacy.path.parent / ("a" * 32 + ".json")
+                    invalid.write_text("fixture-private-invalid-record")
+                    for part in ("trace", "handoff"):
+                        status, message = get(f"/api/job-extra?job={invalid.stem}&part={part}")
+                        self.assertEqual(status, 500)
+                        self.assertNotIn("fixture-private", message)
                     before = json.loads(get("/api/dashboard")[1])
+                    self.assertIn(invalid.name, before["skipped_records"])
                     self.assertEqual(before["detail"]["activity"][0]["status"], "running")
 
                     job = Job(task="coding", prompt="fixture-private-prompt", parent_job=legacy.key,

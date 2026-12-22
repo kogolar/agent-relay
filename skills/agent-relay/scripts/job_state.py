@@ -52,6 +52,14 @@ def read_job_record(path: Path, key: str) -> dict[str, Any]:
     if (not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key
             or not isinstance(data.get("status"), str) or not isinstance(data.get("started_at"), str)):
         raise ValueError("Invalid job record.")
+    activity = data.get("activity", [])
+    if not isinstance(activity, list) or not all(isinstance(event, dict) for event in activity):
+        raise ValueError("Invalid job record.")
+    attempts = data.get("attempts", [])
+    # Active and reviewable records can be updated by the runner or the job controls.
+    if (data["status"] in ACTIVE or data["status"] == "awaiting_acceptance") and (
+            not isinstance(attempts, list) or not all(isinstance(attempt, dict) for attempt in attempts)):
+        raise ValueError("Invalid job record.")
     return data
 
 
