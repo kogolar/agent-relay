@@ -1249,6 +1249,22 @@ class WorkflowTests(test_execution.ExecutionFixture):
                          [("claude", "claude-sonnet-5-5", "medium")] * 2)
         self.assertIn("--resume", json.loads(calls.read_text().splitlines()[1]))
 
+    def test_retry_escalation_routing_error_preserves_failed_attempt_and_other_steps(self) -> None:
+        self.counting_worker()
+        specs = [{"id": "a", "worktree": "first", "task_type": "coding", "verify": PASS_SECOND},
+                 {"id": "b", "worktree": "second", "verify": ["true"]}]
+        with patch.object(oj.WorkflowRun, "escalated_routes", side_effect=RuntimeError("fixture-private-detail")):
+            report, _ = self.run_steps(specs, "--max-workers", "1", jobs={
+                "max_attempts": {"a": 2}, "retry_escalation": True}, expected=1)
+        a, b = report["jobs"]
+        self.assertEqual((a["stop_reason"], len(a["attempts"]), b["ok"]), ("retry_routing_error", 1, True))
+        self.assertEqual(a["attempts"][0]["failure"], "verification_failed")
+        self.assertFalse(a["verified"])
+        for row in (a, oj.load_job(a["job_id"])):
+            self.assertIn("Check the routing configuration", row["runner_error"])
+            self.assertNotIn("fixture-private-detail", json.dumps(row))
+            self.assertIn("check_cwd", row)
+
     def test_retry_escalation_respects_global_model_pin(self) -> None:
         self.counting_worker()
         spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}

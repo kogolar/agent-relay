@@ -3072,7 +3072,13 @@ class WorkflowRun:
             resume = entry["session_id"] if entry.get("resumable") else None
             if plan["retry_escalation"]:
                 if routes is None:
-                    routes = self.escalated_routes(plan, cwd, entry)
+                    try:
+                        routes = self.escalated_routes(plan, cwd, entry)
+                    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+                        reason = "retry_routing_error"
+                        message = "Could not select a retry route. Check the routing configuration and provider cache."
+                        entry["runner_error"] = job.data["runner_error"] = message
+                        break
                 stop = job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
                 if stop:
                     reason = stop
