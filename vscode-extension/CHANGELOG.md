@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.10.0
+
+- The extension includes runner 1.13.0.
+- A workflow step can retry after an earlier step's check fails when `recheck_upstream` is on.
+- A step whose result other steps read (`results_from` source) can retry.
+- Set `retry_escalation` in the jobs object to opt in to model escalation for retries.
+
 ## 1.9.0
 
 - The extension includes runner 1.12.0.
