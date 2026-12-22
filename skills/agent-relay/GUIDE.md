@@ -828,7 +828,7 @@ The results block then has a heading that says that the reports are not checked.
 
 Use `python3 "$RUNNER" worktrees list` to list registered Relay cache worktrees. Each row gives the path, associated job, status, age in seconds and other associated jobs if present. A tree with no known job has a null job ID and status.
 
-Use `python3 "$RUNNER" worktrees remove <path-or-basename>` to select one or more trees. Relay uses Git to remove only registered detached trees with finished foreground jobs from its cache. It refuses active jobs, locked trees and jobs awaiting acceptance. It also refuses trees with no proven owner or unreadable job records. The `--force-dirty` flag confirms removal of tracked, untracked and ignored local changes.
+Use `python3 "$RUNNER" worktrees remove <path-or-basename>` to select one or more trees. Relay uses Git to remove only registered detached trees with finished foreground jobs from its cache. It refuses active jobs, locked trees and jobs awaiting acceptance. It also refuses trees with no proven owner or unreadable job records. The `--force-dirty` flag confirms removal of tracked, untracked and ignored local changes. Git index flags such as assume-unchanged and skip-worktree can hide edits. Relay also requires confirmation when these flags are set.
 
 Stop all old runner installations and any detached sessions that use the selected trees before cleanup. Older runners do not record all tree allocations or take the workspace lock for all read-only workers. Relay lists trees of unknown ownership for inspection. It leaves background-managed trees for their provider, even after the session stops.
 

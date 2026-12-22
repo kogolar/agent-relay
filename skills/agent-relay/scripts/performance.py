@@ -18,7 +18,11 @@ from runtime_state import get_cache_dir
 def recent_jobs(*, skipped_records: list[str] | None = None) -> list[dict[str, Any]]:
     jobs = []
     skipped = []
-    for path in sorted((get_cache_dir() / "jobs").glob("*.json")):
+    directory = get_cache_dir() / "jobs"
+    if directory.is_symlink():
+        skipped.append("jobs/")
+    paths = [] if directory.is_symlink() else sorted(directory.glob("*.json"))
+    for path in paths:
         try:
             if not path.is_file() or path.is_symlink():
                 raise ValueError("Invalid job record.")

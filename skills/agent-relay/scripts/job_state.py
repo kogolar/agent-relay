@@ -46,7 +46,7 @@ def lock(path: Path) -> Iterator[None]:
 
 
 def read_job_record(path: Path, key: str) -> dict[str, Any]:
-    if path.is_symlink():
+    if path.is_symlink() or path.parent.is_symlink() or (path.exists() and not path.is_file()):
         raise ValueError("Invalid job record.")
     data = json.loads(path.read_text(encoding="utf-8"))
     if (not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key

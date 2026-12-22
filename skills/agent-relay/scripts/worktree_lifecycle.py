@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from contextlib import ExitStack
 from datetime import datetime
-import json
 import os
 from pathlib import Path
 import re
@@ -11,7 +10,7 @@ import subprocess
 import time
 from typing import Any
 
-from job_state import Job, job_path, lock, workspace_root
+from job_state import Job, job_path, lock, read_job_record, workspace_root
 from runtime_state import get_cache_dir, atomic_json
 
 FINISHED = {"completed", "rejected", "failed", "cancelled", "interrupted", "skipped",
@@ -74,11 +73,9 @@ def read_records(*, strict: bool) -> list[dict[str, Any]]:
         try:
             if path.is_symlink() or not path.is_file():
                 raise ValueError("Invalid job record path.")
-            record = json.loads(path.read_text(encoding="utf-8"))
-            if (not isinstance(record, dict) or record.get("version") != 1 or record.get("job_id") != path.stem
-                    or not re.fullmatch(r"[a-f0-9]{32}", path.stem)
-                    or not isinstance(record.get("status"), str)):
+            if not re.fullmatch(r"[a-f0-9]{32}", path.stem):
                 raise ValueError("Invalid record.")
+            record = read_job_record(path, path.stem)
             for field in ("cwd", "check_cwd", "origin_cwd"):
                 if record.get(field) is not None and not isinstance(record[field], str):
                     raise ValueError("Invalid worktree path.")
@@ -112,7 +109,8 @@ def original_repository(tree: Path, rows: list[dict[str, Any]]) -> Path:
         if origin and Path(origin).is_absolute() and Path(origin).is_dir():
             root = workspace_root(Path(origin))
             if root != tree and common_dir(root) == common:
-                return root
+                # Use the common repository directory because another selected tree may be the origin.
+                return common
     raise ValueError("No finished foreground job proves ownership of this worktree.")
 
 

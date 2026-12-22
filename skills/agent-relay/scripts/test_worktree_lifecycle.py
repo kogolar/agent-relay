@@ -122,6 +122,14 @@ class WorktreeLifecycleTests(ExecutionFixture):
         self.cli('accept', record['job_id'])
         self.cli('worktrees', 'remove', *(row['path'] for row in checks))
 
+    def test_remove_multiple_trees_when_one_was_created_from_the_other(self):
+        parent, _ = self.tree()
+        child = prepare_tree(parent, 'child', False)
+        Job(cwd=str(child), origin_cwd=str(parent)).update('completed')
+        self.cli('worktrees', 'remove', str(parent), str(child))
+        self.assertFalse(parent.exists())
+        self.assertFalse(child.exists())
+
     def test_hidden_tracked_changes_require_confirmation(self):
         for flag in ('--assume-unchanged', '--skip-worktree'):
             with self.subTest(flag=flag):

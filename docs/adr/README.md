@@ -34,3 +34,4 @@
 | [0035](0035-windows-routing.md) | Windows routing and preflight | Accepted | 2026-12-21 |
 | [0036](0036-workflow-path-guards.md) | Enforce workflow step path rules | Accepted | 2026-12-21 |
 | [0037](0037-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Proposed | 2026-12-22 |
+| [0038](0038-workflow-restart.md) | Restart a workflow from verified snapshots | Accepted | 2026-12-22 |
