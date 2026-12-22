@@ -44,7 +44,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, NamedTuple
+from typing import Any, Callable, NamedTuple
 
 from provider_quota import (
     HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
@@ -2256,7 +2256,8 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
 
 
 JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
-                      "approval_timeout_minutes", "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths")
+                      "approval_timeout_minutes", "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths",
+                      "retry_escalation")
 MANUAL_CHECKS_PER_STEP = 20
 MANUAL_CHECK_CHARS = 500
 DEFAULT_APPROVAL_MINUTES = 60
@@ -2275,6 +2276,7 @@ class JobsSpec(NamedTuple):
     workflow_budget_usd: float | None = None
     protected_paths: dict[str, list[str]] = {}
     allowed_paths: dict[str, list[str]] = {}
+    retry_escalation: bool = False
 
 
 def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -2351,13 +2353,16 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
                 raise ValueError("recheck_upstream must be true or false.")
             recheck_upstream = data["recheck_upstream"]
         options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes",
-                                              "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths") if key in data}
+                                              "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths",
+                                              "retry_escalation") if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
+        if "retry_escalation" in item:
+            raise ValueError("Set retry_escalation in the jobs object, not on a step.")
         if "protected_paths" in item or "allowed_paths" in item:
             raise ValueError("Set protected_paths and allowed_paths in the jobs object, not on a step.")
         label = item.get("worktree")
@@ -2404,8 +2409,11 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
                 raise ValueError(f"Step {key} must set its budget through max_budget_usd only.")
     protected = parse_path_rules("protected_paths", options["protected_paths"], graph) if "protected_paths" in options else {}
     allowed = parse_path_rules("allowed_paths", options["allowed_paths"], graph) if "allowed_paths" in options else {}
+    escalation = options.get("retry_escalation", False)
+    if type(escalation) is not bool:
+        raise ValueError("retry_escalation must be true or false.")
     return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts, workflow_budget,
-                    protected, allowed)
+                    protected, allowed, escalation)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
@@ -2506,6 +2514,9 @@ class WorkflowRun:
                     "manual_checks": jobs_spec.manual_checks.get(keys[idx], []),
                     "approval": keys[idx] in jobs_spec.approve_before,
                     "max_attempts": jobs_spec.max_attempts.get(keys[idx], 1),
+                    "retry_escalation": bool(jobs_spec.retry_escalation and task and not (
+                        spec.get("model") or args.model or spec.get("resume"))
+                        and jobs_spec.max_attempts.get(keys[idx], 1) > 1),
                     "add_dirs": normalize_str_list(spec.get("add_dirs")),
                     "restricted": bool(spec.get("restricted", False)),
                     "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2581,7 +2592,7 @@ class WorkflowRun:
                        "recheck_upstream": jobs_spec.recheck_upstream,
                        "approve_before": list(jobs_spec.approve_before),
                        "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
-                       "max_attempts": jobs_spec.max_attempts}
+                       "max_attempts": jobs_spec.max_attempts, "retry_escalation": jobs_spec.retry_escalation}
         for field in ("protected_paths", "allowed_paths"):
             if getattr(jobs_spec, field):
                 gate_report[field] = getattr(jobs_spec, field)
@@ -2605,6 +2616,7 @@ class WorkflowRun:
         self.check_streams: dict[str, dict[str, str]] = {}
         # A runner exception excludes only the final, synthetic attempt from worker metrics.
         self.runner_raised: set[str] = set()
+        self.worker_usage: dict[str, list[dict[str, Any]]] = {}
         self.workflow_id = uuid4().hex
         self.budget = None if jobs_spec.workflow_budget_usd is None else WorkflowBudget(jobs_spec.workflow_budget_usd)
 
@@ -2630,7 +2642,7 @@ class WorkflowRun:
             commit=plan.get("input_commit", "HEAD"),
             add_dirs=plan["add_dirs"],
             restricted=plan["restricted"],
-            resume=plan["resume"] if resume is None else resume,
+            resume=plan["resume"] if cwd is None else resume,
             timeout=plan["timeout"], timeout_source=plan["timeout_source"],
             permission_mode=plan["permission_mode"],
             permission_mode_explicit=plan["permission_mode_explicit"],
@@ -2668,6 +2680,7 @@ class WorkflowRun:
             preview["manual_checks"] = plan["manual_checks"]
             preview["needs_approval"] = plan["approval"]
             preview["max_attempts"] = plan["max_attempts"]
+            preview["retry_escalation"] = plan["retry_escalation"]
             if "path_guard" in plan:
                 preview["path_guard"] = plan["path_guard"]
             # The facts block is measured at launch. The dry run plans its limit.
@@ -2719,10 +2732,11 @@ class WorkflowRun:
                           "workflow_budget_reservation_usd", "workflow_budget_charge_usd")})
         entry = public_entry(entry)
         if launched and entry.get("rate_limited"):
-            self.trip_breaker(job.data["provider"], "rate_limited", entry.get("rate_limit_reason"))
+            self.trip_breaker(entry["provider"], "rate_limited", entry.get("rate_limit_reason"))
         elif launched and entry.get("auth_error"):
-            self.trip_breaker(job.data["provider"], "auth_error", entry.get("auth_error_reason"))
+            self.trip_breaker(entry["provider"], "auth_error", entry.get("auth_error_reason"))
         job.update(status, stop_reason=reason, blocked_by=entry.get("blocked_by", []),
+                   provider=entry["provider"], model=entry["model"], effort=entry["effort"],
                    result_status=entry.get("result_status"), changed_files=entry.get("dirty_files"),
                    session_id=entry.get("session_id"), resumable=entry.get("resumable", False),
                    handoff_file=entry.get("handoff_file"))
@@ -2880,6 +2894,38 @@ class WorkflowRun:
                          source["verify"], bool(data.get("verified")), record.get("check_exit"),
                          None if report is None else unmentioned_files(changes, report))
 
+    def escalated_routes(self, plan: dict[str, Any], cwd: Path, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
+        """Use dispatch's retry policy without changing a workflow's initial route or permissions."""
+        provider = plan["provider"]
+        nonportable = (plan["extra_args"] or plan["permission_mode_explicit"]
+                       or plan["permission_mode"] != DEFAULT_CLAUDE_PERMISSION_MODE
+                       or plan["allowed_tools"] or plan["disallowed_tools"] or plan["tools"] is not None
+                       or plan["sandbox"] != DEFAULT_CODEX_SANDBOX or plan["approval_policy"] is not None
+                       or plan["skip_git_repo_check"] or plan["gemini_backend"] != "auto"
+                       or plan["allow_claude_only_skill"] or any(
+                           skill["compatibility"] == "claude-only" for skill in entry.get("attached_skills", [])))
+        allowed = [p for p in (plan["allowed"] if plan["allowed"] is not None else VALID_PROVIDERS)
+                   if (not nonportable or p == provider) and not self.breakers[p].is_set()
+                   and read_only_execution(p, plan["restricted"], plan["sandbox"], plan["permission_mode"],
+                                           plan["extra_args"]) == plan["read_only"]]
+        required = list(plan["required"])
+        if provider == "claude" and plan["max_budget_usd"] is not None:
+            required.append("cost_cap")
+        if plan["result_schema"]:
+            required.append("structured_output")
+        quota_reads: dict[str, ProviderQuota] = {}
+
+        def candidates(task: str, complexity: str, effort: str | None = None) -> list[dict[str, Any]]:
+            report = route_report(task, complexity, plan["author"], effort=effort,
+                                  policy=plan["policy"], risk=plan["risk"], required=required,
+                                  allowed_providers=allowed, cwd=cwd, quota_reads=quota_reads,
+                                  host_reserve=plan["host_reserve"], retry=effort == "xhigh")
+            return [row for row in report["fallback_chain"] if row["available"] and row["provider"] in allowed]
+
+        first = (provider, plan["model"], plan["effort"])
+        eligible = candidates(plan["task"], plan["complexity"], plan["effort"])
+        return escalation_routes(first, eligible, candidates, plan["task"], plan["complexity"], plan["policy"])[1:]
+
     def run_queued(self, plan: dict[str, Any], results: dict[str, dict]) -> dict[str, Any]:
         job = plan["job"]
         if plan["base_from"] is not None:
@@ -2933,17 +2979,26 @@ class WorkflowRun:
         runs: list[dict[str, Any]] = []
         seen: set[str] = set()
         first_prompt = prompt
+        active_plan = plan
+        routes: list[tuple[str, str, str]] | None = None
         cwd: Path | None = None
         resume: str | None = None
         budget: float | None = None
+        retry_state: dict[str, Any] = {}
+        retry_streams: dict[str, dict[str, str]] = {}
+        retry_sink: dict[str, Any] = {}
         while True:
             start = time.monotonic()
             try:
-                entry = self.execute_plan(plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
+                entry = self.execute_plan(active_plan, prompt, cwd=cwd, resume=resume, max_budget_usd=budget)
             except (QuotaExhausted, HostQuotaBlocked) as exc:
                 if attempts:
                     # No new worker started. Keep the failed attempt and report why the retry stopped.
                     reason = "provider_stopped"
+                    job.data.update(retry_state)
+                    self.check_streams.update(retry_streams)
+                    if plan["result_schema"]:
+                        plan["result_sink"].update(retry_sink)
                     details = {"retry_stop_detail": str(exc), "recommended_action": "fallback_now"}
                     entry.update(details)
                     job.data.update(details)
@@ -2956,7 +3011,7 @@ class WorkflowRun:
                 self.runner_raised.add(job.key)
                 message = f"Worker error: {exc}"
                 entry = {
-                    "provider": prov, "model": plan["model"], "effort": plan["effort"],
+                    "provider": prov, "model": active_plan["model"], "effort": active_plan["effort"],
                     "cwd": job.data["cwd"], "ok": False, "returncode": 1, "usage": None,
                     "duration_sec": round(time.monotonic() - start, 3),
                     "stderr": message, "rate_limited": False, "auth_error": False,
@@ -3015,18 +3070,41 @@ class WorkflowRun:
                 break
             cwd = Path(entry["cwd"])
             resume = entry["session_id"] if entry.get("resumable") else None
+            if plan["retry_escalation"]:
+                if routes is None:
+                    routes = self.escalated_routes(plan, cwd, entry)
+                stop = job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
+                if stop:
+                    reason = stop
+                    break
+                tried = {(row["provider"], row["model"], row["effort"]) for row in attempts}
+                route = next((route for route in routes if route not in tried and
+                              not self.breakers[route[0]].is_set()), None)
+                if route is not None:
+                    next_provider, model, effort = route
+                    if (next_provider, model) != (prov, active_plan["model"]):
+                        resume = None
+                    prov = next_provider
+                    active_plan = {**plan, "provider": prov, "model": model, "effort": effort}
+            stop = job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
+            if stop:
+                reason = stop
+                break
             prompt = retry_instruction(note) if resume else first_prompt + "\n" + retry_instruction(note)
             if limits:
                 budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
-            for field in ("snapshot_commit", "check_cwd", "upstream_checks"):
+            fields = ("snapshot_commit", "check_cwd", "upstream_checks", "path_guard")
+            retry_state = {field: job.data[field] for field in fields if field in job.data}
+            for field in fields[:-1]:
                 job.data.pop(field, None)
-                entry.pop(field, None)
-            self.check_streams.pop(job.key, None)
-            self.check_streams.pop(f"{job.key}:upstream", None)
+            retry_streams = {key: self.check_streams.pop(key) for key in (job.key, f"{job.key}:upstream")
+                             if key in self.check_streams}
+            retry_sink = dict(plan.get("result_sink", {}))
             if "path_guard" in plan:
                 job.data["path_guard"] = dict(plan["path_guard"])
             job.update("retry_pending", phase="worker", attempts=attempts)
         entry["attempts"] = attempts
+        self.worker_usage[job.key] = [{"provider": row["provider"], "usage": row.get("usage")} for row in runs]
         if len(runs) > 1:
             entry.update(combined_runs(runs))
             if "outcome" in entry:
@@ -3143,12 +3221,13 @@ class WorkflowRun:
         by_provider: dict[str, dict[str, Any]] = {}
         for prov in VALID_PROVIDERS:
             group = [r for r in results if r.get("provider") == prov]
-            if not group:
+            usage_rows = [row for runs in self.worker_usage.values() for row in runs if row["provider"] == prov]
+            if not group and not usage_rows:
                 continue
             by_provider[prov] = {
                 **self.counts(group),
                 "circuit_broken": self.breakers[prov].is_set(),
-                "usage_totals": self._agg_usage(group),
+                "usage_totals": self._agg_usage(usage_rows),
             }
 
         costs = [
@@ -3158,7 +3237,14 @@ class WorkflowRun:
             and not isinstance(r.get("total_cost_usd"), bool)
         ]
         started_jobs = [row for row in results if row["returncode"] is not None]
-        estimated = cost_totals([{**row, "cost_usd": row.get("total_cost_usd")} for row in started_jobs])
+        # A combined row cannot estimate mixed models at the last model's rates.
+        cost_rows = []
+        for row in started_jobs:
+            if len({(attempt["provider"], attempt["model"]) for attempt in row["attempts"]}) > 1:
+                cost_rows.extend(row["attempts"])
+            else:
+                cost_rows.append({**row, "cost_usd": row.get("total_cost_usd")})
+        estimated = cost_totals(cost_rows)
         summary = {
             "workflow_id": workflow_id,
             "runner_version": RUNNER_VERSION,
@@ -3425,26 +3511,32 @@ def dispatch_plan(args: argparse.Namespace, cwd: Path,
         detail = " ".join(reason for reason in reasons if reason)
         raise ValueError(f"No eligible provider. {detail}".rstrip())
     first = eligible[0]
-    plan = [(first["provider"], first["model"], first["effort"])]
+    initial = (first["provider"], first["model"], first["effort"])
     if args.max_attempts == 1:
-        return plan
-    if args.complexity == "extreme" or task == "extreme_debug":
-        eligible = [item for item in candidates(task, args.complexity, "xhigh") if item["available"]]
-    elif first["effort"] == "medium":
+        return [initial]
+    return escalation_routes(initial, eligible, candidates, task, args.complexity,
+                             args.routing_policy)[:args.max_attempts]
+
+
+def escalation_routes(first: tuple[str, str, str], eligible: list[dict[str, Any]],
+                      candidates: Callable[..., list[dict[str, Any]]], task: str,
+                      complexity: str, policy: str) -> list[tuple[str, str, str]]:
+    """Build the same escalation sequence for dispatch and workflow retries."""
+    plan = [first]
+    if complexity == "extreme" or task == "extreme_debug":
+        eligible = [item for item in candidates(task, complexity, "xhigh") if item["available"]]
+    elif first[2] == "medium":
         eligible = [item for item in candidates(task, "complex") if item["available"]]
     for item in eligible:
         step = (item["provider"], item["model"], item["effort"])
         if step not in plan:
             plan.append(step)
-    if (args.routing_policy == "balanced" and task in ("coding", "tests_fast")
-            and first["effort"] == "medium" and len(plan) >= 3):
-        advanced = candidates("architecture_refactor" if task == "tests_fast" else "migration_terminal",
-                              "standard")
-        alternate = next((item for item in advanced
-                          if item["available"] and item["provider"] != first["provider"]), None)
+    if policy == "balanced" and task in ("coding", "tests_fast") and first[2] == "medium" and len(plan) >= 3:
+        advanced = candidates("architecture_refactor" if task == "tests_fast" else "migration_terminal", "standard")
+        alternate = next((item for item in advanced if item["available"] and item["provider"] != first[0]), None)
         if alternate:
             plan[2] = (alternate["provider"], alternate["model"], alternate["effort"])
-    return plan[:args.max_attempts]
+    return plan
 
 
 def cmd_benchmark(args: argparse.Namespace) -> int:

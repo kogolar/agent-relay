@@ -1205,6 +1205,84 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
 
+    def test_retry_escalation_is_a_top_level_boolean(self) -> None:
+        for value in (1, "true", None, {}):
+            with self.subTest(value=value):
+                _, err = self.run_steps([{"id": "a"}], "--dry-run", jobs={"retry_escalation": value}, expected=2)
+                self.assertIn("retry_escalation", err)
+        _, err = self.run_steps([{"id": "a", "retry_escalation": True}], "--dry-run", expected=2)
+        self.assertIn("retry_escalation", err)
+
+    def test_retry_escalation_increases_effort_and_keeps_same_tree(self) -> None:
+        calls = self.counting_worker(session=True)
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND,
+                "extra_args": ["--verbose"]}
+        report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertEqual([(row["model"], row["effort"]) for row in a["attempts"]],
+                         [("claude-sonnet-5-5", "medium"), ("claude-sonnet-5-5", "high")])
+        self.assertTrue(a["verified"])
+        self.assertEqual(len(Path(a["cwd"], "count.txt").read_text().splitlines()), 2)
+        second = json.loads(calls.read_text().splitlines()[1])
+        self.assertIn("--resume", second)
+
+    def test_retry_escalation_is_opt_in_and_respects_pins(self) -> None:
+        for enabled, extra in ((False, {"task_type": "coding"}), (True, {}),
+                               (True, {"task_type": "coding", "model": "claude-sonnet-5-5"})):
+            with self.subTest(enabled=enabled, extra=extra):
+                self.counting_worker()
+                spec = {"id": "a", "worktree": "w", "verify": PASS_SECOND, **extra}
+                report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": enabled})
+                attempts = report["jobs"][0]["attempts"]
+                self.assertEqual(len(attempts), 2)
+                self.assertEqual((attempts[0]["model"], attempts[0]["effort"]),
+                                 (attempts[1]["model"], attempts[1]["effort"]))
+
+    def test_retry_escalation_without_eligible_route_keeps_current_model(self) -> None:
+        calls = self.counting_worker(session=True)
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        with patch.object(oj, "route_report", return_value={"fallback_chain": []}):
+            report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertTrue(a["verified"])
+        self.assertEqual([(row["provider"], row["model"], row["effort"]) for row in a["attempts"]],
+                         [("claude", "claude-sonnet-5-5", "medium")] * 2)
+        self.assertIn("--resume", json.loads(calls.read_text().splitlines()[1]))
+
+    def test_retry_escalation_respects_global_model_pin(self) -> None:
+        self.counting_worker()
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        with patch.object(oj, "route_report", side_effect=AssertionError("model was pinned")):
+            report, _ = self.run_steps([spec], "--model", "claude-haiku-5-5",
+                                       jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        self.assertEqual([row["model"] for row in report["jobs"][0]["attempts"]], ["claude-haiku-5-5"] * 2)
+
+    def test_retry_escalation_changes_model_in_fresh_session(self) -> None:
+        self.counting_worker(session=True)
+        self.install_codex_fixture(10)
+        codex = self.repo.parent / "codex"
+        codex.write_text(codex.read_text().replace('    Path("codex-started").touch()',
+            '    assert "resume" not in sys.argv\n'
+            '    assert "a\\n" in sys.argv[-1] and "Correct the failure." in sys.argv[-1]\n'
+            '    with Path("count.txt").open("a") as count: count.write("run\\n")\n'
+            '    Path("codex-started").touch()'))
+        spec = {"id": "a", "worktree": "w", "task_type": "coding", "verify": PASS_SECOND}
+        # Isolate the ordering from the machine's installed model catalog and quota.
+        def routes(*args, **kwargs):
+            allowed = kwargs["allowed_providers"]
+            return {"fallback_chain": [{"provider": "codex", "model": "gpt-6.2-sol", "effort": "high",
+                                         "available": "codex" in allowed}]}
+        with patch.object(oj, "route_report", side_effect=routes):
+            report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
+        a = report["jobs"][0]
+        self.assertTrue(a["verified"])
+        self.assertEqual([row["provider"] for row in a["attempts"]], ["claude", "codex"])
+        self.assertEqual([row["model"] for row in a["attempts"]], ["claude-sonnet-5-5", "gpt-6.2-sol"])
+        self.assertTrue(Path(a["cwd"], "codex-started").exists())
+        self.assertEqual(oj.load_job(a["job_id"])["provider"], "codex")
+        self.assertEqual(report["by_provider"]["codex"]["usage_totals"]["output_tokens"], 1)
+        self.assertEqual(report["by_provider"]["claude"]["total"], 0)
+
     def test_producer_retry_passes_only_the_final_result_to_consumer(self) -> None:
         for resume in (False, True):
             with self.subTest(resume=resume):
