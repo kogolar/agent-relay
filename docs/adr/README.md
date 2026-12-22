@@ -33,3 +33,4 @@
 | [0031](0031-workflow-budget.md) | Reserve a dollar budget across a workflow | Accepted | 2026-12-21 |
 | [0035](0035-windows-routing.md) | Windows routing and preflight | Accepted | 2026-12-21 |
 | [0036](0036-workflow-path-guards.md) | Enforce workflow step path rules | Accepted | 2026-12-21 |
+| [0037](0037-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Proposed | 2026-12-22 |

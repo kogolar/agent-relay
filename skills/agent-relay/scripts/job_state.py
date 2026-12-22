@@ -176,6 +176,8 @@ class Job:
             self.stack.enter_context(lock(get_cache_dir() / "workspaces" / (digest + ".lock")))
         except BlockingIOError as exc:
             raise ValueError("Another editor owns this worktree. Use a separate worktree.") from exc
+        if not cwd.is_dir() or workspace_root(cwd) != root:
+            raise ValueError("The workspace changed before the job could start.")
         self.workspace = root
 
     def step_decision(self) -> dict[str, Any] | None:

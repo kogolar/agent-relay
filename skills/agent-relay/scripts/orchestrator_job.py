@@ -58,6 +58,7 @@ from worker_output import (
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
 from worktree_changes import apply_worktree, worktree_file
+from worktree_lifecycle import cache_tree, list_worktrees, protect_background, remove_worktrees
 from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard_head, path_guard_result, read_changes,
                             render_facts, unmentioned_files)
 from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
@@ -1611,6 +1612,10 @@ def execute_single_run(
                 raise ValueError("Resume in the existing worktree.")
             origin = cwd
             cwd = prepare_tree(cwd, worktree, dry_run, commit=commit)
+            if not dry_run and job is not None:
+                job.data.setdefault("worktree_history", []).append(str(cwd))
+                job.data.setdefault("origin_cwd", str(origin))
+                job.update(job.data["status"])
             if not dry_run and job is not None and not job.data.get("workflow_id"):
                 # Workflow records already have the pinned root commit and the input snapshot.
                 base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd,
@@ -1730,7 +1735,7 @@ def execute_single_run(
             return 0, preview
 
         assert job is not None
-        if "path_guard" in job.data or (not restricted and not (prov == "codex" and sandbox == "read-only")):
+        if cache_tree(cwd) is not None or "path_guard" in job.data or (not restricted and not (prov == "codex" and sandbox == "read-only")):
             job.claim(cwd)
         job.update("running", phase="worker", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
                    session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
@@ -2182,6 +2187,7 @@ def cmd_bg(args: argparse.Namespace) -> int:
         )
         return 0
 
+    protect_background(cwd)
     result = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     session_id = parse_bg_session_id(result["stdout"]) or parse_bg_session_id(result["stderr"])
     rate_info = detect_rate_limit(ok=result["ok"], stdout=result["stdout"], stderr=result["stderr"])
@@ -2847,6 +2853,8 @@ class WorkflowRun:
                 entry["snapshot_commit"] = commit
                 job.update("verifying", snapshot_commit=commit)
                 tree = prepare_tree(tree, "check", False, commit=commit)
+                job.data.setdefault("worktree_history", []).append(str(tree))
+                job.update("verifying")
             job.data["check_cwd"] = entry["check_cwd"] = str(tree)
             check = verify_in_tree(job, entry, verify, tree, timeout)
             self.check_streams[job.key] = {"stdout": str(check.get("stdout") or ""), "stderr": str(check.get("stderr") or "")}
@@ -3789,6 +3797,15 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return (0 if verified or (skip_check and reason is None and attempts) else 1), payload
 
 
+def cmd_worktrees(args: argparse.Namespace) -> int:
+    if args.worktrees_action == "list":
+        print(json.dumps({"worktrees": list_worktrees()}, indent=2))
+    else:
+        enforce_not_nested_worker()
+        print(json.dumps({"removed": remove_worktrees(args.paths, force_dirty=args.force_dirty)}, indent=2))
+    return 0
+
+
 def cmd_jobs(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
     if args.subcommand == "jobs":
@@ -4318,6 +4335,8 @@ def cmd_review(args: argparse.Namespace) -> int:
               timeout_seconds=args.timeout, timeout_source=args.timeout_source,
               **policy_fields(args.host_reserve, [prov]))
     with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
+        if cache_tree(cwd) is not None:
+            job.claim(cwd)
         job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)
         if args.record_job_text:
             save_job_text(job.key, prompt=review_prompt)
@@ -4691,6 +4710,15 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_sk_search.add_argument("--include-marketplaces", action="store_true")
     p_sk_search.add_argument("--limit", type=int, default=20)
     p_sk.set_defaults(func=cmd_skills)
+
+    # Worktree cleanup
+    p_wt = sub.add_parser("worktrees", help="List or remove finished Relay worktrees.")
+    wt_sub = p_wt.add_subparsers(dest="worktrees_action", required=True)
+    wt_sub.add_parser("list", help="List registered Relay cache worktrees.")
+    wt_remove = wt_sub.add_parser("remove", help="Remove selected worktrees of finished runs.")
+    wt_remove.add_argument("paths", nargs="+")
+    wt_remove.add_argument("--force-dirty", action="store_true", help="Confirm removal of local changes.")
+    p_wt.set_defaults(func=cmd_worktrees)
 
     # cooldowns
     p_cd = sub.add_parser("cooldowns", help="Inspect or clear local provider cooldowns.")

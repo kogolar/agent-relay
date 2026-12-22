@@ -294,6 +294,8 @@ Relay runs the trusted check in a clean worktree at the snapshot. Only a passing
 
 Relay removes temporary refs under `refs/relay/workflows/<workflow_id>/<job_id>` at the end of the run, including after errors. Worktree heads retain their commits. Unreachable objects can remain until Git cleans them up. Integrate only the last worktree in a chain. See the [snapshot rules and skip reasons](skills/agent-relay/SKILL.md#start-a-step-from-verified-code).
 
+Use `worktrees list` to inspect the cache. Use `worktrees remove <path>` to remove a selected finished worktree. Accept or reject pending reviews first. If the tree has local changes, add `--force-dirty` only after you confirm that you can discard them. Cleanup can make a workflow snapshot unavailable. See the [cleanup rules](skills/agent-relay/GUIDE.md#remove-finished-worktrees).
+
 </details>
 
 ### Handoff packets

@@ -824,6 +824,16 @@ From runner 1.8.0, a step with `base_from` also gets a block of **runner-checked
 
 The results block then has a heading that says that the reports are not checked. The facts block has at most 3,000 characters. With more changed files, the runner shows as many as fit and says how many it left out. The dry run shows `facts_limit_chars`. The step record shows `facts_chars` and `unmentioned_files`. The warnings come from a text match, so treat them as hints: a file name that two files share can hide one of them, and a report that describes a file in other words gives a warning.
 
+### Remove finished worktrees
+
+Use `python3 "$RUNNER" worktrees list` to list registered Relay cache worktrees. Each row gives the path, associated job, status, age in seconds and other associated jobs if present. A tree with no known job has a null job ID and status.
+
+Use `python3 "$RUNNER" worktrees remove <path-or-basename>` to select one or more trees. Relay uses Git to remove only registered detached trees with finished foreground jobs from its cache. It refuses active jobs, locked trees and jobs awaiting acceptance. It also refuses trees with no proven owner or unreadable job records. The `--force-dirty` flag confirms removal of tracked, untracked and ignored local changes.
+
+Stop all old runner installations and any detached sessions that use the selected trees before cleanup. Older runners do not record all tree allocations or take the workspace lock for all read-only workers. Relay lists trees of unknown ownership for inspection. It leaves background-managed trees for their provider, even after the session stops.
+
+Relay preserves job records and does not remove other trees automatically. A snapshot commit can become unreachable after removal. Keep the worktrees you need for integration or workflow restart.
+
 ## Where Relay keeps data
 
 ### The cache
@@ -838,6 +848,7 @@ All Relay data is in one folder on your computer. The default is `~/.cache/agy-o
 | `cooldowns.json` | The providers on cooldown. |
 | `handoffs/` | Handoff packets. They can contain prompts and diffs. Read them before you share them. |
 | `worktrees/` | The Git worktrees that Relay made. Keep the active worktrees when you clean the cache. |
+| `background-worktrees/` | Markers for detached background sessions that use a cache worktree. |
 | `metrics/` | The usage records. |
 | `benchmarks/` | The model comparison reports. |
 | `format.json` | The cache format. An older runner stops if the format is newer than it supports. |
@@ -871,6 +882,7 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `handoff` | Continues a stopped job from a handoff packet with another provider. |
 | `parallel` | Runs many jobs, with optional dependencies. |
 | `jobs`, `status`, `watch`, `explain` | Show jobs. |
+| `worktrees list`, `worktrees remove` | List cache worktrees or remove explicitly selected finished worktrees. |
 | `cancel`, `accept`, `reject` | Change the state of a job. |
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |
