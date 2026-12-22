@@ -1075,8 +1075,9 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 _, err = self.run_steps(specs, "--dry-run", jobs={"max_attempts": value}, expected=2)
                 self.assertIn("max_attempts", err)
         producer = [{"id": "a", **check}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
-        _, err = self.run_steps(producer, "--dry-run", jobs={"max_attempts": {"a": 2}}, expected=2)
-        self.assertIn("max_attempts", err)
+        report, _ = self.run_steps(producer, "--dry-run", jobs={"max_attempts": {"a": 2}})
+        self.assertEqual(report["jobs"][0]["max_attempts"], 2)
+        self.assertTrue(report["jobs"][0]["produces_result"])
         report, _ = self.run_steps(specs, "--dry-run", jobs={"max_attempts": {"a": 3}})
         self.assertEqual(report["max_attempts"], {"a": 3})
         self.assertEqual([job["max_attempts"] for job in report["jobs"]], [3, 1])
@@ -1110,6 +1111,56 @@ class WorkflowTests(test_execution.ExecutionFixture):
         second = json.loads(calls.read_text().splitlines()[1])[-1]
         self.assertIn("Correct the failure.", second)
         self.assertTrue(second.startswith("a\n"), second)
+
+    def test_producer_retry_passes_only_the_final_result_to_consumer(self) -> None:
+        for resume in (False, True):
+            with self.subTest(resume=resume):
+                calls = self.counting_worker(session=resume)
+                calls.unlink(missing_ok=True)
+                worker = self.repo.parent / "claude"
+                answer = test_execution.ProducerResultTests.RESULT
+                worker.write_text(worker.read_text().replace(
+                    "print(json.dumps", f"if '--json-schema' in sys.argv:\n"
+                    f"    reply['structured_output'] = dict({answer!r}, decisions=[f'producer-attempt-{{runs}}'])\n"
+                    "print(json.dumps"))
+                specs = [{"id": "a", "worktree": f"producer-{resume}", "verify": PASS_SECOND},
+                         {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+                out = self.repo.parent / f"producer-retry-{resume}"
+                report, _ = self.run_steps(specs, "--out-dir", str(out), jobs={"max_attempts": {"a": 2}})
+                source, consumer = report["jobs"]
+                self.assertEqual((source["ok"], source["verified"], source["result_status"]), (True, True, "valid"))
+                self.assertEqual(oj.load_job(source["job_id"])["result_status"], "valid")
+                self.assertEqual(len(source["attempts"]), 2)
+                self.assertTrue(consumer["ok"])
+                first, second, third = [json.loads(line) for line in calls.read_text().splitlines()]
+                for argv in (first, second):
+                    self.assertIn("--json-schema", argv)
+                    self.assertIn(PRODUCER_INSTRUCTION, argv[-1])
+                self.assertEqual("--resume" in second, resume)
+                self.assertIn("Correct the failure.", second[-1])
+                self.assertIn("producer-attempt-2", third[-1])
+                self.assertNotIn("producer-attempt-1", third[-1])
+                stream = Path(source["stdout_file"]).read_text()
+                self.assertIn("producer-attempt-2", stream)
+                self.assertNotIn("producer-attempt-1", stream)
+                self.assertNotIn("producer-attempt-", json.dumps(report))
+
+    def test_producer_retry_does_not_reuse_result_when_final_result_is_missing(self) -> None:
+        calls = self.counting_worker()
+        worker = self.repo.parent / "claude"
+        answer = dict(test_execution.ProducerResultTests.RESULT, decisions=["first-answer"])
+        worker.write_text(worker.read_text().replace(
+            "print(json.dumps", f"if runs == 1: reply['structured_output'] = {answer!r}\nprint(json.dumps"))
+        specs = [{"id": "a", "worktree": "producer", "verify": PASS_SECOND},
+                 {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        out = self.repo.parent / "producer-retry"
+        report, _ = self.run_steps(specs, "--out-dir", str(out), jobs={"max_attempts": {"a": 2}}, expected=1)
+        source, consumer = report["jobs"]
+        self.assertNotEqual(source["result_status"], "valid")
+        self.assertEqual(len(source["attempts"]), 2)
+        self.assertIn(consumer["stop_reason"], ("result_missing", "result_invalid"))
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        self.assertNotIn("first-answer", Path(source["stdout_file"]).read_text())
 
     def test_retry_timeout_clears_previous_snapshot_and_check(self) -> None:
         self.counting_worker()

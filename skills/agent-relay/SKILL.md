@@ -112,7 +112,7 @@ A step that the runner skips has status `skipped`. Check its reason.
 
 You cannot recover or retry a skipped step. Run the workflow again.
 
-A step in `"max_attempts": {"<step>": 2}` (1 to 3, runner 1.10.0 or newer) retries after a check exit code 1. Only use it for approved retries. The step needs `verify` and cannot be a `results_from` source. A retry uses the same model in the same tree. It stops with `repeated_failure`, `provider_stopped`, `cancelled` or a budget reason. Check `attempts` in the row.
+A step in `"max_attempts": {"<step>": 2}` (1 to 3, runner 1.10.0 or newer) retries after a check exit code 1. Only use it for approved retries. The step needs `verify`. A `results_from` source can retry and gives a new result on each attempt. A retry uses the same model in the same tree. It stops with `repeated_failure`, `provider_stopped`, `cancelled` or a budget reason. Check `attempts` in the row.
 
 ## Supervise a job
 

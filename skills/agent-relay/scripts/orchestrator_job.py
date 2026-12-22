@@ -1550,6 +1550,7 @@ def execute_single_run(
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     if result_sink is not None:
+        # A retry must never reuse the previous attempt’s answer or streams.
         result_sink.clear()
     enforce_not_nested_worker(allow_nested=allow_nested)
     prov = validate_provider(provider)
@@ -1627,6 +1628,7 @@ def execute_single_run(
             include_default_guardrails=include_default_guardrails,
         )
         if result_schema:
+            # A resumed producer must also return a complete schema result.
             final_prompt = f"{final_prompt}\n\n{PRODUCER_INSTRUCTION}"
             json_schema = json.dumps(RESULT_SCHEMA)
 
@@ -2309,7 +2311,6 @@ def parse_max_attempts(value: object, specs: list[dict[str, Any]], graph: dict[s
     if not isinstance(value, dict) or not value:
         raise ValueError(f"max_attempts must be an object that maps step IDs to 1 to {MAX_STEP_ATTEMPTS}.")
     spec_of = dict(zip(graph, specs))
-    producing = producers(result_sources(specs, graph))
     for step, count in value.items():
         if step not in graph:
             raise ValueError(f"max_attempts names an unknown step: {step}.")
@@ -2317,8 +2318,6 @@ def parse_max_attempts(value: object, specs: list[dict[str, Any]], graph: dict[s
             raise ValueError(f"max_attempts of {step} must be 1 to {MAX_STEP_ATTEMPTS}.")
         if "verify" not in spec_of[step]:
             raise ValueError(f"max_attempts of {step} needs verify, because only a failed check starts a retry.")
-        if step in producing:
-            raise ValueError(f"max_attempts of {step} is not supported, because other steps read its result.")
     return dict(value)
 
 
