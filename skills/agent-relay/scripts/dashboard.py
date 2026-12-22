@@ -23,7 +23,8 @@ from performance import recent_jobs
 
 def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = False,
              selected: str | None = None) -> dict[str, Any]:
-    jobs = recent_jobs()
+    skipped_records: list[str] = []
+    jobs = recent_jobs(skipped_records=skipped_records)
     if live:
         jobs.sort(key=lambda job: job["status"] not in ACTIVE)
     counts: Counter[str] = Counter()
@@ -45,7 +46,8 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
     stamp = now.strftime("%Y-%m-%d %H:%M:%S UTC" if live else "%Y-%m-%d %H:%M UTC")
     view = {"stamp": stamp, "total": len(jobs),
             "counts": {name: counts[name] for name in ("Active", "For review", "Accepted", "Stopped")},
-            "providers": dict(providers), "cooldowns": sorted(cooldowns), "rows": rows[:limit]}
+            "providers": dict(providers), "cooldowns": sorted(cooldowns), "rows": rows[:limit],
+            "skipped_records": skipped_records}
     if live:
         view["page_size"] = limit
         view["history"] = [
@@ -134,6 +136,8 @@ def terminal(view: dict[str, Any]) -> str:
              "   ".join(f"{label} {count}" for label, count in view["counts"].items()),
              "Providers on cooldown    " + (", ".join(view["cooldowns"]) or "none"),
              f"Recent jobs    {len(view['rows'])} of {view['total']}"]
+    if view.get("skipped_records"):
+        lines.append("Warning: Skipped unreadable or invalid job records: " + ", ".join(view["skipped_records"]))
     rows = [HEADERS, *view["rows"]]
     widths = [max(len(value) for value in column) for column in zip(*rows)]
     for row in rows:
@@ -191,7 +195,11 @@ def html_report(view: dict[str, Any]) -> str:
                 content = escape(value)
             cells.append(f'<td data-label="{label}">{content}</td>')
         body.append("<tr>" + "".join(cells) + "</tr>")
+    skipped = view.get("skipped_records", [])
+    warning = ('<p role="status">Warning: Skipped unreadable or invalid job records: '
+               + escape(", ".join(skipped)) + "</p>") if skipped else ""
     values = {
+        "WARNING": warning,
         "STAMP": escape(view["stamp"]), "TOTAL": str(view["total"]), "SHOWN": str(len(body)),
         "CARDS": cards, "PROVIDERS": providers, "COOLDOWNS": cooldowns,
         "HEADERS": "".join(f'<th scope="col">{label}</th>' for label in HEADERS), "ROWS": "".join(body),

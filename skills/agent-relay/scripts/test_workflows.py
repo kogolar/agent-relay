@@ -2366,6 +2366,44 @@ class WorkflowTests(test_execution.ExecutionFixture):
             self.assertNotIn("workflow_id", entry)
             self.assertNotIn("step_id", entry)
 
+    def test_jobs_and_dashboards_skip_damaged_records(self) -> None:
+        good = Job(task="coding", model="healthy")
+        good.update("completed")
+        bad = []
+        for field, value in (("status", []), ("started_at", 5), ("status", None)):
+            job = Job(task="fixture-private-text")
+            job.update("completed")
+            job.data[field] = value
+            job.path.write_text(json.dumps(job.data))
+            bad.append(job.path)
+        invalid = good.path.parent / ("a" * 32 + ".json")
+        invalid.write_text("invalid JSON fixture-private-text")
+        bad.append(invalid)
+        unreadable = good.path.parent / ("b" * 32 + ".json")
+        unreadable.mkdir()
+        bad.append(unreadable)
+
+        for path in bad:
+            with self.assertRaises((ValueError, OSError)):
+                oj.load_job(path.stem)
+        jobs, warnings = self.cli_with_stderr("jobs")
+        self.assertEqual([job["job_id"] for job in jobs], [good.key])
+        view = dashboard.snapshot(10, {})
+        terminal = dashboard.terminal(view)
+        html = dashboard.html_report(view)
+        live = dashboard.snapshot(10, {}, live=True)
+        self.assertEqual(live["skipped_records"], sorted(path.name for path in bad))
+        records = dashboard.records(dict)
+        self.assertEqual(records["skipped_records"], live["skipped_records"])
+        self.assertNotIn("performance", records["errors"])
+        for output in (warnings, terminal, html, json.dumps(live), json.dumps(records)):
+            self.assertNotIn("fixture-private-text", output)
+            for path in bad:
+                self.assertEqual(output.count(path.name), 1)
+        for output in (terminal, html, json.dumps(live)):
+            self.assertIn(good.key, output)
+        self.assertEqual(view["total"], 1)
+
     def test_dashboards_survive_hand_edited_field_types(self) -> None:
         job = Job(task=["coding"], model=3, effort=None, workflow_id=12345678, step_id=7,
                   depends_on="Read<A>", result_status={}, base_commit=1, input_commit=[], snapshot_commit=False,

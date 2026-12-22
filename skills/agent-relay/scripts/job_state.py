@@ -45,15 +45,23 @@ def lock(path: Path) -> Iterator[None]:
         yield
 
 
+def read_job_record(path: Path, key: str) -> dict[str, Any]:
+    if path.is_symlink():
+        raise ValueError("Invalid job record.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key
+            or not isinstance(data.get("status"), str) or not isinstance(data.get("started_at"), str)):
+        raise ValueError("Invalid job record.")
+    return data
+
+
 def load_job(key: str) -> dict[str, Any]:
     path = job_path(key)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key:
-        raise ValueError("Invalid job record.")
+    data = read_job_record(path, key)
     if data["status"] in ACTIVE:
         try:
             with lock(path.with_suffix(".lock")):
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_job_record(path, key)
                 if data["status"] in ACTIVE:
                     data.update(status="interrupted", updated_at=datetime.now(timezone.utc).isoformat())
                     record_activity(data)

@@ -312,6 +312,7 @@ summary:hover{color:var(--accent)}
  </div>
  <div id="jobs-view">
   <p id="job-feedback" role="status"></p>
+  <p id="job-record-warning" role="status" hidden></p>
   <div class="totals" aria-label="Filter jobs by status">
    <button class="total" type="button" data-group="all" aria-pressed="true"><span class="total-label">All jobs</span><strong>–</strong><span class="total-hint">Every job in this cache</span></button>
    <button class="total" type="button" data-group="active" aria-pressed="false"><span class="total-label">Active</span><strong>–</strong><span class="total-hint">Planned, running, or verifying</span></button>
@@ -944,6 +945,11 @@ async function refreshJobs() {
   const next = await request('/api/dashboard' + query, requestState.signal);
   if (pollRequest !== requestState) return;
   dashboard = next;
+  const warning = byId('job-record-warning');
+  const skipped = next.skipped_records || [];
+  warning.hidden = !skipped.length;
+  const message = skipped.length ? 'Warning: Skipped unreadable or invalid job records: ' + skipped.join(', ') : '';
+  if (warning.textContent !== message) warning.textContent = message;
   if (!selected && next.detail) selected = next.detail.job_id;
   drawJobs();
   drawDetail(next.detail);
@@ -1030,7 +1036,10 @@ async function refreshRecords() {
  try {
   const data = await request('/api/records');
   byId('record-cache').textContent = data.cache;
-  message.textContent = data.errors.length ? 'Could not load: ' + data.errors.map(label).join(', ') + '.' : '';
+  const errors = data.errors.length ? 'Could not load: ' + data.errors.map(label).join(', ') + '.' : '';
+  const skipped = data.skipped_records || [];
+  const warning = skipped.length ? 'Warning: Skipped unreadable or invalid job records: ' + skipped.join(', ') : '';
+  message.textContent = [errors, warning].filter(Boolean).join(' ');
   const sections = [
    ['Cache inventory',recordTable(data.inventory,['kind','folder','count','names']),true],
    ['Recorded usage',recordTable(data.usage,['task_type','model','effort','attempts','retries','worker_failures','verified',
