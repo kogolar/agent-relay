@@ -170,6 +170,9 @@ def remove_worktrees(values: list[str], *, force_dirty: bool) -> list[str]:
                 raise ValueError("Background-managed worktrees must be handled through the provider.")
             origin = original_repository(tree, rows)
             dirty = bool(git(tree, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored=matching"))
+            # Git status and worktree removal can overlook changes hidden by index flags.
+            flags = git(tree, "ls-files", "-v", "-z").split(b"\0")
+            dirty = dirty or any(row[:1].islower() or row[:1] == b"S" for row in flags)
             if dirty and not force_dirty:
                 raise ValueError("The selected worktree has local changes. Use --force-dirty to confirm removal.")
             selected.append((tree, origin, dirty))

@@ -121,3 +121,14 @@ class WorktreeLifecycleTests(ExecutionFixture):
         self.assertTrue(all(row['job_id'] == record['job_id'] for row in checks))
         self.cli('accept', record['job_id'])
         self.cli('worktrees', 'remove', *(row['path'] for row in checks))
+
+    def test_hidden_tracked_changes_require_confirmation(self):
+        for flag in ('--assume-unchanged', '--skip-worktree'):
+            with self.subTest(flag=flag):
+                tree, _ = self.tree()
+                self.git('-C', str(tree), 'update-index', flag, 'app.py')
+                (tree / 'app.py').write_text('hidden local change')
+                self.cli('worktrees', 'remove', str(tree), expected=2)
+                self.assertEqual((tree / 'app.py').read_text(), 'hidden local change')
+                self.cli('worktrees', 'remove', str(tree), '--force-dirty')
+                self.assertFalse(tree.exists())
