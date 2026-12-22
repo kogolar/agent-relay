@@ -2307,7 +2307,7 @@ def parse_approvals(value: object, graph: dict[str, list[str]]) -> tuple[str, ..
 
 
 def parse_max_attempts(value: object, specs: list[dict[str, Any]], graph: dict[str, list[str]]) -> dict[str, int]:
-    """Attempts per step. Only a failed check of the step itself starts another attempt."""
+    """Attempts per step after a failed own or upstream check."""
     if not isinstance(value, dict) or not value:
         raise ValueError(f"max_attempts must be an object that maps step IDs to 1 to {MAX_STEP_ATTEMPTS}.")
     spec_of = dict(zip(graph, specs))
@@ -2830,12 +2830,13 @@ class WorkflowRun:
             fingerprint = None
         return reason, fingerprint, note
 
-    def verify_upstream(self, job: Job, entry: dict[str, Any], checks: list[tuple[str, list[str], int | None]]) -> str | None:
+    def verify_upstream(self, job: Job, entry: dict[str, Any],
+                        checks: list[tuple[str, list[str], int | None]]) -> tuple[str | None, str | None, str]:
         """Rerun the checks of the earlier base_from steps in the tree of this step's own check, root first."""
         tree = Path(entry["check_cwd"])
         record = job.data["attempts"][-1]
         ran: list[dict[str, Any]] = []
-        reason = None
+        reason, fingerprint, note = None, None, ""
         try:
             for step, argv, timeout in checks:
                 # Not verify_in_tree: it would replace the result of the step's own check in the record.
@@ -2848,10 +2849,15 @@ class WorkflowRun:
                         self.check_streams[f"{job.key}:upstream"] = {"stdout": str(check.get("stdout") or ""),
                                                                 "stderr": str(check.get("stderr") or "")}
                     entry.update(cancelled=check.get("cancelled", False), timed_out=check.get("timed_out", False))
-                    reason = check_failure(check)[0]
-                    # A deleted module is a real regression here, not a setup error of this step.
-                    if reason in ("verification_failed", "verification_setup"):
+                    reason, fingerprint, note = check_failure(check)
+                    if reason == "verification_failed":
                         reason = "upstream_check_failed"
+                        note = f"Earlier check for step {step} failed. {note}"
+                        # Identical output from another check is a different failure.
+                        if fingerprint is not None and (check["stdout"].strip() or check["stderr"].strip()):
+                            fingerprint = f"upstream:{step}:{fingerprint}"
+                        else:
+                            fingerprint = None
                     break
         except (OSError, RuntimeError, subprocess.SubprocessError):
             entry["runner_error"] = "Could not run an earlier check. Check the command and working directory."
@@ -2859,7 +2865,7 @@ class WorkflowRun:
         job.data["upstream_checks"] = entry["upstream_checks"] = ran
         if reason:
             record["verified"] = False
-        return reason
+        return reason, fingerprint, note
 
     def base_facts(self, plan: dict[str, Any]) -> BaseFacts:
         """Read the facts from Git and the source's job record, never from the source's answer."""
@@ -2987,12 +2993,12 @@ class WorkflowRun:
                 if reason is None:
                     job.update("verifying", phase="verification")
                     reason, fingerprint, note = self.verify_step(job, entry, plan["verify"], plan["timeout"])
+                    if reason is None and plan["upstream_verify"]:
+                        reason, fingerprint, note = self.verify_upstream(job, entry, plan["upstream_verify"])
                     if fingerprint is not None:
                         if fingerprint in seen:
                             reason = "repeated_failure"
                         seen.add(fingerprint)
-                    if reason is None and plan["upstream_verify"]:
-                        reason = self.verify_upstream(job, entry, plan["upstream_verify"])
                     if reason:
                         entry.update(ok=False, failure_stage="verification")
                         if "outcome" in entry:
@@ -3000,7 +3006,7 @@ class WorkflowRun:
                 record["failure"] = reason
                 job.data.update(verification_expected=True, verified=record["verified"])
                 entry.update(verification_expected=True, verified=record["verified"])
-            if reason != "verification_failed" or len(attempts) >= plan["max_attempts"]:
+            if reason not in ("verification_failed", "upstream_check_failed") or len(attempts) >= plan["max_attempts"]:
                 break
             stop = (job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
                     or budget_stop(attempts, limits))
@@ -3012,10 +3018,11 @@ class WorkflowRun:
             prompt = retry_instruction(note) if resume else first_prompt + "\n" + retry_instruction(note)
             if limits:
                 budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
-            for field in ("snapshot_commit", "check_cwd"):
+            for field in ("snapshot_commit", "check_cwd", "upstream_checks"):
                 job.data.pop(field, None)
                 entry.pop(field, None)
             self.check_streams.pop(job.key, None)
+            self.check_streams.pop(f"{job.key}:upstream", None)
             if "path_guard" in plan:
                 job.data["path_guard"] = dict(plan["path_guard"])
             job.update("retry_pending", phase="worker", attempts=attempts)

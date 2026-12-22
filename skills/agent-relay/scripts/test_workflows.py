@@ -975,6 +975,99 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual([(c["step"], c["passed"]) for c in b["upstream_checks"]], [("A", True)])
         self.assertEqual(counter.read_text().splitlines(), ["check", "check"])
 
+    def test_upstream_failure_retries_and_uses_passing_snapshot(self) -> None:
+        calls = self.counting_worker(session=True)
+        counter = "len(Path('count.txt').read_text().splitlines())"
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 f"n = {counter}; print('FAIL: test_original PRIVATE_LOG') if n == 2 else None; "
+                 "sys.exit(1 if n == 2 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]},
+                 {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
+                  "verify": [sys.executable, "-c", "import sys; from pathlib import Path; "
+                             f"sys.exit(0 if {counter} == 4 else 1)"]}]
+        out = self.repo.parent / "out"
+        report, _ = self.run_steps(specs, "--out-dir", str(out),
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+        _, b, c = report["jobs"]
+        self.assertTrue(b["ok"])
+        self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", None])
+        self.assertEqual([(check["step"], check["passed"]) for check in b["upstream_checks"]], [("A", True)])
+        self.assertEqual(oj.load_job(b["job_id"])["upstream_checks"], b["upstream_checks"])
+        self.assertFalse(any(out.glob("02_*.upstream_check.*")))
+        self.assertTrue(c["ok"])
+        self.assertEqual(oj.load_job(c["job_id"])["input_commit"], b["snapshot_commit"])
+        retry = json.loads(calls.read_text().splitlines()[2])[-1]
+        self.assertIn("step A", retry)
+        self.assertIn("test_original", retry)
+        self.assertNotIn("PRIVATE_LOG", retry)
+
+    def test_repeated_upstream_failure_stops_retry(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "n = len(Path('count.txt').read_text().splitlines()); "
+                 "print('FAIL: test_original'); sys.exit(1 if n > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("repeated_failure", 2))
+        self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", "repeated_failure"])
+
+    def test_own_and_upstream_failures_with_equal_output_are_distinct(self) -> None:
+        self.counting_worker()
+        check = "import sys; from pathlib import Path; n = len(Path('count.txt').read_text().splitlines()); "
+        command = [sys.executable, "-c"]
+        specs = [{"id": "A", "worktree": "first", "verify": command + [
+                    check + "print('same'); sys.exit(1 if n == 3 else 0)"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": command + [check + "print('same'); sys.exit(1 if n == 2 else 0)"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}})
+        b = report["jobs"][1]
+        self.assertEqual([a["failure"] for a in b["attempts"]],
+                         ["verification_failed", "upstream_check_failed", None])
+
+    def test_retry_clears_earlier_checks_when_own_check_fails(self) -> None:
+        self.counting_worker()
+        check = "import sys; from pathlib import Path; n = len(Path('count.txt').read_text().splitlines()); "
+        command = [sys.executable, "-c"]
+        specs = [{"id": "A", "worktree": "first", "verify": command + [
+                    check + "print('upstream failure'); sys.exit(1 if n == 2 else 0)"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": command + [check + "sys.exit(1 if n == 3 else 0)"]}]
+        out = self.repo.parent / "out"
+        report, _ = self.run_steps(specs, "--out-dir", str(out),
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual(b["stop_reason"], "verification_failed")
+        self.assertNotIn("upstream_checks", b)
+        self.assertNotIn("upstream_checks", oj.load_job(b["job_id"]))
+        self.assertFalse(any(out.glob("02_*.upstream_check.*")))
+
+    def test_empty_upstream_failure_output_does_not_stop_retries(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "sys.exit(1 if len(Path('count.txt').read_text().splitlines()) > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("upstream_check_failed", 3))
+
+    def test_upstream_setup_failure_does_not_retry(self) -> None:
+        self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "sys.exit(2 if len(Path('count.txt').read_text().splitlines()) > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 3}}, expected=1)
+        b = report["jobs"][1]
+        self.assertEqual((b["stop_reason"], len(b["attempts"])), ("verification_setup", 1))
+
     def test_recheck_upstream_stops_a_step_that_breaks_an_earlier_check(self) -> None:
         out = self.repo.parent / "out"
         report, _ = self.run_steps(self.regression_steps(), "--out-dir", str(out),

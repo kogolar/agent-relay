@@ -1,4 +1,4 @@
-# ADR-0026 Retry a workflow step when its own check fails
+# ADR-0026 Retry a workflow step when a verification check fails
 
 - **Date** 2026-12-20
 - **Status** Proposed
@@ -15,16 +15,15 @@
 
 1. **Field.** A new jobs-object map `"max_attempts": {"<step>": 1 to 3}`. A step that is not listed has one attempt.
 2. **Conditions.** The step must have `verify`. A step whose result other steps read (`results_from` source) can use the field (#48).
-3. **Trigger.** Only `verification_failed` from the step's own check starts another attempt. `upstream_check_failed`, `verification_setup`, `snapshot_rejected` and worker failures stop the step.
+3. **Trigger.** A failed check can start another attempt. This applies to `verification_failed` from the step's own check and `upstream_check_failed` from an earlier step's check (#49). The retry note names the earlier step and includes only the recognized test names or diagnostic codes. `verification_setup`, `snapshot_rejected` and worker failures stop the step. The runner does not infer a regression from a setup error.
 4. **Attempt.** The same provider, model and effort. The same tree as the last attempt, with no new worktree. The runner resumes the session when it is resumable and then sends only the retry note, with no skills. Else it sends the original prompt and the note. The note is the same as for `dispatch` (`retry_instruction`). Each producer attempt includes the schema and the instruction for a complete result, also for a resumed session. The result sink holds only the latest attempt’s result.
-5. **Stops.** Before another attempt, the runner stops on cancel (`cancelled`), a tripped provider breaker or a quota error (`provider_stopped`), the same failure output as before (`repeated_failure`), or the step's `max_budget_usd` (`budget_exceeded`, or `usage_unknown` when the cost is not known).
+5. **Stops.** Before another attempt, the runner stops on cancel (`cancelled`), a tripped provider breaker or a quota error (`provider_stopped`), the same failure output from the same check as before (`repeated_failure`), or the step's `max_budget_usd` (`budget_exceeded`, or `usage_unknown` when the cost is not known).
 6. **Record.** Between attempts the status is `retry_pending`. The record and the row keep all attempts in `attempts`. The approval wait is not repeated. A `base_from` producer gets a new snapshot for each attempt, so its consumers start from the attempt that passed.
 
 ## Alternatives rejected
 
 - *A field on each step.* An older runner would ignore it without an error and run the step once.
 - *Model escalation, as `dispatch` does.* The workflow author pins the step's model. A change of model is a separate decision.
-- *Retry on `upstream_check_failed`.* Useful, but the note must name the earlier check. Left for later.
 
 ## Why
 
@@ -37,4 +36,4 @@ The same rules as `dispatch` keep one model of retries for users and for the cod
 - A step without a worktree holds the workspace for all its attempts.
 - Each check of a `base_from` producer creates a check tree. A retried producer leaves one more tree for each attempt.
 - `max_attempts` needs runner 1.10.0 or newer.
-- Follow-ups: retry on `upstream_check_failed` and model escalation.
+- Follow-up: model escalation.
