@@ -931,6 +931,96 @@ class WorkflowTests(test_execution.ExecutionFixture):
         report, _ = self.run_steps(gated, "--dry-run", "--strict-gates")
         self.assertEqual(report["strict_gates"], {"enabled": True, "source": "flag"})
 
+    def test_restart_reuses_verified_chain_and_preserves_original_base(self) -> None:
+        calls = self.counting_worker()
+        marker = self.repo.parent / "resume-pass"
+        steps = [{"id": "A", "worktree": "first", "verify": ["true"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A", "verify": ["true"]},
+                 {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
+                  "verify": [sys.executable, "-c", "import sys; from pathlib import Path; sys.exit(not Path(sys.argv[1]).exists())", str(marker)]}]
+        original, _ = self.run_steps(steps, expected=1)
+        old = [oj.load_job(row["job_id"]) for row in original["jobs"]]
+        self.assertEqual(len(calls.read_text().splitlines()), 3)
+        resumed, _ = self.run_steps(steps, "--resume-from", original["workflow_id"], expected=1)
+        self.assertEqual(len(calls.read_text().splitlines()), 4)
+        marker.touch()
+        self.advance_head()
+        final, _ = self.run_steps(steps, "--resume-from", resumed["workflow_id"])
+        self.assertEqual(len(calls.read_text().splitlines()), 5)
+        self.assertNotEqual(final["workflow_id"], original["workflow_id"])
+        a, b, c = [oj.load_job(row["job_id"]) for row in final["jobs"]]
+        self.assertEqual(a["reused_from_job"], resumed["jobs"][0]["job_id"])
+        self.assertEqual(b["snapshot_commit"], old[1]["snapshot_commit"])
+        self.assertEqual(c["base_commit"], old[2]["base_commit"])
+        self.assertEqual(c["input_commit"], old[1]["snapshot_commit"])
+        self.assertEqual(c["parent_workflow_id"], resumed["workflow_id"])
+        self.assertEqual(a["attempts"], [])
+        self.assertEqual([oj.load_job(row["job_id"]) for row in original["jobs"]], old)
+        self.assertEqual(subprocess.check_output(["git", "for-each-ref", "refs/relay/workflows/"], cwd=self.repo), b"")
+
+    def test_restart_rejects_missing_snapshot_changed_spec_and_old_manifest(self) -> None:
+        calls = self.counting_worker()
+        steps = [{"id": "A", "worktree": "first", "verify": ["true"]},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": ["false"]}]
+        original, _ = self.run_steps(steps, expected=1)
+        workflow_id = original["workflow_id"]
+        manifests = set((self.cache / "workflows").iterdir())
+        records = set((self.cache / "jobs").glob("*.json"))
+        preview, _ = self.run_steps(steps, "--resume-from", workflow_id, "--dry-run")
+        self.assertEqual(preview["jobs"][0]["reused_from_job"], original["jobs"][0]["job_id"])
+        self.assertEqual(preview["parent_workflow_id"], workflow_id)
+        self.assertEqual(set((self.cache / "workflows").iterdir()), manifests)
+        self.assertEqual(set((self.cache / "jobs").glob("*.json")), records)
+        changed = [steps[0], {**steps[1], "verify": ["true"]}]
+        _, err = self.run_steps(changed, "--resume-from", workflow_id, expected=2)
+        self.assertIn("specification differs", err)
+        a_id = original["jobs"][0]["job_id"]
+        source = oj.load_job(a_id)
+        atomic_json(job_path(a_id), {**source, "snapshot_commit": "f" * 40})
+        _, err = self.run_steps(steps, "--resume-from", workflow_id, expected=2)
+        self.assertIn("commit is unavailable", err)
+        atomic_json(job_path(a_id), source)
+        (self.cache / "workflows" / (workflow_id + ".json")).unlink()
+        _, err = self.run_steps(steps, "--resume-from", workflow_id, expected=2)
+        self.assertIn("No restart manifest", err)
+        self.assertEqual(len(calls.read_text().splitlines()), 2)
+        self.assertEqual(set((self.cache / "jobs").glob("*.json")), records)
+
+    def test_restart_refuses_missing_private_result(self) -> None:
+        steps = self.snapshot_steps()
+        steps[1].update(results_from=["A"], verify=["false"])
+        original, _ = self.run_steps(steps, expected=1)
+        self.assertEqual(original["jobs"][0]["result_status"], "valid")
+        _, err = self.run_steps(steps, "--resume-from", original["workflow_id"], expected=2)
+        self.assertIn("private upstream result", err)
+        self.assertEqual(len(oj.recent_jobs()), 2)
+        manifest = self.cache / "workflows" / (original["workflow_id"] + ".json")
+        self.assertNotIn(test_execution.ProducerResultTests.RESULT["decisions"][0], manifest.read_text())
+
+    def test_restart_runs_failed_and_skipped_steps_with_new_budget(self) -> None:
+        calls = self.counting_worker(replies={step: {"total_cost_usd": 0.4} for step in ("A", "B", "C")})
+        marker = self.repo.parent / "resume-pass"
+        steps = [{"id": "A", "worktree": "first", "verify": ["true"], "max_budget_usd": 0.6},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "import sys; from pathlib import Path; sys.exit(not Path(sys.argv[1]).exists())", str(marker)],
+                  "max_budget_usd": 0.6},
+                 {"id": "C", "worktree": "third", "depends_on": ["B"], "base_from": "B",
+                  "verify": ["true"], "max_budget_usd": 0.6}]
+        options = {"workflow_budget_usd": 1.5}
+        original, _ = self.run_steps(steps, jobs=options, expected=1)
+        self.assertEqual([row["status"] for row in original["jobs"]], ["awaiting_acceptance", "failed", "skipped"])
+        _, err = self.run_steps(steps, "--resume-from", original["workflow_id"],
+                                jobs={"workflow_budget_usd": 2.0}, expected=2)
+        self.assertIn("specification differs", err)
+        marker.touch()
+        resumed, _ = self.run_steps(steps, "--resume-from", original["workflow_id"], jobs=options)
+        self.assertEqual(len(calls.read_text().splitlines()), 4)
+        self.assertEqual(resumed["jobs"][0]["workflow_budget_reservation_usd"], 0)
+        self.assertEqual(resumed["jobs"][0]["workflow_budget_charge_usd"], 0)
+        self.assertEqual(resumed["workflow_budget_charge_usd"], 0.8)
+        self.assertTrue(all(row["ok"] for row in resumed["jobs"]))
+
     def test_existing_array_jobs_file_is_unchanged(self) -> None:
         specs = self.snapshot_steps()
         report = self.parallel(specs, "--compact")

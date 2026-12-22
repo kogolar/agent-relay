@@ -408,7 +408,7 @@ python3 "$RUNNER" reject-step JOB_ID --reason "TEXT"  # Skip a waiting workflow 
 | `timed_out` | Timed out | The attempt or the job ran too long. | Make the task smaller. Make sure that the check ends on its own. |
 | `authentication_required` | Sign-in required | The agent CLI is not signed in. | Sign in to that CLI in a terminal. |
 | `waiting_for_approval` | Waiting for approval | A Claude session waits for a permission. | Approve it with `unblock`. |
-| `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Run the workflow again. You cannot recover or retry a skipped step. |
+| `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Restart an eligible workflow or run it again. The individual recovery commands cannot start a skipped step. |
 
 ### Review the changes
 
@@ -797,6 +797,19 @@ Give `verify` to every step that changes files when a later step depends on it. 
 - **Step time limits:** `timeout` in a step takes precedence over the `parallel --timeout` flag. The limit in seconds applies separately to the worker and its check on each attempt. If neither source sets a value, the worker has no time limit and each check has a limit of 7200 seconds. Earlier checks use the timeout of their own step. The runner has no total step deadline. For example, a step with `timeout: 1800` and `max_attempts: 3` can take about three hours for its workers and own checks alone. Approval waits, setup and earlier checks can add time. Set a timeout if you need a strict limit for the worker and check.
 - **Workflow budget:** set `"workflow_budget_usd": 5` in the jobs object. Give each step a positive `max_budget_usd`, for example `1.5`. The scheduler reserves this amount before it starts a step. It waits for active steps to settle if their reservations use the remaining budget. If the step still cannot reserve, it is skipped with `workflow_budget_reached`. Failed attempts also count. The runner uses reported costs or catalog estimates. If costs are unknown, it charges at least the reservation. This includes an attempted launch that gives an error before the runner can confirm that the worker started. A step skipped before an attempt costs zero. This budget controls which steps start. Actual provider spend can exceed a reservation. The summary and step details show the budget charges. This field needs runner 1.11.0 or newer. Older runners reject it. See [ADR-0031](../../docs/adr/0031-workflow-budget.md).
 - **Version gate for checks and approvals:** `manual_checks`, `approve_before` and `approval_timeout_minutes` need runner 1.9.0 or newer. `max_attempts` needs runner 1.10.0 or newer. Runners 1.10–1.12 only retry the step’s own check on non-producers. Use a runner with the retry enhancements for result producers, earlier check retries and `retry_escalation`. Older runners reject unknown jobs-object fields.
+
+### Restart a workflow
+
+Use the workflow ID from the previous summary and supply the same jobs file and effective settings.
+
+```bash
+python3 "$RUNNER" parallel --resume-from <workflow_id> --jobs-file jobs.json --dry-run
+python3 "$RUNNER" parallel --resume-from <workflow_id> --jobs-file jobs.json
+```
+
+Every step must use a Git worktree. Every reused step needs a verified snapshot that Git can still read. Relay rejects explicit session continuation, a changed specification, an incomplete source workflow, and a successful step without a verified snapshot. If a step that needs to run again requires a private upstream result from a reused step, the restart stops. Relay keeps those results in memory only.
+
+A restart creates a new workflow ID and job records that link to the previous run. Reused steps make no worker calls and consume no new budget. Failed and skipped steps start from the original base or their prerequisite's verified snapshot. They run their checks and wait for any configured approval again. The new run has its own workflow budget. Keep the original jobs file. A workflow from a runner without restart manifests requires a complete new run. Worktree cleanup can eventually make a snapshot unavailable. See [ADR-0038](../../docs/adr/0038-workflow-restart.md).
 
 ### What the next step gets
 

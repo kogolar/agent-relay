@@ -203,7 +203,9 @@ class WorkflowBudget:
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,
              run: Callable[[dict[str, Any], dict[str, dict]], dict[str, Any]],
              on_skip: Callable[[dict[str, Any], str, list[str]], dict[str, Any]],
-             sources: dict[str, list[str]], budget: WorkflowBudget | None = None) -> list[dict[str, Any]]:
+             sources: dict[str, list[str]], budget: WorkflowBudget | None = None,
+             reused: dict[str, dict[str, Any]] | None = None,
+             reuse: Callable[[dict[str, Any], dict[str, Any]], dict[str, Any]] | None = None) -> list[dict[str, Any]]:
     tasks = dict(zip(graph, plans))
     order = TopologicalSorter(graph)
     order.prepare()
@@ -229,6 +231,8 @@ def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: 
                 job = tasks[key].get("job")
                 if job is not None and job.stop_reason() == "cancelled":
                     finish(key, on_skip(tasks[key], "cancelled", []))
+                elif reused is not None and key in reused and reuse is not None and not failed:
+                    finish(key, reuse(tasks[key], reused[key]))
                 elif any(done[dep].get("stop_reason") in ("cancelled", "prerequisite_cancelled") for dep in failed):
                     finish(key, on_skip(tasks[key], "prerequisite_cancelled", failed))
                 elif base and (base in failed or not done[base].get("verified")

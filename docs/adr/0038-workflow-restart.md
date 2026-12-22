@@ -1,7 +1,7 @@
 # ADR-0038 Restart a workflow from verified snapshots
 
 - **Date** 2026-12-22
-- **Status** Proposed. User approval required before implementation (#40).
+- **Status** Accepted. The user approved option 1 on 2026-12-22 (#40).
 - **Related** [ADR-0020](0020-verified-code-inheritance.md), [ADR-0019](0019-workflow-upstream-results.md), [ADR-0031](0031-workflow-budget.md), #39 and #40.
 
 ## Context

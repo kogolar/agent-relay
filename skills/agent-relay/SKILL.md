@@ -110,7 +110,7 @@ A step that the runner skips has status `skipped`. Check its reason.
 | `approval_rejected` | The user rejected the step with `reject-step`. The reason is in `approval`. |
 | `approval_timeout` | Nobody approved or rejected the step before `approval_timeout_minutes`. |
 
-You cannot recover or retry a skipped step. Run the workflow again.
+You cannot recover or retry a skipped step with the individual job commands. Restart an eligible workflow with `parallel --resume-from <workflow_id>` and the same jobs spec and settings, or run it again. Use `--dry-run` first. Every reused step needs a verified Git snapshot. Relay stops if the original base, a snapshot or a necessary private upstream result is unavailable. The restart needs a manifest from a runner that supports this feature.
 
 A step in `"max_attempts": {"<step>": 2}` (1 to 3, runner 1.10.0 or newer) retries after a check exit code 1 from its own check or an earlier check when `recheck_upstream` is on. Setup errors stop the step. Only use it for approved retries. The step needs `verify`. A `results_from` source can retry and gives a new result on each attempt. By default a retry uses the same model in the same tree. Set `"retry_escalation": true` in the jobs object to escalate task-routed steps with no model pin or explicit `resume`. A different model starts a fresh session in the same tree. Keep model pins and provider-specific restrictions. Runners 1.10–1.12 only retry the step’s own check on non-producers. It stops with `repeated_failure`, `provider_stopped`, `cancelled` or a budget reason. Check `attempts` in the row.
 
