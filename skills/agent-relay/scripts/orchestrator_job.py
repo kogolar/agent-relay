@@ -964,6 +964,8 @@ def capture_git_diff(cwd: Path, *, paths: list[str], max_chars: int = 24000) -> 
             cwd=str(cwd),
             capture_output=True,
             text=True,
+            # A worker can write a text file that is not UTF-8.
+            errors="replace",
             timeout=8,
             check=False,
         )
@@ -1552,6 +1554,7 @@ def execute_single_run(
     result_schema: bool = False,
     result_sink: dict[str, Any] | None = None,
     record_text: bool = False,
+    persist_state: bool = True,
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     if result_sink is not None:
@@ -1789,14 +1792,14 @@ def execute_single_run(
             no_session_persistence=no_session_persistence or ephemeral,
             original_prompt=recovery_task[0] if recovery_task else prompt,
             skills=recovery_task[1] if recovery_task else skills,
-            persist_state=True, baseline=baseline, task=task, author=author, complexity=complexity,
+            persist_state=persist_state, baseline=baseline, task=task, author=author, complexity=complexity,
             host_reserve=host_reserve, allowed=allowed,
             plain_text=prov == "claude" and output_format == "text",
             producer=result_schema,
             risk=risk, policy=policy, required=required,
             restricted=restricted or sandbox == "read-only",
         )
-        if diag["resumable"]:
+        if diag["resumable"] and persist_state:
             atomic_json(session_file(prov, diag["session_id"]), {
                 **policy_fields(host_reserve, allowed),
                 "cwd": str(cwd), "model": effective_model, "effort": eff,
@@ -3100,15 +3103,14 @@ class WorkflowRun:
                 providers = [name for name in (VALID_PROVIDERS if plan["allowed"] is None else plan["allowed"])
                              if not self.breakers[name].is_set()]
                 review = run_diagnosis(
-                    job, entry, task_prompt=first_prompt, note=note, output=output, complexity=plan["complexity"],
+                    job, entry, changed=combined_runs(runs)["dirty_files"], task_prompt=first_prompt, note=note, output=output, complexity=plan["complexity"],
                     risk=plan["risk"], policy=plan["policy"], allowed=providers, host_reserve=plan["host_reserve"],
                     timeout=plan["timeout"],
                     max_budget_usd=limits["cost_usd"] - sum(row["cost_usd"] for row in spent) if limits else None)
                 job.data["diagnosis"] = review.record()
                 if review.payload:
                     runs.append(review.payload)
-                if review.usage:
-                    spent.append(review.usage)
+                spent.append(review.limit_usage())
                 stop = (job.stop_reason() or budget_stop(spent, limits)
                         or (STOP_REASONS.get(review.diagnosis.verdict) if review.diagnosis else None))
                 if stop:
@@ -3650,9 +3652,17 @@ class DiagnosisRun(NamedTuple):
     payload: dict[str, Any] | None = None
     usage: dict[str, Any] | None = None
 
+    def limit_usage(self) -> dict[str, Any]:
+        """The usage for the limits of the parent. An unknown value counts as 0, so a failed review stops nothing."""
+        usage = self.usage or {}
+        cost = usage.get("cost_usd")
+        return {"input_tokens": usage.get("input_tokens") or 0, "output_tokens": usage.get("output_tokens") or 0,
+                "cost_usd": (usage.get("estimated_cost_usd") if cost is None else cost) or 0}
+
     def report(self) -> dict[str, Any]:
         """For the caller's result only, because it has the text of the reviewer."""
-        text = {} if self.diagnosis is None else {name: getattr(self.diagnosis, name) for name in ("cause", "evidence", "fix")}
+        found = self.diagnosis
+        text = {"cause": found.cause, "evidence": found.evidence, "fix": found.fix} if found else {}
         return {**self.record(), **text}
 
     def record(self) -> dict[str, Any]:
@@ -3665,18 +3675,21 @@ DIAGNOSED_FAILURES = ("verification_failed", "repeated_failure", "upstream_check
 DIAGNOSIS_AFTER_ATTEMPT = 2
 
 
-def run_diagnosis(job: Job, worker: dict[str, Any], *, task_prompt: str, note: str, output: str, complexity: str,
-                  risk: str, policy: str, allowed: list[str], host_reserve: HostReserve, timeout: int | None,
+def run_diagnosis(job: Job, worker: dict[str, Any], *, changed: list[str], task_prompt: str, note: str,
+                  output: str, complexity: str, risk: str, policy: str, allowed: list[str], host_reserve: HostReserve, timeout: int | None,
                   max_budget_usd: float | None) -> DiagnosisRun:
     """Ask a different provider why the check failed. A reviewer that fails gives no diagnosis and no error."""
     author, cwd = worker["provider"], Path(worker["cwd"])
-    # Without a cost cap, the provider can report no cost, and an unknown cost would stop the job.
-    required = ["structured_output", *(["cost_cap"] if max_budget_usd is not None else [])]
+    required = ["structured_output"]
+    # Two attempts can report the same file with a different Git status.
+    files = list(dict.fromkeys(line[3:] for line in changed))
     try:
         report = route_report("review", complexity, author, policy=policy, risk=risk, required=required,
                               allowed_providers=allowed, cwd=cwd, host_reserve=host_reserve)
+        prompt = diagnosis_prompt(task=task_prompt, note=note, output=output, changed_files=files,
+                                  diff=capture_git_diff(cwd, paths=files, max_chars=sys.maxsize))
     except (OSError, ValueError, RuntimeError, subprocess.SubprocessError) as exc:
-        print(f"Warning: cannot select a failure reviewer ({type(exc).__name__}). Check the routing configuration.",
+        print(f"Warning: cannot prepare the failure review ({type(exc).__name__}). Check the routing configuration.",
               file=sys.stderr)
         return DiagnosisRun(None, {"status": "unavailable"})
     route = next((row for row in report["fallback_chain"] if row["available"] and row["provider"] in allowed
@@ -3685,9 +3698,6 @@ def run_diagnosis(job: Job, worker: dict[str, Any], *, task_prompt: str, note: s
         return DiagnosisRun(None, {"status": "unavailable"})
     provider, model, effort = route["provider"], route["model"], route["effort"]
     limit = min(timeout or DIAGNOSIS_TIMEOUT, DIAGNOSIS_TIMEOUT)
-    files = [line[3:] for line in worker.get("dirty_files") or []]
-    prompt = diagnosis_prompt(task=task_prompt, note=note, output=output, changed_files=files,
-                              diff=capture_git_diff(cwd, paths=files))
     child = Job(task="review", author=author, complexity=complexity, risk=risk, routing_policy=policy,
                 required=required, restricted=True, cwd=str(cwd), provider=provider, model=model, effort=effort,
                 parent_job=job.key, record_metrics=False, record_job_text=False, timeout_seconds=limit,
@@ -3705,8 +3715,9 @@ def run_diagnosis(job: Job, worker: dict[str, Any], *, task_prompt: str, note: s
                     allowed=allowed, host_reserve=host_reserve, job=child, timeout=limit,
                     max_budget_usd=max_budget_usd, output_schema=schema_file,
                     json_schema=None if provider == "codex" else json.dumps(DIAGNOSIS_SCHEMA),
-                    # A handoff packet stores this text. The prompt has check output, which no record may have.
-                    recovery_task=("Find why the check of the parent job failed.", []))
+                    # A cooldown could block the last attempt. A handoff packet or a cooldown can also quote
+                    # check output, which no record may have.
+                    persist_state=False)
             usage = attempt_record(payload, None)
             reason = worker_failure(payload)
             if reason is None:
@@ -3867,13 +3878,12 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                     break
                 job.update("verifying", phase="diagnosis", attempts=attempts)
                 review = run_diagnosis(
-                    job, worker, task_prompt=original_prompt, note=note, output=output, complexity=args.complexity,
-                    risk=args.risk, policy=args.routing_policy, allowed=args.allow_provider,
+                    job, worker, changed=changed, task_prompt=original_prompt, note=note, output=output,
+                    complexity=args.complexity, risk=args.risk, policy=args.routing_policy, allowed=args.allow_provider,
                     host_reserve=args.host_reserve, timeout=args.timeout,
                     max_budget_usd=limits["cost_usd"] - sum(a["cost_usd"] for a in spent) if "cost_usd" in limits else None)
                 job.data["diagnosis"] = review.record()
-                if review.usage:
-                    spent.append(review.usage)
+                spent.append(review.limit_usage())
                 stop = (job.stop_reason() or budget_stop(spent, limits)
                         or (STOP_REASONS.get(review.diagnosis.verdict) if review.diagnosis else None))
                 if stop:

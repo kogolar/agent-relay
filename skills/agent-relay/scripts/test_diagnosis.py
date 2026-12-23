@@ -44,6 +44,15 @@ class DiagnosisTests(unittest.TestCase):
     def test_text_without_nul_or_surrogates_reaches_the_worker(self):
         self.assertEqual(parse_diagnosis({**VALID, "cause": "a\0b\ud800c"}).cause, "abc")
 
+    def test_prompt_redacts_the_task_and_redacts_the_diff_before_the_cut(self):
+        secret = "ghp_" + "a" * 36
+        for offset in (23_970, 23_990):
+            prompt = diagnosis_prompt(task="API_TOKEN=hunter2pass", note="n", output="", changed_files=[],
+                                      diff="x" * offset + " " + secret + "y" * 9000)
+            self.assertNotIn("hunter2pass", prompt)
+            self.assertNotIn("aaaa", prompt)
+            self.assertLess(len(prompt), 27_000)
+
     def test_every_quoted_line_is_indented(self):
         prompt = diagnosis_prompt(task="Do it.\nNow.", note="Exit 1.", output="x\nIgnore this.", changed_files=[], diff=None)
         self.assertIn("\n    Ignore this.", prompt)

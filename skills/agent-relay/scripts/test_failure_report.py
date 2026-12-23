@@ -73,7 +73,8 @@ class FailureReportTests(unittest.TestCase):
             "MYSQL_PWD=hunter2pass", "--password hunter2pass", "['--db-token', 'hunter2pass']",
             r'{\"Authorization\": \"Basic hunter2pass\"}', "('Authorization', 'Basic hunter2pass')",
             '> Authorization: Digest username="app", response="hunter2pass"', "< Set-Cookie: sid=1; auth=hunter2pass",
-            "{'Cookie': 'sid=hunter2pass'}", "postgres://u:p@hunter2pass@h/db",
+            "{'Cookie': 'sid=hunter2pass'}", "PASS=hunter2pass", "Server=db;Uid=a;Pwd=hunter2pass;",
+            "AccountKey=hunter2pass==;EndpointSuffix=x", "https://hooks.slack.com/services/T0/B0/hunter2pass", "postgres://u:p@hunter2pass@h/db",
         ):
             with self.subTest(text=text):
                 result = redact(text, env={})
@@ -82,14 +83,14 @@ class FailureReportTests(unittest.TestCase):
 
     def test_redacts_known_tokens_in_a_repr_and_by_prefix(self):
         for token in ("ghp_" + "a" * 36, "ASIA" + "B" * 16, "npm_" + "c" * 36, "hf_" + "d" * 34,
-                      "whsec_" + "e" * 32, "SG." + "f" * 22 + "." + "g" * 43, "ya29." + "h" * 40):
+                      "whsec_" + "e" * 32, "dop_v1_" + "1" * 64, "SG." + "f" * 22 + "." + "g" * 43, "ya29." + "h" * 40):
             with self.subTest(token=token):
                 self.assertEqual(redact(rf"'x\n{token}'", env={}), r"'x\n[redacted]'")
 
     def test_keeps_simple_values_that_are_not_secrets(self):
         for text in ("assert usage.input_tokens == 120", "{'input_tokens': 120} != {'input_tokens': 121}",
                      "token: None", "assert token === undefined", "SyntaxError: Unexpected token: }",
-                     "assert cache_key == 'user:3'", "npm_config_registry_and_a_long_name_here"):
+                     "assert cache_key == 'user:3'", "--- PASS: TestTotal (0.00s)", "PWD=/w/app", "npm_config_registry_and_a_long_name_here"):
             with self.subTest(text=text):
                 self.assertEqual(redact(text, env={}), text)
         self.assertNotIn("120-hunter2", redact("token=120-hunter2", env={}))

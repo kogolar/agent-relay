@@ -164,7 +164,7 @@ With `--diagnose-failures`, Relay asks a different provider for the cause after 
 | The task is not clear (`diagnosis_task_unclear`) | Stops the job. | Write a clearer task, then retry. |
 | The environment is the cause (`diagnosis_environment`) | Stops the job. | Correct the tool or the setup, then retry. |
 
-If no reviewer is available, the job continues without a diagnosis. The result of the command shows the full text in `diagnosis`. The job record keeps only the verdict. With a dollar limit, Relay uses only a reviewer that can limit its cost. See [ADR-0038](../../docs/adr/0038-failure-diagnosis.md).
+If no reviewer is available, the job continues without a diagnosis. The result of the command shows the full text in `diagnosis`. The job record keeps only the verdict. The review counts against your token and dollar limits. Relay uses the estimated cost if the provider reports none, and one review can go past a limit. See [ADR-0038](../../docs/adr/0038-failure-diagnosis.md).
 
 If your test tool uses exit code 1 for setup errors, wrap the tool in a script, or use one attempt only.
 

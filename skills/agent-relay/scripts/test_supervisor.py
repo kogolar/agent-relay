@@ -174,8 +174,8 @@ class SupervisorTests(test_execution.ExecutionFixture):
                 patch.object(oj, "execute_single_run", **run) as execute, redirect_stderr(io.StringIO()):
             parent.update("verifying", provider="claude", model="worker-model", session_id="local")
             result = oj.run_diagnosis(
-                parent, {"provider": "claude", "cwd": str(self.repo), "dirty_files": [" M app.py"]},
-                task_prompt="original-marker", note="Exit 1.", output="output-marker", complexity="standard",
+                parent, {"provider": "claude", "cwd": str(self.repo)},
+                changed=[" M app.py", "?? app.py"], task_prompt="original-marker", note="Exit 1.", output="output-marker", complexity="standard",
                 risk="standard", policy="balanced", allowed=["claude", "codex"], host_reserve=HostReserve(),
                 timeout=None, max_budget_usd=0.5)
             parent.update("failed")
@@ -212,7 +212,7 @@ class SupervisorTests(test_execution.ExecutionFixture):
         self.assertFalse(call.get("resume") or call.get("worktree") or call.get("record_text"))
         for marker in ("original-marker", "Exit 1.", "output-marker", "app.py", "diff-marker"):
             self.assertIn(marker, call["prompt"])
-        self.assertNotIn("output-marker", call["recovery_task"][0])
+        self.assertIs(call["persist_state"], False)
         record = load_job(parent.key)
         self.assertEqual((record["provider"], record["model"], record["session_id"]),
                          ("claude", "worker-model", "local"))
@@ -243,18 +243,10 @@ class SupervisorTests(test_execution.ExecutionFixture):
                 self.assertEqual(result.usage is not None, ran)
                 self.assertNotIn(load_job(result.summary["job_id"])["status"], oj.ACTIVE)
 
-    def test_diagnosis_with_a_dollar_limit_needs_a_cost_cap(self) -> None:
-        with patch.object(oj, "route_report", return_value={"fallback_chain": []}) as route, Job().track() as parent:
-            for budget, required in ((None, ["structured_output"]), (1.0, ["structured_output", "cost_cap"])):
-                oj.run_diagnosis(parent, {"provider": "claude", "cwd": str(self.repo)}, task_prompt="t", note="n",
-                                 output="", complexity="standard", risk="standard", policy="balanced",
-                                 allowed=["codex"], host_reserve=HostReserve(), timeout=None, max_budget_usd=budget)
-                self.assertEqual(route.call_args.kwargs["required"], required)
-
     def test_diagnosis_routing_error_is_unavailable(self) -> None:
         with patch.object(oj, "route_report", side_effect=ValueError("bad")), Job().track() as parent, \
                 redirect_stderr(io.StringIO()):
-            result = oj.run_diagnosis(parent, {"provider": "claude", "cwd": str(self.repo)}, task_prompt="t", note="n",
+            result = oj.run_diagnosis(parent, {"provider": "claude", "cwd": str(self.repo)}, changed=[], task_prompt="t", note="n",
                                       output="", complexity="standard", risk="standard", policy="balanced",
                                       allowed=["codex"], host_reserve=HostReserve(), timeout=None, max_budget_usd=None)
         self.assertEqual(result.summary, {"status": "unavailable"})

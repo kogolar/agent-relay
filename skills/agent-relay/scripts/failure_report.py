@@ -14,8 +14,10 @@ REDACTED = "[redacted]"
 MIN_ENV_SECRET_CHARS = 8
 
 # "_KEY" is a secret name only in upper case, as in a .env file. "cache_key" and "primary_key" are normal code.
-_SECRET_NAME = (r"(?:(?i:secret|token|password|passwd|passphrase|credential|private|api[-_]?key|access[-_]?key"
-                r"|(?:encryption|signing)[-_]?key|[-_](?:pass|pwd)(?![\w-]))|_KEY(?![\w-]))")
+_SECRET_NAME = (r"(?:(?i:secret|token|password|passwd|passphrase|credential|private|api[-_]?key|a(?:ccess|ccount)[-_]?key"
+                r"|(?:encryption|signing)[-_]?key|[-_](?:pass|pwd)(?![\w-]))|_KEY(?![\w-])"
+                # Only with "=": "PASS:" is a test result, and an upper-case PWD is the working directory.
+                r"|(?<![\w-])(?:PASS|[Pp]wd)(?==))")
 _SECRET_ENV_NAME = re.compile(_SECRET_NAME)
 _ANSI_CODE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile("[\0-\x08\x0b-\x1f\x7f\ud800-\udfff]")
@@ -38,10 +40,11 @@ _AUTH_HEADER = re.compile(rf"(?i)(authorization{_CLOSING}{_GAP}[:=,]{_GAP})"
                           rf"(?:{_QUOTED}|(?:bearer|basic|token|digest|apikey|negotiate|aws4-)[^\n]*|\S+)")
 _COOKIE_HEADER = re.compile(rf"(?i)(\b(?:set-)?cookie{_CLOSING}{_GAP}:{_GAP})(?:{_QUOTED}|[^\n]+)")
 _BEARER = re.compile(r"(?i)\b(bearer[ \t]+)[\w.~+/=-]{8,}")
+_SLACK_HOOK = re.compile(r"(hooks\.slack\.com/services/)\S+")
 _URL_LOGIN = re.compile(r"(://)[^\s/?#\"']{1,256}@")
 # In the text of a repr, an escaped newline comes directly before the token.
 _KNOWN_TOKEN = re.compile(r"(?:\b|(?<=\\[nrt]))(?:"
-                          r"(?:sk-|[sr]k_(?:live|test)_|gh[opsur]_|github_pat_|glpat-|xox[abprs]-|whsec_|AKIA|ASIA|AIza)"
+                          r"(?:sk-|[sr]k_(?:live|test)_|gh[opsur]_|github_pat_|glpat-|xox[abprs]-|whsec_|dop_v1_|AKIA|ASIA|AIza)"
                           r"[\w-]{16,}|(?:SG|ya29)\.[\w.-]{16,}|(?:npm|hf)_[A-Za-z0-9]{30,})"
                           r"|(?:(?<![\w-])|(?<=\\[nrt]))eyJ[\w-]+\.[\w-]+\.[\w-]*")
 _SECRET_OPTION = re.compile(rf"(?<![\w-])(--[\w-]{{0,64}}?{_SECRET_NAME}[\w-]{{0,64}}[\"']?,?[ \t]{{1,8}})(?!-)"
@@ -62,7 +65,7 @@ def redact(text: str, env: Mapping[str, str] | None = None) -> str:
     text = _PRIVATE_KEY.sub(REDACTED, text)
     text = _URL_LOGIN.sub(rf"\g<1>{REDACTED}@", text)
     text = _KNOWN_TOKEN.sub(REDACTED, text)
-    for pattern in (_AUTH_HEADER, _COOKIE_HEADER, _BEARER, _SECRET_OPTION, _ASSIGNMENT):
+    for pattern in (_SLACK_HOOK, _AUTH_HEADER, _COOKIE_HEADER, _BEARER, _SECRET_OPTION, _ASSIGNMENT):
         text = pattern.sub(rf"\g<1>{REDACTED}", text)
     return text
 

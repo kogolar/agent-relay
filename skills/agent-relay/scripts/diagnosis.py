@@ -8,6 +8,7 @@ from failure_report import clean_text, redact
 
 TASK_LIMIT = 8000
 FIELD_LIMIT = 1000
+DIFF_LIMIT = 24_000
 # A verdict that is not in this map is "code": the worker can correct it.
 STOP_REASONS = {"test": "diagnosis_test_wrong", "task": "diagnosis_task_unclear",
                 "environment": "diagnosis_environment"}
@@ -57,13 +58,14 @@ def _block(heading: str, text: str) -> str:
 
 
 def diagnosis_prompt(*, task: str, note: str, output: str, changed_files: list[str], diff: str | None) -> str:
-    parts = [_INSTRUCTION, _block("Task of the worker", task[:TASK_LIMIT]), _block("Check result", note)]
+    parts = [_INSTRUCTION, _block("Task of the worker", redact(clean_text(task))[:TASK_LIMIT]), _block("Check result", note)]
     if output:
         parts.append(_block("Check output", output))
     if changed_files:
         parts.append(_block("Changed files", "\n".join(changed_files)))
     if diff:
-        parts.append(_block("Diff", redact(clean_text(diff))))
+        # Redact before the cut: a pattern does not match one half of a secret.
+        parts.append(_block("Diff", redact(clean_text(diff))[:DIFF_LIMIT]))
     return "\n\n".join(parts)
 
 
