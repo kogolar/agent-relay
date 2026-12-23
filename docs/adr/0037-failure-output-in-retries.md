@@ -36,4 +36,4 @@ The error text is the most useful input for a correction, and it costs no more m
 - Known misses: a secret with no name near it, an unquoted value after its first space, a YAML value on the next line, an encoded value, and a password of up to 5 digits.
 - Redaction can also remove normal text, such as the value after a variable named `token`, or a file path that an environment variable with a secret name contains.
 - Each retry prompt has up to about 750 more tokens.
-- The options need a runner newer than 1.13.0. Older runners reject them.
+- The options need runner 1.14.0 or newer. Older runners reject them.

@@ -37,4 +37,4 @@ The first retry stays cheap. The review runs only when a worker is stuck, and it
 - A job can cost three attempts and one review.
 - The verdict can be wrong. A wrong `test`, `task` or `environment` verdict stops a job that attempt 3 could correct. The user can use `retry` or `recover`.
 - The runner checks the limits after the review, so one review can go past a dollar or token limit. A limit still stops attempt 3.
-- The options need a runner newer than 1.13.0. Older runners reject them.
+- The options need runner 1.14.0 or newer. Older runners reject them.

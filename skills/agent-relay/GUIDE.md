@@ -2,7 +2,7 @@
 
 This guide tells you how Relay works and how to use it. It covers the VS Code extension, the terminal runner, the dashboard, and every setting. You can read the guide on GitHub or in the **Guide** tab of the dashboard. The two copies come from the same file.
 
-This guide is for runner 1.13.0 and the VS Code extension 1.10.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.13.0", "cache_format": 1}`.
+This guide is for runner 1.14.0 and the VS Code extension 1.11.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.13.0", "cache_format": 1}`.
 
 ## Contents of this guide
 
@@ -153,7 +153,7 @@ Relay also stops the retries in these cases:
 
 On a retry, Relay reuses the same session when the provider, the model, and the folder stay the same. Then it sends only a short failure summary and a part of the check output. A different model starts a fresh session with the original task and the same failure information.
 
-The part of the check output has at most 3000 characters. Relay first replaces values that look like secrets with `[redacted]`. This uses patterns, so it can miss a secret. If your check prints private data, turn it off with `--no-failure-output`, or with `"failure_output": false` in a jobs object. Relay does not save this text in its job records. These options need a runner newer than 1.13.0. See [ADR-0037](../../docs/adr/0037-failure-output-in-retries.md).
+The part of the check output has at most 3000 characters. Relay first replaces values that look like secrets with `[redacted]`. This uses patterns, so it can miss a secret. If your check prints private data, turn it off with `--no-failure-output`, or with `"failure_output": false` in a jobs object. Relay does not save this text in its job records. These options need runner 1.14.0 or newer. See [ADR-0037](../../docs/adr/0037-failure-output-in-retries.md).
 
 With `--diagnose-failures`, Relay asks a different provider for the cause after two failed attempts. The reviewer cannot change files. This needs `--max-attempts 3` and two allowed providers, and it adds one paid run. In a jobs object, use `"diagnose_failures": true`. It applies to steps with `max_attempts` 3.
 

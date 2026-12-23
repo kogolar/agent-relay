@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.11.0
+
+- The extension includes runner 1.14.0.
+- A retry gets a redacted part of the failed check output. This is on by default. To turn it off, use `--no-failure-output` on the command line, or `"failure_output": false` in the jobs object.
+- On the command line, `--diagnose-failures` asks a different provider for the cause before the third attempt. In the jobs object, use `"diagnose_failures": true`. It is off by default.
+
 ## 1.10.0
 
 - The extension includes runner 1.13.0.
