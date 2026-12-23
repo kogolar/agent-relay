@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.11.1
+
+- The extension includes runner 1.14.1.
+- The user guide in the dashboard has a new part, "Plan a critical or hard job first". It shows how to get a read-only plan and give it to the coder. The runner works as before.
+
 ## 1.11.0
 
 - The extension includes runner 1.14.0.
