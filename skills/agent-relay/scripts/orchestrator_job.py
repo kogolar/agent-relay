@@ -2524,7 +2524,6 @@ class WorkflowRun:
                     "retry_escalation": bool(jobs_spec.retry_escalation and task and not (
                         spec.get("model") or args.model or spec.get("resume"))
                         and jobs_spec.max_attempts.get(keys[idx], 1) > 1),
-                    "failure_output": jobs_spec.failure_output,
                     "add_dirs": normalize_str_list(spec.get("add_dirs")),
                     "restricted": bool(spec.get("restricted", False)),
                     "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2851,7 +2850,8 @@ class WorkflowRun:
         # An empty output gives the same fingerprint every time, so it cannot show a repeated failure.
         if not (str(check.get("stdout") or "").strip() or str(check.get("stderr") or "").strip()):
             fingerprint = None
-        return reason, fingerprint, note, check_excerpt(check) if reason == "verification_failed" else ""
+        output = check_excerpt(check) if self.jobs_spec.failure_output and reason == "verification_failed" else ""
+        return reason, fingerprint, note, output
 
     def verify_upstream(self, job: Job, entry: dict[str, Any],
                         checks: list[tuple[str, list[str], int | None]]) -> tuple[str | None, str | None, str, str]:
@@ -2876,7 +2876,7 @@ class WorkflowRun:
                     if reason == "verification_failed":
                         reason = "upstream_check_failed"
                         note = f"Earlier check for step {step} failed. {note}"
-                        output = check_excerpt(check)
+                        output = check_excerpt(check) if self.jobs_spec.failure_output else ""
                         # Identical output from another check is a different failure.
                         if fingerprint is not None and (check["stdout"].strip() or check["stderr"].strip()):
                             fingerprint = f"upstream:{step}:{fingerprint}"
@@ -3107,7 +3107,7 @@ class WorkflowRun:
             if stop:
                 reason = stop
                 break
-            retry = retry_instruction(note, output if plan["failure_output"] else "")
+            retry = retry_instruction(note, output)
             prompt = retry if resume else first_prompt + "\n" + retry
             if limits:
                 budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)

@@ -13,24 +13,42 @@ REDACTED = "[redacted]"
 # A shorter value, such as "1" or "true", would also match normal text.
 MIN_ENV_SECRET_CHARS = 8
 
-_SECRET_WORD = r"(?:secret|token|password|passwd|credential|private|api[-_]?key|access[-_]?key)"
-_SECRET_ENV_NAME = re.compile(rf"(?i){_SECRET_WORD}|[-_](?:key|pass)$")
+# "_KEY" is a secret name only in upper case, as in a .env file. "cache_key" and "primary_key" are normal code.
+_SECRET_NAME = (r"(?:(?i:secret|token|password|passwd|passphrase|credential|private|api[-_]?key|access[-_]?key"
+                r"|(?:encryption|signing)[-_]?key|[-_](?:pass|pwd)(?![\w-]))|_KEY(?![\w-]))")
+_SECRET_ENV_NAME = re.compile(_SECRET_NAME)
 _ANSI_CODE = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 _CONTROL_CHARS = re.compile("[\0-\x08\x0b-\x1f\x7f\ud800-\udfff]")
 
 # Every repeat that can start at many positions has a limit, so large output stays fast.
-_PRIVATE_KEY = re.compile(r"(?s)-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----.*?"
-                          r"(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----|\Z)")
-_AUTH_HEADER = re.compile(r"(?i)(authorization[\"']?[ \t]{0,8}[:=][ \t]{0,8}[\"']?)"
-                          r"(?:(?:bearer|basic|token|digest)[ \t]+)?[^\s\"']+")
+_GAP = r"[ \t]{0,8}"
+_CLOSING = r"[\\\"'\]]{0,4}"
+_QUOTED = (r"\"\"\"[\s\S]{0,2000}?\"\"\"|\'\'\'[\s\S]{0,2000}?\'\'\'"
+           r"|\\{1,3}[\"'][^\"'\n]{0,500}[\"']"
+           r"|\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'")
+_TYPE_NOTE = (r":[ \t]{0,4}(?:Optional\[)?(?:str|string|bytes|SecretStr)\]?"
+              rf"(?:[ \t]{{0,2}}\|[ \t]{{0,2}}\w{{1,20}}){{0,3}}{_GAP}=(?![=>])")
+_OPERATOR = rf"(?:{_TYPE_NOTE}|[=!]==?(?!=)|=>|[:+?]=(?!=)|=(?![=>])|:(?![:=]))"
+# A count, an empty value or one punctuation mark is not a secret, and the worker needs it.
+_SIMPLE_VALUE = r"(?:-?\d{1,5}|None|null|nil|[Tt]rue|[Ff]alse|undefined|[^\w\s\"'\\]{1,3})(?=[\s,;:)}\]]|\Z)"
+
+_PRIVATE_KEY = re.compile(r"(?s)-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----.*?"
+                          r"(?:-----END [A-Z0-9 ]{0,40}PRIVATE KEY(?: BLOCK)?-----|\Z)")
+_AUTH_HEADER = re.compile(rf"(?i)(authorization{_CLOSING}{_GAP}[:=,]{_GAP})"
+                          rf"(?:{_QUOTED}|(?:bearer|basic|token|digest|apikey|negotiate|aws4-)[^\n]*|\S+)")
+_COOKIE_HEADER = re.compile(rf"(?i)(\b(?:set-)?cookie{_CLOSING}{_GAP}:{_GAP})(?:{_QUOTED}|[^\n]+)")
 _BEARER = re.compile(r"(?i)\b(bearer[ \t]+)[\w.~+/=-]{8,}")
-_URL_LOGIN = re.compile(r"(://)[^\s/@]{1,256}@")
-_KNOWN_TOKEN = re.compile(r"\b(?:sk-|[sr]k_(?:live|test)_|gh[opsur]_|github_pat_|glpat-|xox[abprs]-|AKIA|AIza)"
-                          r"[\w-]{16,}|\beyJ[\w-]+\.[\w-]+\.[\w-]*")
-# The lookahead keeps a location such as "test_token.py:12". ":(?!:)" keeps "test_token.py::test_name".
-_ASSIGNMENT = re.compile(rf"(?i)({_SECRET_WORD}(?![\w./-]{{0,64}}\.\w{{1,5}}:\d)[\w.-]{{0,64}}[\"']?[ \t]{{0,8}}"
-                         r"(?:[=!]=|=>|=|:(?!:))[ \t]{0,8})"
-                         r"(?:\"(?:\\.|[^\"\\\n])*\"|'(?:\\.|[^'\\\n])*'|\S+)")
+_URL_LOGIN = re.compile(r"(://)[^\s/?#\"']{1,256}@")
+# In the text of a repr, an escaped newline comes directly before the token.
+_KNOWN_TOKEN = re.compile(r"(?:\b|(?<=\\[nrt]))(?:"
+                          r"(?:sk-|[sr]k_(?:live|test)_|gh[opsur]_|github_pat_|glpat-|xox[abprs]-|whsec_|AKIA|ASIA|AIza)"
+                          r"[\w-]{16,}|(?:SG|ya29)\.[\w.-]{16,}|(?:npm|hf)_[A-Za-z0-9]{30,})"
+                          r"|(?:(?<![\w-])|(?<=\\[nrt]))eyJ[\w-]+\.[\w-]+\.[\w-]*")
+_SECRET_OPTION = re.compile(rf"(?<![\w-])(--[\w-]{{0,64}}?{_SECRET_NAME}[\w-]{{0,64}}[\"']?,?[ \t]{{1,8}})(?!-)"
+                            rf"(?:{_QUOTED}|\S+)")
+# The first lookahead keeps a location such as "test_token.py:12". The operator keeps "test_token.py::test_name".
+_ASSIGNMENT = re.compile(rf"({_SECRET_NAME}(?![\w./-]{{0,64}}\.\w{{1,5}}:\d)[\w.-]{{0,64}}{_CLOSING}{_GAP}"
+                         rf"{_OPERATOR}{_GAP})(?!{_SIMPLE_VALUE})(?:{_QUOTED}|\S+)")
 
 
 def redact(text: str, env: Mapping[str, str] | None = None) -> str:
@@ -42,11 +60,11 @@ def redact(text: str, env: Mapping[str, str] | None = None) -> str:
     for value in sorted(values, key=len, reverse=True):
         text = text.replace(value, REDACTED)
     text = _PRIVATE_KEY.sub(REDACTED, text)
-    for pattern in (_AUTH_HEADER, _BEARER):
-        text = pattern.sub(rf"\g<1>{REDACTED}", text)
     text = _URL_LOGIN.sub(rf"\g<1>{REDACTED}@", text)
     text = _KNOWN_TOKEN.sub(REDACTED, text)
-    return _ASSIGNMENT.sub(rf"\g<1>{REDACTED}", text)
+    for pattern in (_AUTH_HEADER, _COOKIE_HEADER, _BEARER, _SECRET_OPTION, _ASSIGNMENT):
+        text = pattern.sub(rf"\g<1>{REDACTED}", text)
+    return text
 
 
 def check_excerpt(check: dict[str, Any], env: Mapping[str, str] | None = None) -> str:

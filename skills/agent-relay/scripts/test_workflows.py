@@ -1032,6 +1032,12 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertIs(report["failure_output"], value)
                 self.assertNotIn("AssertionError", json.dumps(oj.load_job(report["jobs"][0]["job_id"])))
 
+    def test_failure_output_off_does_not_read_the_output(self) -> None:
+        self.counting_worker()
+        with patch.object(oj, "check_excerpt", side_effect=AssertionError("must not run")):
+            self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                           jobs={"failure_output": False, "max_attempts": {"a": 2}})
+
     def test_failure_output_is_a_top_level_boolean(self) -> None:
         for value in (1, "true", None):
             with self.subTest(value=value):

@@ -64,10 +64,43 @@ class FailureReportTests(unittest.TestCase):
     def test_redacts_the_value_of_a_key_variable_in_the_environment(self):
         self.assertEqual(redact("got plain-value-123", env={"ENCRYPTION_KEY": "plain-value-123"}), "got [redacted]")
 
+    def test_redacts_common_forms_of_a_named_secret(self):
+        for text in (
+            r'{\"password\": \"hunter2pass\"}', "token === 'hunter2pass'", "password !== 'hunter2pass'",
+            'password := "hunter2pass"', 'api_key: str = "hunter2pass"', "const token: string = 'hunter2pass'",
+            "token: str | None = 'hunter2pass'", 'password = """hunter2pass"""', "os.environ['API_TOKEN'] = 'hunter2pass'",
+            "ENCRYPTION_KEY=hunter2pass", "DB_PASS=hunter2pass", "SMTP_PASS: hunter2pass", "PASSPHRASE=hunter2pass",
+            "MYSQL_PWD=hunter2pass", "--password hunter2pass", "['--db-token', 'hunter2pass']",
+            r'{\"Authorization\": \"Basic hunter2pass\"}', "('Authorization', 'Basic hunter2pass')",
+            '> Authorization: Digest username="app", response="hunter2pass"', "< Set-Cookie: sid=1; auth=hunter2pass",
+            "{'Cookie': 'sid=hunter2pass'}", "postgres://u:p@hunter2pass@h/db",
+        ):
+            with self.subTest(text=text):
+                result = redact(text, env={})
+                self.assertNotIn("hunter2pass", result)
+                self.assertIn("[redacted]", result)
+
+    def test_redacts_known_tokens_in_a_repr_and_by_prefix(self):
+        for token in ("ghp_" + "a" * 36, "ASIA" + "B" * 16, "npm_" + "c" * 36, "hf_" + "d" * 34,
+                      "whsec_" + "e" * 32, "SG." + "f" * 22 + "." + "g" * 43, "ya29." + "h" * 40):
+            with self.subTest(token=token):
+                self.assertEqual(redact(rf"'x\n{token}'", env={}), r"'x\n[redacted]'")
+
+    def test_keeps_simple_values_that_are_not_secrets(self):
+        for text in ("assert usage.input_tokens == 120", "{'input_tokens': 120} != {'input_tokens': 121}",
+                     "token: None", "assert token === undefined", "SyntaxError: Unexpected token: }",
+                     "assert cache_key == 'user:3'", "npm_config_registry_and_a_long_name_here"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), text)
+        self.assertNotIn("120-hunter2", redact("token=120-hunter2", env={}))
+
     def test_large_output_is_fast(self):
-        start = time.monotonic()
-        check_excerpt({"stderr": "token" * 200_000, "stdout": "x" * 1_000_000}, env={})
-        self.assertLess(time.monotonic() - start, 5)
+        for unit in ("token", "x", "-eyJ", r"\neyJ", "://", "-----BEGIN PRIVATE KEY-----", 'token="', "--token ",
+                     "token=\"\"\"", "authorization:", "cookie:", "token: str | a", "a-token-"):
+            with self.subTest(unit=unit):
+                start = time.monotonic()
+                check_excerpt({"stderr": unit * (400_000 // len(unit)), "stdout": ""}, env={})
+                self.assertLess(time.monotonic() - start, 3)
 
 
 if __name__ == "__main__":
