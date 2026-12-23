@@ -123,6 +123,8 @@ class Job:
         self.path = job_path(self.key)
         self.stack = ExitStack()
         self.workspace: Path | None = None
+        # A stop of the parent also stops this job. It is not a part of the record.
+        self.parent: Job | None = None
         self.start = time.monotonic()
         self.data: dict[str, Any] = {
             **metadata, "job_id": self.key, "version": 1, "attempts": [],
@@ -181,7 +183,7 @@ class Job:
         limit = self.data.get("max_job_seconds")
         if limit and time.monotonic() - self.start >= limit:
             return "job_timeout"
-        return None
+        return self.parent.stop_reason() if self.parent else None
 
 
 def terminate_group(process: subprocess.Popen[str]) -> None:
