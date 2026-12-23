@@ -67,11 +67,15 @@ def redact(text: str, env: Mapping[str, str] | None = None) -> str:
     return text
 
 
+def clean_text(text: str) -> str:
+    """Remove terminal codes, and characters that cannot go in a process argument."""
+    return _CONTROL_CHARS.sub("", _ANSI_CODE.sub("", text).replace("\r\n", "\n").replace("\r", "\n"))
+
+
 def check_excerpt(check: dict[str, Any], env: Mapping[str, str] | None = None) -> str:
     text = f"{check.get('stderr') or ''}\n{check.get('stdout') or ''}"
-    text = _ANSI_CODE.sub("", text).replace("\r\n", "\n").replace("\r", "\n")
     # Redact before the cut: a pattern does not match one half of a secret.
-    text = redact(_CONTROL_CHARS.sub("", text), env).strip()
+    text = redact(clean_text(text), env).strip()
     if len(text) <= EXCERPT_LIMIT:
         return text
     tail = EXCERPT_LIMIT - EXCERPT_HEAD - len(CUT_MARKER)
