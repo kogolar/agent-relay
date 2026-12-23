@@ -163,6 +163,12 @@ def base_chain(bases: dict[str, str], key: str) -> list[str]:
     return chain[::-1]
 
 
+def paid_runs(step: dict[str, Any]) -> list[dict[str, Any]]:
+    """The attempts of a step, plus its failure reviewer, which is not an attempt. Works for a record or a row."""
+    review = (step.get("diagnosis") or {}).get("usage")
+    return (step.get("attempts") or [{}]) + ([review] if review else [])
+
+
 def workflow_charge(attempts: list[dict[str, Any]], reservation: float | Decimal) -> Decimal:
     """Use reported cost first, then an estimate. Unknown usage consumes the reservation."""
     known = Decimal(0)
@@ -197,7 +203,7 @@ class WorkflowBudget:
         if key in self.reserved:
             reservation = self.reserved.pop(key)
             if result.get("returncode") is not None:
-                self.charged += workflow_charge(result.get("attempts") or [{}], reservation)
+                self.charged += workflow_charge(paid_runs(result), reservation)
 
 
 def schedule(plans: list[dict[str, Any]], graph: dict[str, list[str]], workers: int,

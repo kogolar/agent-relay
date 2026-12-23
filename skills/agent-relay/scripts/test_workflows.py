@@ -989,7 +989,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                              f"sys.exit(0 if {counter} == 4 else 1)"]}]
         out = self.repo.parent / "out"
         report, _ = self.run_steps(specs, "--out-dir", str(out),
-                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2},
+                                         "failure_output": False})
         _, b, c = report["jobs"]
         self.assertTrue(b["ok"])
         self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", None])
@@ -1002,6 +1003,158 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn("step A", retry)
         self.assertIn("test_original", retry)
         self.assertNotIn("PRIVATE_LOG", retry)
+
+    def test_step_retry_gets_the_output_of_an_earlier_check(self) -> None:
+        calls = self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "n = len(Path('count.txt').read_text().splitlines()); "
+                 "print('AssertionError: 3 != 4') if n == 2 else None; sys.exit(1 if n == 2 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+        retry = json.loads(calls.read_text().splitlines()[2])[-1]
+        self.assertIn("step A", retry)
+        self.assertIn("    AssertionError: 3 != 4", retry)
+        self.assertNotIn("AssertionError", json.dumps([report, oj.load_job(report["jobs"][1]["job_id"])]))
+
+    def test_step_retry_gets_check_output_unless_it_is_off(self) -> None:
+        check = [sys.executable, "-c", "print('AssertionError: 3 != 4'); raise SystemExit(1)"]
+        for value, options in ((True, {}), (True, {"failure_output": True}), (False, {"failure_output": False})):
+            with self.subTest(options=options):
+                calls = self.counting_worker()
+                calls.unlink(missing_ok=True)
+                report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": check}],
+                                           jobs={**options, "max_attempts": {"a": 2}}, expected=1)
+                retry = json.loads(calls.read_text().splitlines()[1])[-1]
+                self.assertEqual("    AssertionError: 3 != 4" in retry, value)
+                self.assertIn("Correct the failure.", retry)
+                self.assertIs(report["failure_output"], value)
+                self.assertNotIn("AssertionError", json.dumps(oj.load_job(report["jobs"][0]["job_id"])))
+
+    def test_failure_output_off_does_not_read_the_output(self) -> None:
+        self.counting_worker()
+        with patch.object(oj, "check_excerpt", side_effect=AssertionError("must not run")):
+            self.run_steps([{"id": "a", "worktree": "w", "verify": PASS_SECOND}],
+                           jobs={"failure_output": False, "max_attempts": {"a": 2}})
+
+    FAIL_NEW = [sys.executable, "-c", "import time; print(time.time_ns()); raise SystemExit(1)"]
+
+    def run_with_diagnosis(self, specs: list[dict], jobs: dict, verdict: str | None = "code", cost: float = 0.1,
+                           expected: int = 1) -> tuple:
+        """Run steps with a simulated reviewer. Each claude attempt costs 0.2 dollars."""
+        calls = self.counting_worker(replies={spec["id"]: {"total_cost_usd": 0.2} for spec in specs})
+
+        def review(job, *_, **options):
+            answer = oj.Diagnosis(verdict, "cause-marker", "app.py:1", "Use minus.") if verdict else None
+            usage = {"provider": "codex", "cost_usd": cost}
+            payload = {"provider": "codex", "total_cost_usd": cost, "usage": {"input_tokens": 1}, "dirty_files": []}
+            summary = {"status": "completed", "verdict": verdict} if verdict else {"status": "failed"}
+            return oj.DiagnosisRun(answer, summary, payload, usage)
+
+        with patch.object(oj, "run_diagnosis", side_effect=review) as reviewer:
+            report, _ = self.run_steps(specs, jobs={"diagnose_failures": True, **jobs}, expected=expected)
+        return report, reviewer, [json.loads(line)[-1] for line in calls.read_text().splitlines()]
+
+    def test_step_diagnosis_reaches_the_last_attempt(self) -> None:
+        spec = {"id": "a", "worktree": "w", "verify": self.FAIL_NEW}
+        report, reviewer, prompts = self.run_with_diagnosis([spec], {"max_attempts": {"a": 3}})
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("verification_failed", 3))
+        reviewer.assert_called_once()
+        self.assertEqual(["Reviewer diagnosis" in prompt for prompt in prompts], [False, False, True])
+        self.assertEqual(Path(reviewer.call_args.args[1]["cwd"]), Path(a["cwd"]))
+        self.assertEqual((a["diagnosis"]["verdict"], a["diagnosis"]["cause"]), ("code", "cause-marker"))
+        record = oj.load_job(a["job_id"])
+        self.assertEqual(record["diagnosis"]["verdict"], "code")
+        self.assertNotIn("cause-marker", json.dumps(record))
+
+    def test_step_verdict_stops_and_skips_dependents(self) -> None:
+        specs = [{"id": "a", "worktree": "w", "verify": self.FAIL_NEW}, {"id": "b", "depends_on": ["a"]}]
+        report, _, _ = self.run_with_diagnosis(specs, {"max_attempts": {"a": 3}}, verdict="test")
+        a, b = report["jobs"]
+        self.assertEqual((a["status"], a["stop_reason"], len(a["attempts"])), ("failed", "diagnosis_test_wrong", 2))
+        self.assertEqual(b["stop_reason"], "prerequisite_failed")
+
+    def test_failed_step_diagnosis_keeps_the_old_behavior(self) -> None:
+        same = [sys.executable, "-c", "print('same'); raise SystemExit(1)"]
+        for check, reason, attempts in ((same, "repeated_failure", 2), (self.FAIL_NEW, "verification_failed", 3)):
+            with self.subTest(reason=reason):
+                report, _, _ = self.run_with_diagnosis([{"id": "a", "worktree": "w", "verify": check}],
+                                                       {"max_attempts": {"a": 3}}, verdict=None)
+                a = report["jobs"][0]
+                self.assertEqual((a["stop_reason"], len(a["attempts"])), (reason, attempts))
+
+    def test_step_diagnosis_after_an_earlier_check_fails(self) -> None:
+        check = [sys.executable, "-c", "import sys, time; from pathlib import Path; "
+                 "n = len(Path('count.txt').read_text().splitlines()); print(time.time_ns()); sys.exit(1 if n > 1 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, reviewer, _ = self.run_with_diagnosis(specs, {"recheck_upstream": True, "max_attempts": {"B": 3}})
+        reviewer.assert_called_once()
+        self.assertIn("step A", reviewer.call_args.kwargs["note"])
+        self.assertEqual((report["jobs"][1]["stop_reason"], len(report["jobs"][1]["attempts"])),
+                         ("upstream_check_failed", 3))
+
+    def test_producer_step_keeps_its_diagnosis(self) -> None:
+        answer = {name: [] for name in oj.RESULT_SCHEMA["required"]}
+        specs = [{"id": "a", "worktree": "w", "verify": self.FAIL_NEW},
+                 {"id": "b", "depends_on": ["a"], "results_from": ["a"]}]
+        with patch.object(oj, "extract_result", return_value=answer):
+            report, _, _ = self.run_with_diagnosis(specs, {"max_attempts": {"a": 3}}, verdict="task")
+        self.assertEqual(report["jobs"][0]["stop_reason"], "diagnosis_task_unclear")
+        self.assertEqual(report["jobs"][0]["diagnosis"]["verdict"], "task")
+
+    def test_step_diagnosis_cost_is_in_the_totals(self) -> None:
+        spec = {"id": "a", "worktree": "w", "verify": self.FAIL_NEW, "max_budget_usd": 5}
+        report, reviewer, _ = self.run_with_diagnosis([spec], {"max_attempts": {"a": 3}, "workflow_budget_usd": 5})
+        self.assertAlmostEqual(report["jobs"][0]["total_cost_usd"], 0.7)
+        self.assertAlmostEqual(report["workflow_budget_charge_usd"], 0.7)
+        self.assertAlmostEqual(reviewer.call_args.kwargs["max_budget_usd"], 4.6)
+
+    def test_step_diagnosis_cost_can_stop_the_step(self) -> None:
+        spec = {"id": "a", "worktree": "w", "verify": self.FAIL_NEW, "max_budget_usd": 1}
+        report, _, _ = self.run_with_diagnosis([spec], {"max_attempts": {"a": 3}}, cost=0.7)
+        a = report["jobs"][0]
+        self.assertEqual((a["stop_reason"], len(a["attempts"])), ("budget_exceeded", 2))
+
+    def test_diagnosis_does_not_use_a_stopped_provider(self) -> None:
+        real = oj.WorkflowRun.verify_step
+
+        def stop_codex(run, *rest):
+            run.breakers["codex"].set()
+            return real(run, *rest)
+
+        with patch.object(oj.WorkflowRun, "verify_step", stop_codex):
+            _, reviewer, _ = self.run_with_diagnosis([{"id": "a", "worktree": "w", "verify": self.FAIL_NEW}],
+                                                     {"max_attempts": {"a": 3}})
+        self.assertEqual(set(reviewer.call_args.kwargs["allowed"]), set(oj.VALID_PROVIDERS) - {"codex"})
+
+    def test_diagnosis_runs_only_for_steps_with_three_attempts(self) -> None:
+        specs = [{"id": step, "worktree": step, "verify": self.FAIL_NEW} for step in ("a", "b")]
+        report, reviewer, _ = self.run_with_diagnosis(specs, {"max_attempts": {"a": 2, "b": 3}})
+        reviewer.assert_called_once()
+        self.assertNotIn("diagnosis", report["jobs"][0])
+        self.assertIn("diagnosis", report["jobs"][1])
+
+    def test_diagnose_failures_needs_a_step_with_three_attempts(self) -> None:
+        spec = {"id": "a", "worktree": "w", "verify": self.FAIL_NEW}
+        for jobs in ({"diagnose_failures": 1, "max_attempts": {"a": 3}}, {"diagnose_failures": True},
+                     {"diagnose_failures": True, "max_attempts": {"a": 2}}):
+            with self.subTest(jobs=jobs):
+                _, err = self.run_steps([spec], "--dry-run", jobs=jobs, expected=2)
+                self.assertRegex(err, "diagnose_failures (must|needs)")
+        _, err = self.run_steps([{**spec, "diagnose_failures": True}], "--dry-run", expected=2)
+        self.assertIn("Set diagnose_failures in the jobs object", err)
+
+    def test_failure_output_is_a_top_level_boolean(self) -> None:
+        for value in (1, "true", None):
+            with self.subTest(value=value):
+                _, err = self.run_steps([{"id": "a"}], "--dry-run", jobs={"failure_output": value}, expected=2)
+                self.assertIn("failure_output must be true or false", err)
+        _, err = self.run_steps([{"id": "a", "failure_output": False}], "--dry-run", expected=2)
+        self.assertIn("Set failure_output in the jobs object", err)
 
     def test_repeated_upstream_failure_stops_retry(self) -> None:
         self.counting_worker()
