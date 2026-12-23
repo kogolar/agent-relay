@@ -1,0 +1,74 @@
+"""Tests for the redacted check output that a retry gets."""
+import time
+import unittest
+
+from failure_report import EXCERPT_LIMIT, check_excerpt, redact
+
+
+class FailureReportTests(unittest.TestCase):
+    def test_redacts_secret_formats(self):
+        for secret, text in (
+            ("ghp_" + "a" * 36, "token was {}"),
+            ("AKIA" + "B" * 16, "key {}"),
+            ("sk-" + "c" * 40, "using {}"),
+            ("hunter2pass", "postgres://app:{}@db/x"),
+            ("hunter2pass", "DB_PASSWORD={}"),
+            ("hunter2pass", '"api_key": "{}"'),
+            ("abc.def.ghi", "Authorization: Bearer {}"),
+        ):
+            with self.subTest(text=text):
+                result = redact(text.format(secret), env={})
+                self.assertNotIn(secret, result)
+                self.assertIn("[redacted]", result)
+
+    def test_redacts_private_key_block(self):
+        block = "-----BEGIN RSA PRIVATE " + "KEY-----\nabc\n-----END RSA PRIVATE " + "KEY-----"
+        self.assertEqual(redact(f"a\n{block}\nb", env={}), "a\n[redacted]\nb")
+
+    def test_redacts_values_of_secret_environment_variables(self):
+        env = {"STRIPE_SECRET": "plain-value-123", "HOME_COLOR": "blue-value-123", "API_TOKEN": "1"}
+        self.assertEqual(redact("plain-value-123 blue-value-123 1", env=env), "[redacted] blue-value-123 1")
+
+    def test_keeps_a_normal_failure(self):
+        text = "FAIL: test_total\nAssertionError: 3 != 4\n  File \"cart.py\", line 12"
+        self.assertEqual(redact(text, env={}), text)
+
+    def test_excerpt_keeps_both_ends_in_the_limit(self):
+        check = {"stderr": "START" + "x" * 9000, "stdout": "y" * 9000 + "END"}
+        result = check_excerpt(check, env={})
+        self.assertLessEqual(len(result), EXCERPT_LIMIT)
+        self.assertTrue(result.startswith("START") and result.endswith("END"))
+        self.assertIn("[... cut ...]", result)
+
+    def test_excerpt_redacts_before_it_cuts(self):
+        secret = "s" * 40
+        for offset in range(960, 1001, 8):
+            text = "a" * offset + secret + "b" * 5000
+            self.assertNotIn("ssss", check_excerpt({"stderr": text, "stdout": ""}, env={"X_TOKEN": secret}))
+
+    def test_excerpt_removes_control_codes(self):
+        self.assertEqual(check_excerpt({"stderr": "\x1b[31mred\x1b[0m\0\n", "stdout": ""}, env={}), "red")
+
+    def test_empty_output_gives_empty_excerpt(self):
+        self.assertEqual(check_excerpt({"stderr": " \n", "stdout": ""}, env={}), "")
+
+    def test_redacts_a_secret_in_a_comparison(self):
+        self.assertNotIn("hunter2pass", redact("assert token == 'hunter2pass'", env={}))
+
+    def test_keeps_test_names_and_locations_that_contain_a_secret_word(self):
+        for text in ("FAILED tests/test_token.py::test_expired", "tests/test_token.py:12: AssertionError",
+                     "FAIL: test_password (accounts.PasswordTest)"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), text)
+
+    def test_redacts_the_value_of_a_key_variable_in_the_environment(self):
+        self.assertEqual(redact("got plain-value-123", env={"ENCRYPTION_KEY": "plain-value-123"}), "got [redacted]")
+
+    def test_large_output_is_fast(self):
+        start = time.monotonic()
+        check_excerpt({"stderr": "token" * 200_000, "stdout": "x" * 1_000_000}, env={})
+        self.assertLess(time.monotonic() - start, 5)
+
+
+if __name__ == "__main__":
+    unittest.main()
