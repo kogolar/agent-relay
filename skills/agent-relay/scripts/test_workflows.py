@@ -989,7 +989,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                              f"sys.exit(0 if {counter} == 4 else 1)"]}]
         out = self.repo.parent / "out"
         report, _ = self.run_steps(specs, "--out-dir", str(out),
-                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+                                   jobs={"recheck_upstream": True, "max_attempts": {"B": 2},
+                                         "failure_output": False})
         _, b, c = report["jobs"]
         self.assertTrue(b["ok"])
         self.assertEqual([a["failure"] for a in b["attempts"]], ["upstream_check_failed", None])
@@ -1002,6 +1003,42 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn("step A", retry)
         self.assertIn("test_original", retry)
         self.assertNotIn("PRIVATE_LOG", retry)
+
+    def test_step_retry_gets_the_output_of_an_earlier_check(self) -> None:
+        calls = self.counting_worker()
+        check = [sys.executable, "-c", "import sys; from pathlib import Path; "
+                 "n = len(Path('count.txt').read_text().splitlines()); "
+                 "print('AssertionError: 3 != 4') if n == 2 else None; sys.exit(1 if n == 2 else 0)"]
+        specs = [{"id": "A", "worktree": "first", "verify": check},
+                 {"id": "B", "worktree": "second", "depends_on": ["A"], "base_from": "A",
+                  "verify": [sys.executable, "-c", "pass"]}]
+        report, _ = self.run_steps(specs, jobs={"recheck_upstream": True, "max_attempts": {"B": 2}})
+        retry = json.loads(calls.read_text().splitlines()[2])[-1]
+        self.assertIn("step A", retry)
+        self.assertIn("    AssertionError: 3 != 4", retry)
+        self.assertNotIn("AssertionError", json.dumps([report, oj.load_job(report["jobs"][1]["job_id"])]))
+
+    def test_step_retry_gets_check_output_unless_it_is_off(self) -> None:
+        check = [sys.executable, "-c", "print('AssertionError: 3 != 4'); raise SystemExit(1)"]
+        for value, options in ((True, {}), (True, {"failure_output": True}), (False, {"failure_output": False})):
+            with self.subTest(options=options):
+                calls = self.counting_worker()
+                calls.unlink(missing_ok=True)
+                report, _ = self.run_steps([{"id": "a", "worktree": "w", "verify": check}],
+                                           jobs={**options, "max_attempts": {"a": 2}}, expected=1)
+                retry = json.loads(calls.read_text().splitlines()[1])[-1]
+                self.assertEqual("    AssertionError: 3 != 4" in retry, value)
+                self.assertIn("Correct the failure.", retry)
+                self.assertIs(report["failure_output"], value)
+                self.assertNotIn("AssertionError", json.dumps(oj.load_job(report["jobs"][0]["job_id"])))
+
+    def test_failure_output_is_a_top_level_boolean(self) -> None:
+        for value in (1, "true", None):
+            with self.subTest(value=value):
+                _, err = self.run_steps([{"id": "a"}], "--dry-run", jobs={"failure_output": value}, expected=2)
+                self.assertIn("failure_output must be true or false", err)
+        _, err = self.run_steps([{"id": "a", "failure_output": False}], "--dry-run", expected=2)
+        self.assertIn("Set failure_output in the jobs object", err)
 
     def test_repeated_upstream_failure_stops_retry(self) -> None:
         self.counting_worker()

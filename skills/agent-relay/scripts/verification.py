@@ -52,7 +52,7 @@ def check_failure(check: dict[str, Any]) -> tuple[str | None, str | None, str]:
     text = check["stderr"] + "\n" + check["stdout"]
     if re.search(r"(?m)^(?:ModuleNotFoundError:|ImportError:|PermissionError:|command not found:)", text):
         return "verification_setup", None, ""
-    # Only forward test identifiers and diagnostic codes, never free-form logs.
+    # The note has only test identifiers and diagnostic codes. failure_report redacts the output itself.
     labels = re.findall(r"(?m)^(?:FAIL|ERROR|FAILED):?\s+(test_[a-zA-Z0-9_]{1,100})\b", text)
     labels += re.findall(r"\b(?:TS\d{3,6}|E\d{3,5}|F\d{3})\b", text)
     labels = list(dict.fromkeys(labels))[:8]
