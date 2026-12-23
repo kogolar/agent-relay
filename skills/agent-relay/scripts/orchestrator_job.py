@@ -4522,7 +4522,7 @@ def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provid
     parser.add_argument("--add-dir", action="append", default=[], help="Extra accessible directory (repeatable).")
     parser.add_argument("--prompt", help="Prompt text, or '-' for stdin.")
     parser.add_argument("--prompt-file", help="File containing the prompt text.")
-    parser.add_argument("--model", help="Exact model ID (e.g. claude-sonnet-5-5, gpt-6.2-sol, gpt-6.3-astra).")
+    parser.add_argument("--model", help="Exact model ID (e.g. claude-sonnet-5-6, gpt-6.2-sol, gpt-6.3-astra).")
     parser.add_argument(
         "--effort",
         default=None,

@@ -6,10 +6,10 @@ const id = 'a'.repeat(32);
 const job = (fields = {}) => ({ job_id: id, cwd: '/workspace', status: 'running', ...fields });
 
 test('accepts only plans inside the permitted providers', () => {
-    assert.ok(model.validPlan({ plan: [['claude', 'claude-sonnet-5-5', 'high']] }, ['claude']));
+    assert.ok(model.validPlan({ plan: [['claude', 'claude-sonnet-5-6', 'high']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [['codex', 'gpt-6.2-sol', 'high']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [] }, ['claude']));
-    assert.ok(!model.validPlan({ plan: [['claude', 'claude-sonnet-5-5']] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [['claude', 'claude-sonnet-5-6']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [['claude', 1, 'high']] }, ['claude']));
     assert.ok(!model.validPlan(undefined, ['claude']));
 });
@@ -43,9 +43,9 @@ test('reads renamed, deleted and untracked entries from Git porcelain', () => {
 
 test('formats activity and attempts for the log', () => {
     assert.equal(model.formatActivity({
-        status: 'retry_pending', phase: 'verification', provider: 'claude', model: 'claude-sonnet-5-5',
+        status: 'retry_pending', phase: 'verification', provider: 'claude', model: 'claude-sonnet-5-6',
         attempts: 1, at: '2026-01-01T10:00:00+00:00',
-    }), '2026-01-01 10:00:00  retry pending · verification · claude / claude-sonnet-5-5 · attempts 1');
+    }), '2026-01-01 10:00:00  retry pending · verification · claude / claude-sonnet-5-6 · attempts 1');
     assert.equal(model.formatActivity({ status: 'planned' }), 'planned');
     assert.equal(model.formatAttempt({
         model: 'gpt-6.2-sol', effort: 'high', verified: true, seconds: 61.6, cost_usd: 1.234,

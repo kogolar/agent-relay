@@ -31,7 +31,7 @@ Relay sends a coding task to an AI coding agent on your computer. It can use thr
 
 | Provider name | Agent | Models |
 | --- | --- | --- |
-| `claude` | Claude Code CLI (`claude`) | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` |
+| `claude` | Claude Code CLI (`claude`) | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-fable-5-2` |
 | `codex` | Codex CLI (`codex`) | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
 | `gemini` | Gemini 4. Inside Antigravity, Gemini runs natively. Outside Antigravity, Relay uses the Antigravity CLI (`agy`). | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` |
 
@@ -98,19 +98,19 @@ Each task type has an order of models. Relay tries the first model. If that mode
 
 | Task type | Use it to | Model order | Effort |
 | --- | --- | --- | --- |
-| `orchestration` | Plan the work, choose specialists, and coordinate their results. | gemini-4-neon, claude-sonnet-5-5, gpt-6.2-sol | medium |
-| `ui_prototype` | Build an early version of a screen or flow. | gemini-4-neon, claude-sonnet-5-5, gpt-6.1-terra | medium |
-| `coding` | Implement a feature or fix a bug. This is the default. | claude-sonnet-5-5, gpt-6.2-sol, gemini-4-neon | medium |
-| `tests_fast` | Run or update focused tests. | gpt-6.2-sol, claude-sonnet-5-5, gemini-4-hydrogen | medium |
+| `orchestration` | Plan the work, choose specialists, and coordinate their results. | gemini-4-neon, claude-sonnet-5-6, gpt-6.2-sol | medium |
+| `ui_prototype` | Build an early version of a screen or flow. | gemini-4-neon, claude-sonnet-5-6, gpt-6.1-terra | medium |
+| `coding` | Implement a feature or fix a bug. This is the default. | claude-sonnet-5-6, gpt-6.2-sol, gemini-4-neon | medium |
+| `tests_fast` | Run or update focused tests. | gpt-6.2-sol, claude-sonnet-5-6, gemini-4-hydrogen | medium |
 | `scan_triage` | Scan a codebase or report to find and sort issues. | claude-haiku-5-5, gpt-6-luna, gemini-4-hydrogen | medium |
-| `visual_budget` | Check screenshots, layouts, or small visual changes at a lower cost. | gpt-6.1-terra, gemini-4-neon, claude-sonnet-5-5 | medium |
-| `migration_terminal` | Run migrations or tasks with many terminal commands. | gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
-| `architecture_refactor` | Change the structure of a codebase. | claude-opus-5-5, gpt-6.3-astra, gemini-4-carbon | high |
-| `long_context` | Read and analyze large files or many sources together. | gemini-4-neon, gpt-6.2-sol, claude-sonnet-5-5 | medium |
-| `security_review` | Check changes for security problems. Use a provider that did not write the changes. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-5 | high |
-| `security_long_context` | Analyze security risks across a large codebase. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-5 | high |
-| `review` | Get an independent check for defects. Use a provider that did not write the changes. | gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
-| `extreme_debug` | Find the cause of a difficult failure. | claude-fable-5-2, gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
+| `visual_budget` | Check screenshots, layouts, or small visual changes at a lower cost. | gpt-6.1-terra, gemini-4-neon, claude-sonnet-5-6 | medium |
+| `migration_terminal` | Run migrations or tasks with many terminal commands. | gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
+| `architecture_refactor` | Change the structure of a codebase. | claude-opus-5-6, gpt-6.3-astra, gemini-4-carbon | high |
+| `long_context` | Read and analyze large files or many sources together. | gemini-4-neon, gpt-6.2-sol, claude-sonnet-5-6 | medium |
+| `security_review` | Check changes for security problems. Use a provider that did not write the changes. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-6 | high |
+| `security_long_context` | Analyze security risks across a large codebase. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-6 | high |
+| `review` | Get an independent check for defects. Use a provider that did not write the changes. | gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
+| `extreme_debug` | Find the cause of a difficult failure. | claude-fable-5-2, gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
 
 Relay then changes the order with these rules:
 
@@ -615,7 +615,7 @@ There is one box for each task type. Each box has **Model** and **Reasoning effo
 
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
-| Model | `--<task>-model`, for example `--coding-model` | The first model in the order of the task, for example `claude-sonnet-5-5` for `coding` | route, plan, dispatch | The model to try first for this task type. It becomes `--preferred-model`. If it fails a routing check, Relay uses the normal order. |
+| Model | `--<task>-model`, for example `--coding-model` | The first model in the order of the task, for example `claude-sonnet-5-6` for `coding` | route, plan, dispatch | The model to try first for this task type. It becomes `--preferred-model`. If it fails a routing check, Relay uses the normal order. |
 | Reasoning effort | `--<task>-effort` | The effort of the task, for example medium for `coding` | route, plan, dispatch | The effort for the preferred model of this task. |
 
 A task role does not apply when a model is pinned, or when the command gives `--preferred-model`.
@@ -624,14 +624,14 @@ A task role does not apply when a model is pinned, or when the command gives `--
 
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
-| Claude model | `--claude-model` | claude-sonnet-5-5 | run, bg, review | The model for a new Claude worker when the command gives no model. |
+| Claude model | `--claude-model` | claude-sonnet-5-6 | run, bg, review | The model for a new Claude worker when the command gives no model. |
 | Claude reasoning effort | `--claude-effort` | Medium | run, bg, review | The effort for the saved Claude model. |
 | Codex model | `--codex-model` | gpt-6.2-sol | run, review | The model for a new Codex worker when the command gives no model. |
 | Codex reasoning effort | `--codex-effort` | Medium | run, review | The effort for the saved Codex model. |
 | Gemini model | `--gemini-model` | gemini-4-neon | run | The model for a new Gemini worker when the command gives no model. |
 | Gemini reasoning effort | `--gemini-effort` | Medium | run | The effort for the saved Gemini model. |
 
-These settings apply only to `run`, `bg`, and `review`. They do not apply when you continue a session with `--resume` or `--continue`. `bg` always uses Claude. `review` uses Codex unless you give `--provider`. With empty fields, `review` uses `claude-opus-5-5` or `gpt-6.3-astra` with high effort.
+These settings apply only to `run`, `bg`, and `review`. They do not apply when you continue a session with `--resume` or `--continue`. `bg` always uses Claude. `review` uses Codex unless you give `--provider`. With empty fields, `review` uses `claude-opus-5-6` or `gpt-6.3-astra` with high effort.
 
 ### Dispatch limits
 
@@ -711,7 +711,7 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 
 #### agentRelay.preferredModel
 
-- Type: text. Default: empty. Example: `claude-sonnet-5-5`.
+- Type: text. Default: empty. Example: `claude-sonnet-5-6`.
 - The model that the router tries first. The router uses it only when it passes the routing and quota checks. The model must belong to a selected provider. If the runner does not know the model, the job does not start.
 - Set: it takes precedence over the dashboard **Task roles**.
 - Empty: Relay uses the dashboard **Task roles** for the task type, or the normal model order.

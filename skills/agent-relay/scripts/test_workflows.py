@@ -104,11 +104,11 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(self.cli("plan", *self.dispatch(), "--ignore-settings")["limits"], {})
 
     def test_saved_pin_accepts_an_explicit_effort_or_model(self) -> None:
-        settings.save({"--model": "claude-sonnet-5-5", "--effort": "high"})
+        settings.save({"--model": "claude-sonnet-5-6", "--effort": "high"})
         self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
-                         [["claude", "claude-sonnet-5-5", "high"]])
+                         [["claude", "claude-sonnet-5-6", "high"]])
         self.assertEqual(self.cli("plan", *self.dispatch(), "--effort", "medium")["plan"],
-                         [["claude", "claude-sonnet-5-5", "medium"]])
+                         [["claude", "claude-sonnet-5-6", "medium"]])
         self.assertEqual(self.cli("plan", *self.dispatch(), "--model", "claude-haiku-5-5")["plan"],
                          [["claude", "claude-haiku-5-5", "medium"]])
 
@@ -124,8 +124,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
         direct = ("run", "--provider", "claude", "--prompt", "fixture", "--dry-run")
         self.assertEqual(self.cli(*direct)["effort"], "high")
-        self.assertEqual(self.cli(*direct, "--model", "claude-sonnet-5-5")["effort"], "medium")
-        self.assertEqual(self.cli(*direct, "--ignore-settings")["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.cli(*direct, "--model", "claude-sonnet-5-6")["effort"], "medium")
+        self.assertEqual(self.cli(*direct, "--ignore-settings")["model"], "claude-sonnet-5-6")
 
         other, _ = panel.arguments("run", {**fields, "--provider": "codex"})
         self.assertFalse(any(flag.startswith(("--model=", "--effort=")) for flag in other))
@@ -142,14 +142,14 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 settings.save(invalid)
 
     def test_task_model_preferences_apply_to_route_and_dispatch(self) -> None:
-        settings.save({"--coding-model": "claude-opus-5-5", "--coding-effort": "high"})
+        settings.save({"--coding-model": "claude-opus-5-6", "--coding-effort": "high"})
         route = ("route", "--task-type", "coding", "--allow-provider", "claude")
-        self.assertEqual(self.cli(*route)["selected"]["model"], "claude-opus-5-5")
-        self.assertEqual(self.cli(*route, "--ignore-settings")["selected"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.cli(*route)["selected"]["model"], "claude-opus-5-6")
+        self.assertEqual(self.cli(*route, "--ignore-settings")["selected"]["model"], "claude-sonnet-5-6")
         self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
-                         [["claude", "claude-opus-5-5", "high"]])
+                         [["claude", "claude-opus-5-6", "high"]])
         self.assertEqual(self.cli("dispatch", *self.dispatch(), "--dry-run")["plan"],
-                         [["claude", "claude-opus-5-5", "high"]])
+                         [["claude", "claude-opus-5-6", "high"]])
         self.assertEqual(self.cli("plan", *self.dispatch(), "--model", "claude-haiku-5-5")["plan"],
                          [["claude", "claude-haiku-5-5", "medium"]])
         self.assertEqual(self.cli("route", "--task-type", "scan_triage", "--allow-provider", "claude")
@@ -157,7 +157,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
     def test_task_model_preference_respects_routing_constraints(self) -> None:
         self.install_codex_fixture(10)
-        settings.save({"--review-model": "claude-opus-5-5", "--review-effort": "high",
+        settings.save({"--review-model": "claude-opus-5-6", "--review-effort": "high",
                        "--coding-model": "claude-fable-5-2", "--coding-effort": "max"})
         review = self.cli("route", "--task-type", "review", "--author-provider", "claude",
                           "--allow-provider", "codex")
@@ -166,7 +166,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(self.cli("plan", *self.dispatch(), "--complexity", "extreme")["plan"],
                          [["claude", "claude-fable-5-2", "max"]])
         self.assertEqual(self.cli("plan", *self.dispatch())["plan"],
-                         [["claude", "claude-sonnet-5-5", "medium"]])
+                         [["claude", "claude-sonnet-5-6", "medium"]])
 
     def test_settings_provide_help_for_every_field_and_task(self) -> None:
         view = settings.view()
@@ -184,14 +184,14 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def test_policies_risk_and_capabilities(self) -> None:
         self.install_codex_fixture(10)
         common = ("route", "--task-type", "coding", "--allow-provider", "claude", "--allow-provider", "codex")
-        self.assertEqual(self.cli(*common)["selected"]["model"], "claude-sonnet-5-5")
+        self.assertEqual(self.cli(*common)["selected"]["model"], "claude-sonnet-5-6")
         self.assertEqual(self.cli(*common, "--routing-policy", "economy")["selected"]["model"], "claude-haiku-5-5")
-        self.assertEqual(self.cli(*common, "--routing-policy", "quality")["selected"]["model"], "claude-opus-5-5")
+        self.assertEqual(self.cli(*common, "--routing-policy", "quality")["selected"]["model"], "claude-opus-5-6")
         self.assertEqual(self.cli(*common, "--risk", "high")["selected"]["effort"], "high")
         self.assertEqual(self.cli(*common, "--require-capability", "images")["selected"]["provider"], "codex")
-        self.cli("plan", *self.dispatch(), "--model", "claude-sonnet-5-5", "--require-capability", "images",
+        self.cli("plan", *self.dispatch(), "--model", "claude-sonnet-5-6", "--require-capability", "images",
                  expected=2)
-        self.assertIn("cost_cap", self.cli("capabilities")["claude-sonnet-5-5"]["features"])
+        self.assertIn("cost_cap", self.cli("capabilities")["claude-sonnet-5-6"]["features"])
         details = capabilities("gpt-6.2-sol", {"models": {"gpt-6.2-sol": {"supported_efforts": ["low", "high"]}}})
         self.assertEqual(details["supported_efforts"], ["high"])
         self.assertEqual(details["effort_source"], "local_cache")
@@ -213,7 +213,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.install_codex_fixture(10)
         cases = [{"prompt": f"case {i}", "verify": ["test", "-f", "codex-started"]} for i in range(5)]
         args = ["benchmark", "--task-type", "coding", "--allow-provider", "claude", "--allow-provider", "codex",
-                "--models", "claude-sonnet-5-5,gpt-6.2-sol", "--efforts", "medium",
+                "--models", "claude-sonnet-5-6,gpt-6.2-sol", "--efforts", "medium",
                 "--suite", self.manifest(cases), "--cwd", str(self.repo)]
         self.assertEqual(self.cli(*args)["runs"], 10)
         self.assertFalse(self.cache.exists())
@@ -238,7 +238,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
     def test_validate_entire_benchmark_before_launch(self) -> None:
         args = ["benchmark", "--task-type", "coding", "--allow-provider", "claude", "--execute",
-                "--models", "claude-sonnet-5-5,gpt-6.2-sol", "--cwd", str(self.repo)]
+                "--models", "claude-sonnet-5-6,gpt-6.2-sol", "--cwd", str(self.repo)]
         case = {"prompt": "edit", "verify": ["true"]}
         for suite in ([case], [case, case], [case, {"prompt": "ok", "verify": "false"}]):
             self.cli(*args, "--suite", self.manifest(suite), expected=2)
@@ -257,7 +257,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         cases = [{"prompt": f"case {i}", "verify": ["true"]} for i in range(2)]
         with patch.object(oj, "execute_subprocess", side_effect=move_head_after_first_worker):
             report = self.cli("benchmark", "--task-type", "coding", "--allow-provider", "claude",
-                              "--models", "claude-sonnet-5-5", "--efforts", "medium", "--suite", self.manifest(cases),
+                              "--models", "claude-sonnet-5-6", "--efforts", "medium", "--suite", self.manifest(cases),
                               "--cwd", str(self.repo), "--execute")
         self.assertNotEqual(self.head(self.repo), base)
         self.assertEqual(report["commit"], base)
@@ -292,7 +292,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
     def test_interrupted_benchmark_cannot_influence_routing(self) -> None:
         path = self.manifest([{"prompt": "stop", "verify": ["true"]}])
         report = self.cli("benchmark", "--execute", "--task-type", "coding", "--suite", path,
-                          "--models", "claude-sonnet-5-5", "--allow-provider", "claude",
+                          "--models", "claude-sonnet-5-6", "--allow-provider", "claude",
                           "--cwd", str(self.repo), expected=1)
         self.assertEqual(report["status"], "incomplete")
         self.assertEqual(len(report["trials"]), 1)
@@ -1373,7 +1373,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         report, _ = self.run_steps([spec], jobs={"max_attempts": {"a": 2}, "retry_escalation": True})
         a = report["jobs"][0]
         self.assertEqual([(row["model"], row["effort"]) for row in a["attempts"]],
-                         [("claude-sonnet-5-5", "medium"), ("claude-sonnet-5-5", "high")])
+                         [("claude-sonnet-5-6", "medium"), ("claude-sonnet-5-6", "high")])
         self.assertTrue(a["verified"])
         self.assertEqual(len(Path(a["cwd"], "count.txt").read_text().splitlines()), 2)
         second = json.loads(calls.read_text().splitlines()[1])
@@ -1381,7 +1381,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
     def test_retry_escalation_is_opt_in_and_respects_pins(self) -> None:
         for enabled, extra in ((False, {"task_type": "coding"}), (True, {}),
-                               (True, {"task_type": "coding", "model": "claude-sonnet-5-5"})):
+                               (True, {"task_type": "coding", "model": "claude-sonnet-5-6"})):
             with self.subTest(enabled=enabled, extra=extra):
                 self.counting_worker()
                 spec = {"id": "a", "worktree": "w", "verify": PASS_SECOND, **extra}
@@ -1399,7 +1399,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         a = report["jobs"][0]
         self.assertTrue(a["verified"])
         self.assertEqual([(row["provider"], row["model"], row["effort"]) for row in a["attempts"]],
-                         [("claude", "claude-sonnet-5-5", "medium")] * 2)
+                         [("claude", "claude-sonnet-5-6", "medium")] * 2)
         self.assertIn("--resume", json.loads(calls.read_text().splitlines()[1]))
 
     def test_retry_escalation_routing_error_preserves_failed_attempt_and_other_steps(self) -> None:
@@ -1446,7 +1446,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
         a = report["jobs"][0]
         self.assertTrue(a["verified"])
         self.assertEqual([row["provider"] for row in a["attempts"]], ["claude", "codex"])
-        self.assertEqual([row["model"] for row in a["attempts"]], ["claude-sonnet-5-5", "gpt-6.2-sol"])
+        self.assertEqual([row["model"] for row in a["attempts"]], ["claude-sonnet-5-6", "gpt-6.2-sol"])
         self.assertTrue(Path(a["cwd"], "codex-started").exists())
         self.assertEqual(oj.load_job(a["job_id"])["provider"], "codex")
         self.assertEqual(report["by_provider"]["codex"]["usage_totals"]["output_tokens"], 1)
@@ -2281,7 +2281,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             with self.subTest(invalid=invalid):
                 session = f"bad-{index}"
                 atomic_json(runtime_state.session_file("claude", session),
-                            {"cwd": str(self.repo), "model": "claude-sonnet-5-5", "effort": "high", **invalid})
+                            {"cwd": str(self.repo), "model": "claude-sonnet-5-6", "effort": "high", **invalid})
                 report = self.parallel([{"id": "invalid", "resume": session}, {"id": "independent"}],
                                        "--max-workers", "1", expected=1)
                 failed, independent = report["jobs"]
@@ -2388,7 +2388,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
             self.assertEqual(oj.main(["dashboard", "--html", str(page)]), 0)
         self.assertIn("For review 1", out.getvalue())
         report = page.read_text()
-        self.assertIn("claude-sonnet-5-5", report)
+        self.assertIn("claude-sonnet-5-6", report)
         self.assertNotIn("private-marker", report)
         self.assertNotIn(str(self.repo), report)
         self.cli("dashboard", "--html", str(page), expected=2)
@@ -2810,7 +2810,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
 
                 saved = {"--routing-policy": "economy", "--allow-provider": ["claude"],
                          "--claude-model": "claude-haiku-5-5", "--claude-effort": "high",
-                         "--coding-model": "claude-opus-5-5", "--coding-effort": "high"}
+                         "--coding-model": "claude-opus-5-6", "--coding-effort": "high"}
                 self.assertEqual(send("/api/settings", saved, Origin="http://other.example")[0], 403)
                 self.assertEqual(send("/api/settings", saved, **{"X-Dashboard-Token": "invalid"})[0], 403)
                 saved_view = send("/api/settings", saved)[1]
@@ -2820,7 +2820,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 self.assertIn("--model=claude-haiku-5-5", preview)
                 self.assertIn("--effort=high", preview)
                 self.assertEqual(saved_view["review_defaults"], {
-                    "claude": {"model": "claude-opus-5-5", "effort": "high"},
+                    "claude": {"model": "claude-opus-5-6", "effort": "high"},
                     "codex": {"model": "gpt-6.3-astra", "effort": "high"},
                 })
                 role_fields = {role[key] for role in saved_view["roles"] for key in ("model", "effort")}
@@ -2833,7 +2833,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--host-reserve-percent": "20% with a host provider",
                     "--model": "Automatic routing",
                     "--effort": "Set by routing",
-                    "--claude-model": "claude-sonnet-5-5",
+                    "--claude-model": "claude-sonnet-5-6",
                     "--claude-effort": "Medium",
                     "--codex-model": "gpt-6.2-sol",
                     "--codex-effort": "Medium",
@@ -2860,7 +2860,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 prepared = send("/api/commands", {**route, "operation": "preview"})[1]
                 self.assertIn("--routing-policy=economy", prepared["command"])
                 self.assertIn("--allow-provider=claude", prepared["command"])
-                self.assertIn("--preferred-model=claude-opus-5-5", prepared["command"])
+                self.assertIn("--preferred-model=claude-opus-5-6", prepared["command"])
                 self.assertIn("--preferred-effort=high", prepared["command"])
                 self.assertEqual(send("/api/settings", {})[0], 200)
                 with patch("dashboard_commands.subprocess.Popen") as popen:

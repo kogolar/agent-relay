@@ -299,7 +299,7 @@ async function run() {
         // The runner must accept every option flag that the extension can send.
         const options = {
             taskType: 'tests_fast', maxAttempts: 1, maxCostUsd: 5,
-            preferredModel: 'claude-sonnet-5-5', preferredEffort: 'high',
+            preferredModel: 'claude-sonnet-5-6', preferredEffort: 'high',
         };
         const limited = await invoke(runner, dispatchArgs('plan', cwd, ['claude'], verify, options), { input: 'preview' });
         assert.equal(limited.code, 0);

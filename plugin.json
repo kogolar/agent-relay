@@ -3,7 +3,7 @@
   "name": "agent-relay",
   "displayName": "Relay",
   "version": "1.14.1",
-  "description": "Smart multi-model orchestrator for Antigravity routing tasks across native Gemini 4 (Neon, Carbon, Hydrogen), Claude 5.5 / Fable 5.2, and OpenAI GPT-6 (Astra, Sol, Terra, Luna) with lean token defaults, no low reasoning, on-demand shared skills, and mid-task limit handoffs.",
+  "description": "Smart multi-model orchestrator for Antigravity routing tasks across native Gemini 4 (Neon, Carbon, Hydrogen), Claude 5.6 / Fable 5.2, and OpenAI GPT-6 (Astra, Sol, Terra, Luna) with lean token defaults, no low reasoning, on-demand shared skills, and mid-task limit handoffs.",
   "category": [
     "Developer Tools",
     "AI & Agents"
@@ -27,7 +27,7 @@
   ],
   "suggestedPrompts": [
     "Run Relay preflight to check Claude, Codex, and active cooldowns",
-    "Route and execute a parallel refactor using Claude Sonnet 5.5 and GPT-6.2 Sol in isolated git worktrees",
+    "Route and execute a parallel refactor using Claude Sonnet 5.6 and GPT-6.2 Sol in isolated git worktrees",
     "Search my shared skills for debugging or code review workflows"
   ]
 }

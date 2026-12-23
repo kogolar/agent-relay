@@ -151,26 +151,26 @@ Select **Needs review**. Open the job and check that `relay-demo.txt` contains `
 | Provider | Models |
 | --- | --- |
 | Gemini | Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen |
-| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` |
+| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-fable-5-2` |
 | Codex CLI | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
 
 The table shows the starting order for `route --task-type`. Read each row from left to right. Policy, host quota, provider restrictions and local availability can change the selection. For Gemini model flags, use `gemini-4-neon`, `gemini-4-carbon` or `gemini-4-hydrogen`.
 
 | Task type | First choice | Effort | Fallback order |
 | --- | --- | --- | --- |
-| `orchestration` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.2-sol` |
-| `ui_prototype` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.1-terra` |
-| `coding` | `claude-sonnet-5-5` | `medium` | `gpt-6.2-sol` → Gemini 4 Neon |
-| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-5` → Gemini 4 Hydrogen |
+| `orchestration` | Gemini 4 Neon | `medium` | `claude-sonnet-5-6` → `gpt-6.2-sol` |
+| `ui_prototype` | Gemini 4 Neon | `medium` | `claude-sonnet-5-6` → `gpt-6.1-terra` |
+| `coding` | `claude-sonnet-5-6` | `medium` | `gpt-6.2-sol` → Gemini 4 Neon |
+| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-6` → Gemini 4 Hydrogen |
 | `scan_triage` | `claude-haiku-5-5` | `medium` | `gpt-6-luna` → Gemini 4 Hydrogen |
-| `visual_budget` | `gpt-6.1-terra` | `medium` | Gemini 4 Neon → `claude-sonnet-5-5` |
-| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
-| `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` → Gemini 4 Carbon |
-| `long_context` | Gemini 4 Neon | `medium` | `gpt-6.2-sol` → `claude-sonnet-5-5` |
-| `security_review` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
-| `security_long_context` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
-| `review` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
-| `extreme_debug` | `claude-fable-5-2` | `high` | `gpt-6.3-astra` → `claude-opus-5-5` → Gemini 4 Carbon |
+| `visual_budget` | `gpt-6.1-terra` | `medium` | Gemini 4 Neon → `claude-sonnet-5-6` |
+| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-6` → Gemini 4 Carbon |
+| `architecture_refactor` | `claude-opus-5-6` | `high` | `gpt-6.3-astra` → Gemini 4 Carbon |
+| `long_context` | Gemini 4 Neon | `medium` | `gpt-6.2-sol` → `claude-sonnet-5-6` |
+| `security_review` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-6` |
+| `security_long_context` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-6` |
+| `review` | `gpt-6.3-astra` | `high` | `claude-opus-5-6` → Gemini 4 Carbon |
+| `extreme_debug` | `claude-fable-5-2` | `high` | `gpt-6.3-astra` → `claude-opus-5-6` → Gemini 4 Carbon |
 
 For `review` and `security_review`, supply `--author-provider`. Relay excludes that provider from the entire row. For example, use `route --task-type review --author-provider claude` for code that Claude wrote.
 
@@ -329,7 +329,7 @@ The [sample suite](docs/benchmark-coding.json) has five Python tasks. This previ
 
 ```sh
 python3 "$RUNNER" benchmark --task-type coding --suite docs/benchmark-coding.json \
-  --models claude-sonnet-5-5,gpt-6.2-sol --efforts medium \
+  --models claude-sonnet-5-6,gpt-6.2-sol --efforts medium \
   --allow-provider claude --allow-provider codex --host-provider codex
 ```
 

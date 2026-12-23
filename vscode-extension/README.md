@@ -143,7 +143,7 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Max Attempts** | empty | The number of tries: 1, 2, or 3. A failed check starts the next try. Empty uses **Dispatch attempts** from the dashboard settings, or 1. |
 | **Max Job Cost Usd** | empty | The cost limit for each job, in US dollars. Empty uses **Job cost limit (USD)** from the dashboard settings, or no limit. Only your user settings can set it, so a project cannot remove your limit. |
 | **Attempt Timeout Minutes** | runner default | The time limit for each try, in minutes. Empty uses the timeout saved in the dashboard settings, or 120 minutes. |
-| **Preferred Model** | empty | The model that the router tries first, for example `claude-sonnet-5-5`. Empty uses the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence. |
+| **Preferred Model** | empty | The model that the router tries first, for example `claude-sonnet-5-6`. Empty uses the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence. |
 | **Preferred Effort** | empty | The reasoning effort for the preferred model. It applies only when **Preferred Model** is set. |
 | **Host Provider** | none | The agent that you use at the same time as Relay, for example Claude Code in VS Code. Relay keeps part of its quota for you. See [Protect the quota of your own agent](#protect-the-quota-of-your-own-agent). Only your user settings can set it. |
 | **Host Reserve Percent** | empty | The part of each host quota window that Relay does not use. Empty uses the reserve saved in the dashboard settings, or 20%. Only your user settings can set it. |
