@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.12.0
+
+- The extension includes runner 1.15.0.
+- Claude Opus 5.6 and Claude Sonnet 5.6 are available. They replace the 5.5 models in all default routes. You can still select Opus 5.5 and Sonnet 5.5 by name.
+- The cost estimate for Claude Opus 5.5 now uses the correct price. The earlier estimate was two times too high.
+
 ## 1.11.1
 
 - The extension includes runner 1.14.1.
