@@ -125,6 +125,22 @@ class FailureReviewTests(test_execution.ExecutionFixture):
             self.assertIn("output-marker", review["argv"][-1])
             self.assert_no_text_in_state()
 
+    def test_too_few_routes_give_a_warning(self) -> None:
+        out, err = io.StringIO(), io.StringIO()
+        argv = ["dispatch", "--allow-provider", "claude", "--allow-provider", "codex", "--task-type", "coding",
+                "--prompt", "x", "--cwd", str(self.repo), "--verify-json", '["true"]', "--max-attempts", "3",
+                "--diagnose-failures", "--dry-run"]
+        for routes, warned in ((2, True), (3, False)):
+            def plan(args, *_):
+                args.selection = []
+                return [("codex", "gpt-6.2-sol", "medium")] * routes
+
+            with self.subTest(routes=routes), patch.object(oj, "dispatch_plan", side_effect=plan), \
+                    redirect_stdout(out), redirect_stderr(err):
+                err.truncate(0)
+                self.assertEqual(oj.main(argv), 0)
+                self.assertEqual("no failure review can run" in err.getvalue(), warned)
+
     def test_reviewer_sees_the_edits_of_all_attempts(self) -> None:
         self.worker("Path('app.py').write_text('first-edit') if run == 1 else None")
         for loop in self.loops():

@@ -3762,6 +3762,9 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         prompt = with_context(prompt, read_manifest(args.context_file))
     quota_reads: dict[str, ProviderQuota] = {}
     plan = dispatch_plan(args, cwd, quota_reads)
+    if args.diagnose_failures and len(plan) <= DIAGNOSIS_AFTER_ATTEMPT:
+        print(f"Warning: no failure review can run, because routing gives fewer than {DIAGNOSIS_AFTER_ATTEMPT + 1} attempts. "
+              "Use --dry-run to see the plan. Check the provider quota and the host reserve.", file=sys.stderr)
     if args.model:
         provider, model, effort = plan[0]
         execution_settings(provider, model, effort, None, cwd, None)
