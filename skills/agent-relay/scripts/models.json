@@ -53,8 +53,8 @@
       "provider": "claude",
       "execution": "cli",
       "display_name": "Claude Opus 5.5",
-      "input_per_1m": 8.0,
-      "output_per_1m": 40.0
+      "input_per_1m": 4.0,
+      "output_per_1m": 20.0
     },
     "claude-opus-5-6": {
       "provider": "claude",
