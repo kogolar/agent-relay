@@ -26,7 +26,7 @@ from costs import cost_estimate, cost_totals
 from workflow import (CONTEXT_LIMIT, BaselineStopped, base_chain, base_sources, check_summary, compare_checks,
                       compose_prompt, dependencies, gate_mode, has_worktree_label, producers, read_manifest,
                       render_context, repository_key, result_sources, schedule, ungated_steps, with_context,
-                      WorkflowBudget, workflow_charge)
+                      WorkflowBudget, paid_runs, workflow_charge)
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import (ACTIVE, AWAITING_STEP_APPROVAL, SKIPPED, STEP_DECISIONS, Job, control, load_job,
@@ -1124,6 +1124,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
     "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
     "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd", "path_guard",
+    "diagnosis",
 )
 
 
@@ -2261,7 +2262,7 @@ def check_base_jobs(specs: list[dict[str, Any]], args: argparse.Namespace, *,
 
 JOBS_OBJECT_FIELDS = ("jobs", "strict_gates", "recheck_upstream", "manual_checks", "approve_before",
                       "approval_timeout_minutes", "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths",
-                      "retry_escalation", "failure_output")
+                      "retry_escalation", "failure_output", "diagnose_failures")
 MANUAL_CHECKS_PER_STEP = 20
 MANUAL_CHECK_CHARS = 500
 DEFAULT_APPROVAL_MINUTES = 60
@@ -2282,6 +2283,7 @@ class JobsSpec(NamedTuple):
     allowed_paths: dict[str, list[str]] = {}
     retry_escalation: bool = False
     failure_output: bool = True
+    diagnose_failures: bool = False
 
 
 def parse_manual_checks(value: object, graph: dict[str, list[str]]) -> dict[str, list[str]]:
@@ -2359,14 +2361,15 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             recheck_upstream = data["recheck_upstream"]
         options = {key: data[key] for key in ("manual_checks", "approve_before", "approval_timeout_minutes",
                                               "max_attempts", "workflow_budget_usd", "protected_paths", "allowed_paths",
-                                              "retry_escalation", "failure_output") if key in data}
+                                              "retry_escalation", "failure_output",
+                                              "diagnose_failures") if key in data}
         data = data["jobs"]
     if not isinstance(data, list) or not data:
         raise ValueError("Jobs specification must be a non-empty JSON array.")
     for idx, item in enumerate(data):
         if not isinstance(item, dict):
             raise ValueError(f"Job at index {idx} must be a JSON object.")
-        for field in ("retry_escalation", "failure_output"):
+        for field in ("retry_escalation", "failure_output", "diagnose_failures"):
             if field in item:
                 raise ValueError(f"Set {field} in the jobs object, not on a step.")
         if "protected_paths" in item or "allowed_paths" in item:
@@ -2421,8 +2424,13 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     failure_output = options.get("failure_output", True)
     if type(failure_output) is not bool:
         raise ValueError("failure_output must be true or false.")
+    diagnose = options.get("diagnose_failures", False)
+    if type(diagnose) is not bool:
+        raise ValueError("diagnose_failures must be true or false.")
+    if diagnose and not any(count > DIAGNOSIS_AFTER_ATTEMPT for count in attempts.values()):
+        raise ValueError(f"diagnose_failures needs a step with max_attempts {MAX_STEP_ATTEMPTS}.")
     return JobsSpec(data, strict_gates, recheck_upstream, manual, approvals, minutes, attempts, workflow_budget,
-                    protected, allowed, escalation, failure_output)
+                    protected, allowed, escalation, failure_output, diagnose)
 
 
 DEFAULT_CHECK_TIMEOUT = orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT
@@ -2526,6 +2534,8 @@ class WorkflowRun:
                     "retry_escalation": bool(jobs_spec.retry_escalation and task and not (
                         spec.get("model") or args.model or spec.get("resume"))
                         and jobs_spec.max_attempts.get(keys[idx], 1) > 1),
+                    "diagnose_failures": (jobs_spec.diagnose_failures
+                                          and jobs_spec.max_attempts.get(keys[idx], 1) > DIAGNOSIS_AFTER_ATTEMPT),
                     "add_dirs": normalize_str_list(spec.get("add_dirs")),
                     "restricted": bool(spec.get("restricted", False)),
                     "task": task, "author": author, "complexity": complexity, "risk": risk, "policy": policy,
@@ -2602,7 +2612,8 @@ class WorkflowRun:
                        "approve_before": list(jobs_spec.approve_before),
                        "approval_timeout_minutes": jobs_spec.approval_timeout_minutes if jobs_spec.approve_before else None,
                        "max_attempts": jobs_spec.max_attempts, "retry_escalation": jobs_spec.retry_escalation,
-                       "failure_output": jobs_spec.failure_output}
+                       "failure_output": jobs_spec.failure_output,
+                       "diagnose_failures": jobs_spec.diagnose_failures}
         for field in ("protected_paths", "allowed_paths"):
             if getattr(jobs_spec, field):
                 gate_report[field] = getattr(jobs_spec, field)
@@ -2691,6 +2702,7 @@ class WorkflowRun:
             preview["needs_approval"] = plan["approval"]
             preview["max_attempts"] = plan["max_attempts"]
             preview["retry_escalation"] = plan["retry_escalation"]
+            preview["diagnose_failures"] = plan["diagnose_failures"]
             if "path_guard" in plan:
                 preview["path_guard"] = plan["path_guard"]
             # The facts block is measured at launch. The dry run plans its limit.
@@ -2736,7 +2748,7 @@ class WorkflowRun:
         entry["result_status"] = entry.get("result_status") or job.data["result_status"]
         if self.budget is not None:
             reservation = job.data["workflow_budget_reservation_usd"]
-            charge = workflow_charge(job.data["attempts"] or [{}], reservation) if launched else 0
+            charge = workflow_charge(paid_runs(job.data), reservation) if launched else 0
             job.data["workflow_budget_charge_usd"] = float(charge)
             entry.update({field: job.data[field] for field in ("workflow_budget_usd",
                           "workflow_budget_reservation_usd", "workflow_budget_charge_usd")})
@@ -2989,6 +3001,10 @@ class WorkflowRun:
         attempts: list[dict[str, Any]] = []
         job.data["attempts"] = attempts
         runs: list[dict[str, Any]] = []
+        # The reviewer uses the limits of the step, but it is not an attempt.
+        spent: list[dict[str, Any]] = []
+        review: DiagnosisRun | None = None
+        diagnosis = ""
         seen: set[str] = set()
         first_prompt = prompt
         active_plan = plan
@@ -3054,6 +3070,7 @@ class WorkflowRun:
                         entry["runner_error"] = "Could not measure the path rule result. Check the Git worktree."
                 record.update(path_guard_status=guard["status"], failure=reason)
             attempts.append(record)
+            spent.append(record)
             note = output = ""
             if plan["verify"]:
                 record["verification_expected"] = True
@@ -3074,10 +3091,35 @@ class WorkflowRun:
                 record["failure"] = reason
                 job.data.update(verification_expected=True, verified=record["verified"])
                 entry.update(verification_expected=True, verified=record["verified"])
+            if (plan["diagnose_failures"] and len(attempts) == DIAGNOSIS_AFTER_ATTEMPT and reason in DIAGNOSED_FAILURES
+                    and not budget_stop(spent, limits)):
+                if stop := job.stop_reason():
+                    reason = stop
+                    break
+                job.update("verifying", phase="diagnosis", attempts=attempts)
+                providers = [name for name in (VALID_PROVIDERS if plan["allowed"] is None else plan["allowed"])
+                             if not self.breakers[name].is_set()]
+                review = run_diagnosis(
+                    job, entry, task_prompt=first_prompt, note=note, output=output, complexity=plan["complexity"],
+                    risk=plan["risk"], policy=plan["policy"], allowed=providers, host_reserve=plan["host_reserve"],
+                    timeout=plan["timeout"],
+                    max_budget_usd=limits["cost_usd"] - sum(row["cost_usd"] for row in spent) if limits else None)
+                job.data["diagnosis"] = review.record()
+                if review.payload:
+                    runs.append(review.payload)
+                if review.usage:
+                    spent.append(review.usage)
+                stop = (job.stop_reason() or budget_stop(spent, limits)
+                        or (STOP_REASONS.get(review.diagnosis.verdict) if review.diagnosis else None))
+                if stop:
+                    reason = stop
+                    break
+                if review.diagnosis:
+                    reason, diagnosis = "verification_failed", render_diagnosis(review.diagnosis)
             if reason not in ("verification_failed", "upstream_check_failed") or len(attempts) >= plan["max_attempts"]:
                 break
             stop = (job.stop_reason() or ("provider_stopped" if self.breakers[prov].is_set() else None)
-                    or budget_stop(attempts, limits))
+                    or budget_stop(spent, limits))
             if stop:
                 reason = stop
                 break
@@ -3109,10 +3151,10 @@ class WorkflowRun:
             if stop:
                 reason = stop
                 break
-            retry = retry_instruction(note, output)
+            retry = retry_instruction(note, output, diagnosis)
             prompt = retry if resume else first_prompt + "\n" + retry
             if limits:
-                budget = limits["cost_usd"] - sum(row["cost_usd"] for row in attempts)
+                budget = limits["cost_usd"] - sum(row["cost_usd"] for row in spent)
             fields = ("snapshot_commit", "check_cwd", "upstream_checks", "path_guard")
             retry_state = {field: job.data[field] for field in fields if field in job.data}
             for field in fields[:-1]:
@@ -3130,6 +3172,8 @@ class WorkflowRun:
             if "outcome" in entry:
                 entry["outcome"]["changed_files"] = entry["dirty_files"]
         entry["stop_reason"] = reason
+        if plan["diagnose_failures"]:
+            entry["diagnosis"] = review.report() if review else {"status": "not_run"}
         if self.out_dir is not None:
             prefix = f"{plan['index'] + 1:02d}_{slugify(plan['name'])}"
             stdout_path = self.out_dir / f"{prefix}.stdout.txt"
@@ -3260,8 +3304,9 @@ class WorkflowRun:
         # A combined row cannot estimate mixed models at the last model's rates.
         cost_rows = []
         for row in started_jobs:
-            if len({(attempt["provider"], attempt["model"]) for attempt in row["attempts"]}) > 1:
-                cost_rows.extend(row["attempts"])
+            paid = paid_runs(row)
+            if len({(run.get("provider"), run.get("model")) for run in paid}) > 1:
+                cost_rows.extend(paid)
             else:
                 cost_rows.append({**row, "cost_usd": row.get("total_cost_usd")})
         estimated = cost_totals(cost_rows)
@@ -3608,9 +3653,10 @@ class DiagnosisRun(NamedTuple):
     def report(self) -> dict[str, Any]:
         """For the caller's result only, because it has the text of the reviewer."""
         text = {} if self.diagnosis is None else {name: getattr(self.diagnosis, name) for name in ("cause", "evidence", "fix")}
-        return {**self.summary, **text}
+        return {**self.record(), **text}
 
     def record(self) -> dict[str, Any]:
+        """For the job record: no text from the model."""
         return {**self.summary, "usage": self.usage}
 
 

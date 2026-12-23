@@ -313,7 +313,8 @@ class SupervisorTests(test_execution.ExecutionFixture):
             with self.subTest(code=code):
                 result, _, _ = self.dispatch_with_diagnosis(code, verdict=None)
                 self.assertEqual((result["stop_reason"], len(result["attempts"])), (reason, attempts))
-                self.assertEqual(result["diagnosis"], {"status": "failed"})
+                self.assertEqual(result["diagnosis"]["status"], "failed")
+                self.assertNotIn("cause", result["diagnosis"])
 
     def test_no_diagnosis_when_the_second_attempt_passes(self) -> None:
         code = "from pathlib import Path; p = Path('n'); old = p.exists(); p.touch(); raise SystemExit(0 if old else 1)"
