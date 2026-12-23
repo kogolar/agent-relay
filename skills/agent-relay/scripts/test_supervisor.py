@@ -243,6 +243,110 @@ class SupervisorTests(test_execution.ExecutionFixture):
                 self.assertEqual(result.usage is not None, ran)
                 self.assertNotIn(load_job(result.summary["job_id"])["status"], oj.ACTIVE)
 
+    def test_diagnosis_with_a_dollar_limit_needs_a_cost_cap(self) -> None:
+        with patch.object(oj, "route_report", return_value={"fallback_chain": []}) as route, Job().track() as parent:
+            for budget, required in ((None, ["structured_output"]), (1.0, ["structured_output", "cost_cap"])):
+                oj.run_diagnosis(parent, {"provider": "claude", "cwd": str(self.repo)}, task_prompt="t", note="n",
+                                 output="", complexity="standard", risk="standard", policy="balanced",
+                                 allowed=["codex"], host_reserve=HostReserve(), timeout=None, max_budget_usd=budget)
+                self.assertEqual(route.call_args.kwargs["required"], required)
+
+    def test_diagnosis_routing_error_is_unavailable(self) -> None:
+        with patch.object(oj, "route_report", side_effect=ValueError("bad")), Job().track() as parent, \
+                redirect_stderr(io.StringIO()):
+            result = oj.run_diagnosis(parent, {"provider": "claude", "cwd": str(self.repo)}, task_prompt="t", note="n",
+                                      output="", complexity="standard", risk="standard", policy="balanced",
+                                      allowed=["codex"], host_reserve=HostReserve(), timeout=None, max_budget_usd=None)
+        self.assertEqual(result.summary, {"status": "unavailable"})
+
+    def dispatch_with_diagnosis(self, code: str, *extra: str, verdict: str | None = "code", cost: float = 0.1,
+                                expected: int = 1, before=None) -> tuple:
+        """Three claude attempts at 0.2 dollars each, with a simulated reviewer."""
+        model = next(name for name, info in oj.MODEL_CATALOG.items() if info["provider"] == "claude")
+
+        def plan(args, *_):
+            args.selection = []
+            return [("claude", model, "medium")] * 3
+
+        def review(job, *_, **options):
+            if before:
+                before(job)
+            answer = Diagnosis(**{**self.ANSWER, "verdict": verdict}) if verdict else None
+            summary = {"status": "completed", "verdict": verdict} if verdict else {"status": "failed"}
+            return oj.DiagnosisRun(answer, summary, None, {"cost_usd": cost, "input_tokens": 1, "output_tokens": 1})
+
+        with patch.object(oj, "dispatch_plan", side_effect=plan), \
+                patch.object(oj, "run_diagnosis", side_effect=review) as reviewer, \
+                patch.object(oj, "execute_single_run", wraps=oj.execute_single_run) as execute:
+            result = self.cli(*self.args(code), "--allow-provider", "codex", "--max-attempts", "3",
+                              "--diagnose-failures", *extra, expected=expected)
+        return result, reviewer, execute
+
+    SAME = "print('AssertionError: 3 != 4'); raise SystemExit(1)"
+    NEW = "import time; print(time.time_ns()); raise SystemExit(1)"
+
+    def test_code_diagnosis_reaches_the_last_attempt(self) -> None:
+        for code in (self.SAME, self.NEW):
+            with self.subTest(code=code):
+                result, reviewer, execute = self.dispatch_with_diagnosis(code)
+                self.assertEqual((len(result["attempts"]), result["verified"]), (3, False))
+                reviewer.assert_called_once()
+                self.assertEqual(reviewer.call_args.kwargs["task_prompt"], "original-marker")
+                prompts = [call.kwargs["prompt"] for call in execute.call_args_list]
+                self.assertEqual(["Reviewer diagnosis" in prompt for prompt in prompts], [False, False, True])
+                self.assertIn("cause-marker", prompts[2])
+                self.assertTrue(prompts[2].endswith("The supervisor will verify again."))
+                record = load_job(result["job_id"])
+                self.assertEqual(record["diagnosis"]["verdict"], "code")
+                self.assertNotIn("cause-marker", json.dumps(record))
+
+    def test_other_verdicts_stop_the_job(self) -> None:
+        for verdict, reason in oj.STOP_REASONS.items():
+            with self.subTest(verdict=verdict):
+                result, _, _ = self.dispatch_with_diagnosis(self.NEW, verdict=verdict)
+                self.assertEqual((result["status"], result["stop_reason"], len(result["attempts"])),
+                                 ("failed", reason, 2))
+                self.assertEqual(result["diagnosis"]["cause"], "cause-marker")
+
+    def test_failed_diagnosis_keeps_the_old_behavior(self) -> None:
+        for code, reason, attempts in ((self.SAME, "repeated_failure", 2), (self.NEW, "verification_failed", 3)):
+            with self.subTest(code=code):
+                result, _, _ = self.dispatch_with_diagnosis(code, verdict=None)
+                self.assertEqual((result["stop_reason"], len(result["attempts"])), (reason, attempts))
+                self.assertEqual(result["diagnosis"], {"status": "failed"})
+
+    def test_no_diagnosis_when_the_second_attempt_passes(self) -> None:
+        code = "from pathlib import Path; p = Path('n'); old = p.exists(); p.touch(); raise SystemExit(0 if old else 1)"
+        result, reviewer, _ = self.dispatch_with_diagnosis(code, expected=0)
+        reviewer.assert_not_called()
+        self.assertEqual(result["diagnosis"], {"status": "not_run"})
+
+    def test_diagnosis_cost_counts_against_the_job(self) -> None:
+        result, reviewer, _ = self.dispatch_with_diagnosis(self.NEW, "--max-job-cost-usd", "1", cost=0.7)
+        self.assertEqual((result["stop_reason"], len(result["attempts"])), ("budget_exceeded", 2))
+        self.assertAlmostEqual(reviewer.call_args.kwargs["max_budget_usd"], 0.6)
+        _, _, execute = self.dispatch_with_diagnosis(self.NEW, "--max-job-cost-usd", "1", cost=0.1)
+        self.assertAlmostEqual(execute.call_args.kwargs["max_budget_usd"], 0.5)
+
+    def test_cancel_during_diagnosis_stops_the_job(self) -> None:
+        result, _, _ = self.dispatch_with_diagnosis(self.NEW, expected=130,
+                                                    before=lambda job: oj.control(job.key, "cancel"))
+        self.assertEqual((result["stop_reason"], len(result["attempts"])), ("cancelled", 2))
+
+    def test_diagnosis_gets_no_output_when_it_is_off(self) -> None:
+        _, reviewer, _ = self.dispatch_with_diagnosis(self.NEW, "--no-failure-output")
+        self.assertEqual(reviewer.call_args.kwargs["output"], "")
+
+    def test_diagnose_failures_needs_three_attempts_and_two_providers(self) -> None:
+        two = ("--allow-provider", "codex")
+        for extra in ((*two, "--max-attempts", "2"), ("--max-attempts", "3"), ("--max-attempts", "3", "--allow-provider", "claude"),
+                      (*two, "--max-attempts", "3", "--model", "gpt-6.2-sol")):
+            with self.subTest(extra=extra):
+                self.cli(*self.args(), *extra, "--diagnose-failures", "--dry-run", expected=2)
+        args = self.args()
+        args[args.index("--verify-json") + 1] = '["true"]'
+        self.cli(*args, *two, "--max-attempts", "3", "--skip-check", "--diagnose-failures", "--dry-run", expected=2)
+
     def test_job_lifecycle(self) -> None:
         args = self.args("print('verifier-marker')")
         self.assertTrue(self.cli("plan", *args[1:])["dry_run"])
