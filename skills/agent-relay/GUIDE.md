@@ -387,6 +387,39 @@ python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort medium \
 
 Use `resume` with a session ID to continue a session. Use `review` for a read-only review by Claude or Codex. Use `bg` to start a detached Claude background session.
 
+### Plan a critical or hard job first
+
+Relay does not plan a task before it codes. The `plan` command only previews the route. Your agent makes the plan, or it asks a read-only worker to make it.
+
+| Job | Plan first? |
+| --- | --- |
+| Critical: auth, money, security, data loss, or a data migration | Yes, and you approve the plan |
+| Hard: the cause is unclear, several designs are valid, or an earlier attempt failed | Yes |
+| Routine: the change is clear and easy to check, even if it is large | No |
+
+**Get the plan.** `--restricted` makes the worker read-only. This is one more paid run.
+
+```bash
+python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort high --restricted --compact \
+  --prompt "Plan this change. Do not edit files. Give the files, decisions, constraints, risks, acceptance checks and open questions: ..."
+```
+
+**Check the plan.** Read it, answer its open questions, and save the agreed plan in `plan.json`. You can use the fields `objective` (text) and `files`, `symbols`, `decisions`, `constraints`, `previous_attempts` and `acceptance` (lists of text). Leave out empty fields. The limit is 16,000 characters.
+
+```json
+{
+  "objective": "Expire sessions after 30 minutes without activity.",
+  "files": ["src/session.py", "tests/test_session.py"],
+  "decisions": ["Store the last activity time on the server, because a client can change its own clock."],
+  "constraints": ["Risk: existing sessions have no activity time. Treat them as active once."],
+  "acceptance": ["An idle session gives a 401 response after 30 minutes."]
+}
+```
+
+**Start the coder.** Use `dispatch` in a new session, with `--context-file plan.json` and a check. Tell it to stop and report if the code contradicts the plan. Do not resume the planner session, because it stays read-only.
+
+Do not use `approve_before` in a workflow to approve a plan. Relay does not show the result of the earlier step at that gate.
+
 ### Follow a job in the terminal
 
 ```bash

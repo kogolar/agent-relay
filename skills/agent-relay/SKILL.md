@@ -5,7 +5,7 @@ description: Route delegated jobs across native Gemini, Claude and Codex. Manage
 
 # Agent Relay
 
-Complete small tasks directly. For a larger task, select one owner before detailed exploration. Pass known paths, constraints and acceptance checks. Avoid a second repository scan. If AGY_ORCHESTRATOR_WORKER=1, do the work directly without further delegation.
+Complete small tasks directly. For a larger task, select one owner before detailed exploration. Pass known paths, constraints and acceptance checks. Avoid a second repository scan. Critical and hard jobs get a plan first (see Plan critical and hard jobs). If AGY_ORCHESTRATOR_WORKER=1, do the work directly without further delegation.
 
 Use the bundled runner from this skill’s scripts directory. The default Antigravity installation uses the following path.
 
@@ -33,6 +33,28 @@ Before native Gemini delegation inside Antigravity, run route with --host-provid
 - Keep lean mode. Use --skill NAME only for a necessary skill. Check compatibility with skills search. Use --full-context only for required MCP servers or plugins.
 
 Use capabilities to inspect effort sources and adapter features. Supply --risk separately from --complexity. Use --routing-policy balanced by default. Choose economy for smaller routine workers or quality for high effort. Use --require-capability for a necessary feature. Use --benchmark-id only for a relevant completed comparison. Benchmark previews are local. Get approval for all trial calls before --execute.
+
+## Plan critical and hard jobs
+
+Decide by risk and difficulty. Size alone is not a reason. Do not plan routine jobs.
+
+- **Critical:** the job touches auth, money, security or a data migration, or it can lose data.
+- **Hard:** the cause is unclear, several designs are valid, or an earlier attempt failed.
+
+1. If you already know the code, write the plan yourself. Otherwise, run one read-only planner. It is one more paid run. Select its model with route --task-type orchestration and the job's --risk and --complexity. Ask for the files, decisions, constraints, risks and acceptance checks, and for open questions.
+2. Check the plan. Ask the user about open questions that change the result. For a critical job, show the user the plan and wait for approval before you start the coder.
+3. Write the plan to a JSON file for --context-file. Use only the fields objective, files, symbols, decisions, constraints, previous_attempts and acceptance. Put risks in constraints. Leave out empty fields. The limit is 16000 characters.
+4. Start the coder in a new session. A restricted session stays read-only when you resume it. Pass the planned files, so the coder does not scan the repository again.
+
+```bash
+python3 "$RUNNER" run --host-provider "$HOST_PROVIDER" --provider codex --model gpt-6.2-sol --effort high --restricted --compact \
+  --prompt "Plan this change. Do not edit files. Give the files, decisions, constraints, risks, acceptance checks and open questions: ..."
+python3 "$RUNNER" dispatch --host-provider "$HOST_PROVIDER" --task-type coding --risk high --allow-provider claude --allow-provider codex \
+  --context-file plan.json --verify-json '["python3","-m","unittest","discover"]' \
+  --prompt "Implement the plan in the task context. If the code contradicts the plan, stop and report it."
+```
+
+Do not use `approve_before` to approve a plan. The runner keeps a producer's result private, so the user cannot read the plan at that gate.
 
 ## Execute and verify
 

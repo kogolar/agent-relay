@@ -35,3 +35,4 @@
 | [0036](0036-workflow-path-guards.md) | Enforce workflow step path rules | Accepted | 2026-12-21 |
 | [0037](0037-failure-output-in-retries.md) | Send redacted check output to a retry | Accepted | 2026-12-23 |
 | [0038](0038-failure-diagnosis.md) | Diagnose a repeated check failure before the last attempt | Accepted | 2026-12-23 |
+| [0039](0039-plan-critical-and-hard-jobs.md) | Plan critical and hard jobs before the coder starts | Accepted | 2026-12-23 |
