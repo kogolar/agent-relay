@@ -16,7 +16,7 @@ Users want to see how much each model, task and project costs, and what they can
 3. `usage_insights.py` gives advice with fixed rules. It makes no model request. Each tip names the jobs that caused it. A tip about a cheaper model needs enough checked jobs of the same task for both models.
 4. Each quota read adds one row to `quota/<provider>.jsonl`. A file keeps at most 2000 rows. The rows contain the window name, the percentage and the times. They contain no account data. A live read occurs only before a dispatch, or when the user selects **Check quota now** or runs `quota`.
 5. The charts are in `usage_view.js` and `usage_view.css`, next to the runner. The dashboard page includes them. The extension loads the files from the folder of its active runner, so a report and its charts have the same version. A strict content security policy applies in both places.
-6. `plan` and `dispatch --dry-run` add a forecast for each planned model: the median cost, the 90% cost and the median time of earlier jobs. The forecast names its basis. Without earlier jobs, there is no forecast.
+6. `plan` and `dispatch --dry-run` add a forecast for each planned model: the median cost, the 90% cost and the median time of earlier jobs with the same model and effort. The forecast names its basis. With fewer than 3 such jobs, there is no forecast.
 
 ## Alternatives rejected
 

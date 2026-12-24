@@ -4,7 +4,7 @@ Relay sends one coding task to an AI coding agent on your computer: **Claude Cod
 
 You decide which agents can receive the task. You see the plan before anything runs. Relay never commits to your branches, merges, or pushes your code. Terminal workflows can pass verified code between worktrees. Relay makes snapshot commits only under `refs/relay/workflows/`. Relay deletes the refs at the end of the run.
 
-![The Relay Jobs view with a finished job, its attempt and changed files, and the diff of a changed file](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
+![The Overview, Needs Action and Relay Jobs views, and the diff of a changed file. The data is a demo.](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/jobs-and-diff.png)
 
 For the full documentation, read the [Relay user guide](https://github.com/kogolar/agent-relay/blob/main/skills/agent-relay/GUIDE.md). The dashboard also shows it in its **Guide** tab.
 
@@ -74,7 +74,7 @@ Before a job runs, Relay shows a plan:
 
 - The folder that the agent works in.
 - The agents that you permitted.
-- Each planned attempt: agent, model, and reasoning effort.
+- Each planned attempt: agent, model, and reasoning effort. After at least 3 earlier jobs with the same model and effort, it also shows the usual cost and time.
 - The check command.
 - The start of the task text.
 
@@ -116,6 +116,8 @@ A file with an **R** mark in the Explorer was changed by a job in the last 24 ho
 
 ## See your usage
 
+![The usage report with the cost, tokens, and results, and advice to pay less. The data is a demo.](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/usage.png)
+
 The **Overview** view shows the cost of today and of the last 30 days, a chart, the last known quota, and one piece of advice. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
 
 The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
@@ -144,7 +146,7 @@ To record your decision, select **Accept Job** or **Reject Job** on a job that n
 
 ## The dashboard
 
-Run **Relay: Open Dashboard**, or select the dashboard button in the **Relay Jobs** view. The dashboard opens in your browser on your own computer. It shows the job history, attempts, routing decisions, costs, and quota cooldowns. It can also show jobs from other folders.
+Run **Relay: Open Dashboard**, or select the dashboard button in the **Relay Jobs** view. The dashboard opens in your browser on your own computer. It shows the job history, attempts, routing decisions, costs, and quota cooldowns. Its **Usage** tab has the same report as **Relay: Show Usage Insights**. It can also show jobs from other folders.
 
 ## Settings
 
@@ -196,6 +198,8 @@ The extension settings take precedence over the dashboard settings and the envir
 | "Could not start Python" | Install Python 3.10 or later, or set **Relay: Python Path** to its absolute path. |
 | A provider is not ready, or the plan fails | Install the CLI for that agent (`claude`, `codex`, or `agy`), and sign in to it in a terminal. |
 | "The runner does not know the model …" | Change **Relay: Preferred Model**, or leave it empty. |
+| "Usage needs Relay runner 1.18.0 or later." | Clear **Relay: Runner Path**, or set it to a newer runner. |
+| "… is not on PATH. No worker started." | Install the program of your check command, or correct its name. The job cost nothing. |
 | The job stops with "quota blocked" or "rate limited" | Wait for the limit to reset, or permit another agent for the next job. |
 | The job is "failed" after all its attempts | The check command failed on each try. Open the logs and the diffs. Then fix the change, or run a new job with a clearer task or more attempts. |
 | The job is "authentication required" | Sign in to that agent's CLI in a terminal, then run the job again. |

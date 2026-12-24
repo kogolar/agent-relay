@@ -52,13 +52,14 @@ Relay runs locally. Each CLI sends the task to its own provider with your sign-i
 | --- | --- | --- |
 | Readiness | Check CLIs, sign-ins and cooldowns without a model request. | `preflight` |
 | Routing | See the model, effort and fallback order. | `route --task-type coding` |
-| Preview | Inspect the planned attempts without live quota checks. | `plan` or `dispatch --dry-run` |
+| Preview | Inspect the planned attempts, and the usual cost and time of your earlier jobs, without live quota checks. | `plan` or `dispatch --dry-run` |
 | Verification | Run a trusted check after the worker finishes. | `dispatch --verify-json` |
 | Direct work | Start one worker without a verifier or continue a session. | `run`, `resume` |
 | Review | Request a read-only review from Claude or Codex. | `review --author-provider` |
 | Workflows | Run independent jobs or wait for earlier steps. | `parallel --jobs-file jobs.json` |
 | Handoff | Continue a stopped task with another provider. | `handoff` |
-| Supervision | Follow a job and inspect why it stopped. | `watch ID`, `explain ID`, `dashboard --live` |
+| Supervision | Follow a job, read what the worker does, and inspect why it stopped. | `watch ID`, `trace ID`, `explain ID`, `dashboard --live` |
+| Decisions | See the steps, stopped jobs and results that need your decision, with the most urgent first. | `dashboard --live`, VS Code |
 | Usage | See where money and tokens go, and get advice to pay less. | `usage`, `quota`, `dashboard --live` |
 | Comparison | Compare attempts, time, cost and results. | `metrics --by-task`, `performance`, `benchmark` |
 
@@ -79,7 +80,7 @@ Install [Relay from the VS Code Marketplace](https://marketplace.visualstudio.co
 code --install-extension kogolar.relay-agents
 ```
 
-The extension includes the runner. Open a trusted local folder in desktop VS Code 1.90 or later. Select **Relay** in the Activity Bar. In **Relay Jobs**, select **Preview and Run Job**. Choose the providers, task and check. Read the plan before you select **Run Job**.
+The extension includes the runner. It shows your jobs, the decisions that wait for you, and what your jobs cost. Open a trusted local folder in desktop VS Code 1.90 or later. Select **Relay** in the Activity Bar. In **Relay Jobs**, select **Preview and Run Job**. Choose the providers, task and check. Read the plan before you select **Run Job**.
 
 Expand the finished job to review each diff. See the [extension guide](vscode-extension/README.md) for jobs from a selection, a file or editor text.
 
@@ -208,6 +209,8 @@ Use `--preferred-model` and `--preferred-effort` to keep fallback available. A d
 
 A worker must return a valid final answer. For `dispatch`, your check must also pass. Relay runs the JSON argument list directly in the worker folder with your permissions, without a shell. **Use a trusted check.** A worker can change code that the check runs.
 
+Relay looks for the program of the check before it starts a worker. If the program is not on your `PATH`, the dispatch stops and costs nothing.
+
 | Verifier exit code | Result |
 | --- | --- |
 | `0` | Review the answer and diff. Use `accept ID` or `reject ID` to record your decision. Neither changes files or merges code. |
@@ -316,6 +319,10 @@ Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` fo
 The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
 
 The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens, quota and results by model, task and project. It gives advice from fixed rules and makes no model requests. `usage` prints the same report as JSON.
+
+![The Usage tab with the cost for each day, the cost of each model, and the provider quota. The data is a demo.](docs/assets/dashboard-usage.png)
+
+**Needs action** in the **Jobs** tab lists the workflow steps that wait for approval, the jobs that stopped in the last 3 days, and the results that wait for a review.
 
 Use **Commands** to preview and confirm supported commands. Use the terminal for full output and `parallel`. **Stored records** shows local usage and the cache inventory. **Settings** saves defaults in `settings.json`. See [dashboard settings](skills/agent-relay/GUIDE.md#dashboard-settings) and [which setting wins](skills/agent-relay/GUIDE.md#which-setting-wins). Use `--ignore-settings` on supported commands to skip saved defaults.
 

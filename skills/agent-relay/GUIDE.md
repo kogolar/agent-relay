@@ -332,6 +332,7 @@ Each row shows the cost, the time, and the status. Point to a job to see its mod
 | **Accept Job**, **Reject Job** | Record your review decision for a finished job that waits for acceptance. |
 | **Approve Workflow Step** | For a step that waits for approval: lets it start. A dialog lists the manual checks of its prerequisites. Relay does not run them. |
 | **Reject Workflow Step** | For a step that waits for approval: skips it. You must give a one-line reason. |
+| **Show Orchestrator Activity** | On an **Orchestrator** row: opens the latest activity of your chat in the dashboard. |
 | Select a changed file | Opens a diff against `HEAD`, or against the recorded base for a finished worktree job. |
 | **Open Source Control** | Opens the normal Git view. |
 | **Open Worktree** | Opens a Relay worktree in a new window. It is for a file in a worktree job. |
@@ -401,7 +402,7 @@ Then run it. Replace `plan` with `dispatch`. Add options as necessary:
 | `--outside-antigravity` | Tells the runner that it does not run inside Antigravity. Then Gemini work goes through `agy`. |
 | `--ignore-settings` | Ignores the saved dashboard settings for this command. |
 
-The preview shows a `forecast` for each planned model: the usual cost and time of your earlier jobs of this type. If you have no such jobs, it uses all earlier jobs of the model. Without earlier jobs, there is no forecast.
+The preview shows a `forecast` for each planned model. It is the usual cost and time of your earlier jobs with the same model and effort. Relay uses the jobs of the same task type if there are at least 3. If not, it uses the jobs of all task types. With fewer than 3 jobs, there is no forecast.
 
 Before a worker starts, Relay looks for the program of your check. If the program is not on your `PATH`, the dispatch stops and costs nothing. If a tool such as `npm` or `cargo` has no project file in the folder, Relay prints a warning and continues.
 
@@ -587,10 +588,10 @@ The **Usage** tab shows where your money and your tokens go. It reads the job re
 | Numbers at the top | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
 | Advice | Tips from fixed rules, for example a cheaper model that passed the same type of check. Select **Show jobs** to see the jobs behind a tip. |
 | Cost for each day | The cost or the tokens of each provider over time. |
-| Provider quota | The last known quota of Codex and Gemini, with its history. Select **Check quota now** to read it again. |
+| Provider quota | The last known quota of Codex and Gemini, with its history. Select **Check quota now** to read it again. This costs no tokens. Claude does not report its quota. |
 | Token mix | New input, cached input, and output tokens. |
-| Where the money goes | The cost by model, task, project, host, and more. Select **Export CSV** to save the table. |
-| Which model does which task | The cost and the number of jobs for each task and model. |
+| Where the money goes | The cost, jobs, tokens, check results, approvals, and time by model, task, project, provider, effort, or host. Select **Export CSV** to save the table. |
+| Which model does which task | The cost for each task and model. A stronger color means a higher cost. |
 | When jobs start, How jobs end | The busy hours, and the results of the jobs. |
 | Most expensive jobs, Latest workflows | The jobs and workflows with the highest cost or the latest start. Select a job to open it. |
 
@@ -1006,6 +1007,8 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `jobs`, `status`, `watch`, `explain` | Show jobs. |
 | `worktrees list`, `worktrees remove` | List cache worktrees or remove explicitly selected finished worktrees. |
 | `cancel`, `accept`, `reject` | Change the state of a job. |
+| `approve-step`, `reject-step` | Start or skip a workflow step that waits for approval. |
+| `worktree-file`, `apply-worktree` | Show a file of a worktree job, or copy its changes to the original repository. The extension uses them. |
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |
 | `usage` | Shows costs, tokens, models, quota, and advice for a time range. It makes no model requests. |
@@ -1037,6 +1040,10 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | The **Relay Jobs** view is empty | Relay shows only the jobs for the open folders. Open the dashboard to see all jobs. |
 | A provider is not ready, or the plan fails | Install the CLI of that agent and sign in to it in a terminal. Run `preflight`. |
 | "The runner does not know the model …" | Change **Relay: Preferred Model**, or leave it empty. |
+| "… cannot start: … is not on PATH. No worker started." | Install the program of your check, or correct its name. For a script in your project, use its path, for example `./check.sh`. |
+| "Usage needs Relay runner 1.18.0 or later." | Clear **Relay: Runner Path**, or set it to a newer runner. |
+| The plan shows no usual cost | Relay needs at least 3 earlier jobs with the same model and effort. |
+| A cost in **Usage** changed after an update | Runner 1.18.0 uses the lower price for cached input. Earlier estimates for Codex and Gemini were too high. |
 | The job used a model that you did not expect | Look at **Routing decisions** in the dashboard, or run `explain JOB_ID`. Look for a **Pinned dispatch model** in the dashboard settings. |
 | The job used no host reserve | Set a host provider in VS Code, in the dashboard, or in `AGY_ORCHESTRATOR_HOST_PROVIDER`. |
 | Relay does not use Claude | **Host Provider** is `claude`, and Relay cannot read the Claude quota. Select **Allow Unknown Host Quota**, or permit another provider. |
