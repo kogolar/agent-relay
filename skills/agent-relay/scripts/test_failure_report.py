@@ -95,9 +95,78 @@ class FailureReportTests(unittest.TestCase):
                 self.assertEqual(redact(text, env={}), text)
         self.assertNotIn("120-hunter2", redact("token=120-hunter2", env={}))
 
+    def test_redacts_a_secret_in_markup_lists_logins_and_urls(self):
+        for text, expected in (
+            ("<password>hunter2pass</password>", "<password>[redacted]</password>"),
+            ('<db:apiKey id="1">hunter2 pass</db:apiKey>', '<db:apiKey id="1">[redacted]</db:apiKey>'),
+            ("<token><![CDATA[hunter2<pass]]></token>", "<token>[redacted]</token>"),
+            ("['password', 'hunter2pass']", "['password', [redacted]]"),
+            ('("X-Api-Key", b"hunter2pass")', '("X-Api-Key", [redacted])'),
+            ("curl -u user:hunter2pass http://h", "curl -u user:[redacted] http://h"),
+            ("curl -su 'user:hunter2 pass' http://h", "curl -su 'user:[redacted]' http://h"),
+            ("curl --proxy-user=user:hunter2pass", "curl --proxy-user=user:[redacted]"),
+            ("['curl', '-u', 'user:hunter2pass']", "['curl', '-u', 'user:[redacted]']"),
+            ("GET /x?key=hunter2pass&page=2", "GET /x?key=[redacted]&page=2"),
+            ("https://h/x?a=1&sig=hunter2pass#top", "https://h/x?a=1&sig=[redacted]#top"),
+            ("https://h/x?X-Amz-Signature=hunter2pass", "https://h/x?X-Amz-Signature=[redacted]"),
+            ("postgres://u:ab/hunter2pass@h/db", "postgres://[redacted]@h/db"),
+            ("postgres://u:ab?hunter2#pass@h/db", "postgres://[redacted]@h/db"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), expected)
+
+    def test_redacts_a_yaml_block_and_keeps_its_neighbors(self):
+        for text, expected in (
+            ("password: |\n  hunter2\n\n  pass\nuser: a", "password: |\n  [redacted]\nuser: a"),
+            ("db:\n  api_token: >-  # note\n    hunter2\n    pass\n  user: a", "db:\n  api_token: >-  # note\n    [redacted]\n  user: a"),
+            ("- password: |\n    hunter2pass\n  user: a", "- password: |\n    [redacted]\n  user: a"),
+            ("E   password: |\nE     hunter2pass\nE   user: a", "E   password: |\nE     [redacted]\nE   user: a"),
+        ):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), expected)
+
+    def test_redacts_all_words_of_an_unquoted_value_at_the_start_of_a_line(self):
+        for name in ("password: ", "DB_PASSWORD=", "export API_TOKEN=", "  smtp.password = ", "E   password: "):
+            with self.subTest(name=name):
+                self.assertEqual(redact(f"a\n{name}my hunter2 pass\nb", env={}), f"a\n{name}[redacted]\nb")
+        self.assertEqual(redact("bad token=hunter2 in line 3", env={}), "bad token=[redacted] in line 3")
+        self.assertEqual(redact('password = "hunter2" if a else b', env={}), "password = [redacted] if a else b")
+        # A quoted name is a part of JSON or of a printed dictionary, where more items can follow.
+        self.assertEqual(redact("'read_tokens': 900000, 'seconds': 60}", env={}), "'read_tokens': [redacted] 'seconds': 60}")
+
+    def test_keeps_paths_in_variables_that_name_a_file(self):
+        env = {"APP_SECRET_FILE": "/run/secrets/app", "TOKEN_DIR": "~/tokens/app", "PRIVATE_KEY_PATH": "./keys/app.pem"}
+        for text in ("cannot open /run/secrets/app", "APP_SECRET_FILE=/run/secrets/app", "PRIVATE_KEY_PATH: './keys/app.pem'",
+                     "login --token-file /run/secrets/app", "in ~/tokens/app and ./keys/app.pem"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env=env), text)
+        # The name alone is no proof, because the value can be the secret itself.
+        for text in ("got hunter2pass", "APP_SECRET_FILE=hunter2pass", "--token-file hunter2pass"):
+            with self.subTest(text=text):
+                self.assertNotIn("hunter2pass", redact(text, env={"APP_SECRET_FILE": "hunter2pass"}))
+
+    def test_keeps_the_message_after_a_test_name(self):
+        for text in ("test_password_reset: AssertionError here", "FAILED test_password_reset: expected 3, got 4",
+                     "test_reset_password: ValueError: bad input", "TestPasswordReset: expected 3",
+                     "test_token.py:12: in test_expired"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), text)
+        for text in ("test_password: hunter2pass", "test_password=hunterpass", "test_secret_key: hunter2pass", "test_password: hunterpass"):
+            with self.subTest(text=text):
+                self.assertNotIn("hunter", redact(text, env={}))
+
+    def test_keeps_text_that_only_resembles_the_new_formats(self):
+        for text in ("usage: login <token> <user>", "fields ['user', 'password', 'email']", "docker run -u 1000:1000 app",
+                     "python -u tests/run.py:12", "GET /x?key=12&page=2", "http://localhost:8080/users/a@example.com",
+                     "https://h/@scope/pkg", "<max_tokens>120</max_tokens>", "password: |\nuser: a"):
+            with self.subTest(text=text):
+                self.assertEqual(redact(text, env={}), text)
+
     def test_large_output_is_fast(self):
         for unit in ("token", "x", "-eyJ", r"\neyJ", "://", "-----BEGIN PRIVATE KEY-----", 'token="', "--token ",
-                     "token=\"\"\"", "authorization:", "cookie:", "token: str | a", "a-token-"):
+                     "token=\"\"\"", "authorization:", "cookie:", "token: str | a", "a-token-", "<token>", "<token ", "<token>a</", "['token', ",
+                     "['token', 'a", "-u ", "-u a:", "--user a", "?key=", "?a-", "://a:", "://a:b/", "token: |\n", "token: |\n a\n", "\n  token: ",
+                     "token_file=", "TOKEN_FILE=/", "test_token_", "test_token: ", "\n" + " " * 60, "password: |\n" + " " * 300):
             with self.subTest(unit=unit):
                 start = time.monotonic()
                 check_excerpt({"stderr": unit * (400_000 // len(unit)), "stdout": ""}, env={})
