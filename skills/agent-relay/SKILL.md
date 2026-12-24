@@ -76,7 +76,7 @@ python3 "$RUNNER" resume --host-provider "$HOST_PROVIDER" --provider codex "$SES
 
 Use --context-file for a small explicit task manifest. Use --baseline only with a trusted repeatable verifier. Use parallel --jobs-file FILE --compact for independent jobs or supply id and depends_on for ordered steps. A dependency does not merge separate worktrees. Two workers can run concurrently by default. Give each editor a distinct worktree label. Worktrees start at the pinned HEAD commit unless `base_from` selects a verified snapshot. Inspect the returned directory before integration. Use bg, list, logs, wait, unblock, stop and rm for detached Claude sessions.
 
-Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
+Use metrics --by-task for local foreground totals including retries. Missing prices remain unknown. The plan output has a forecast from earlier jobs; compare it before you select a more expensive model. Parent and detached work require separate measurements. Use --no-record-metrics to opt out.
 
 ### Time limits
 
@@ -138,7 +138,7 @@ A step in `"max_attempts": {"<step>": 2}` (1 to 3, runner 1.10.0 or newer) retri
 
 ## Supervise a job
 
-Use dashboard for a terminal summary, dashboard --live to browse jobs and stored records or record decisions in a local browser, or dashboard --html FILE for an offline snapshot. The live dashboard has forms for CLI commands. Use the terminal if you need full command output. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
+Use dashboard for a terminal summary, dashboard --live to browse jobs and stored records or record decisions in a local browser, or dashboard --html FILE for an offline snapshot. The live dashboard has forms for CLI commands. Use the terminal if you need full command output. Use usage --compact for cost, tokens, last known quota and saving advice without a model request. Use trace JOB_ID to see what a worker did before you start it again. Use performance for local job outcomes. Use the returned job ID with jobs, status, watch and explain. Inspect the worker outcome and the local verification results. Use accept or reject only for a job awaiting acceptance. Use cancel to request a stop. Confirm the final state before starting another editor. Use separate worktrees for concurrent editors.
 
 The dashboards show the workflow ID, the exact step ID, the prerequisites, the result status, the base, input and snapshot commits, and the skip reason. The live dashboard also shows the upstream size, `base_from` and the origin folder. Run `parallel` in the terminal. The live dashboard does not start it.
 

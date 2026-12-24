@@ -2,7 +2,7 @@
 
 This guide tells you how Relay works and how to use it. It covers the VS Code extension, the terminal runner, the dashboard, and every setting. You can read the guide on GitHub or in the **Guide** tab of the dashboard. The two copies come from the same file.
 
-This guide is for runner 1.17.0 and the VS Code extension 1.14.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.17.0", "cache_format": 1}`.
+This guide is for runner 1.18.0 and the VS Code extension 1.15.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.17.0", "cache_format": 1}`.
 
 ## Contents of this guide
 
@@ -305,7 +305,7 @@ The task goes to the runner on standard input. The job runs in the background. I
 
 ### The Relay Jobs view
 
-The view shows the jobs whose folder is inside an open workspace folder. Jobs that you start in a terminal or through an agent show too, because all jobs use the same records. The view updates every 3 seconds while a job is active and the view is visible. It updates every 10 seconds while the view is hidden, and every 30 seconds when no job is active. It also updates when a job record changes.
+The view shows the jobs whose folder is inside an open workspace folder. Jobs that you start in a terminal or through an agent show too, because all jobs use the same records. The view updates every 3 seconds while a job is active and the **Relay Jobs** or **Needs Action** view is visible. It updates every 10 seconds while the view is hidden, and every 30 seconds when no job is active. It also updates when a job record changes.
 
 Each job shows an icon:
 
@@ -321,11 +321,12 @@ Each job shows an icon:
 | Skip | skipped | A workflow step did not start. |
 | Error | failed, interrupted, sign-in required, budget blocked, timed out | The job stopped with a problem. |
 
-Expand a job to see its attempts and its changed files. Each attempt shows the model, the effort, the result, the time, the cost, and the tokens.
+Each row shows the cost, the time, and the status. Point to a job to see its model and tokens. Expand a job to see its attempts and its changed files. Each attempt shows the model, the effort, the result, the time, the cost, and the tokens.
 
 | Action on a job | What it does |
 | --- | --- |
 | **Show Job Logs** | Opens the **Relay** output channel. It shows the state changes and the result of each attempt. For an active job, new lines appear live. The log does not show the model output. |
+| **Show Worker Activity** | Opens the messages and the tool calls of the last attempt in an editor tab. The text updates while the job is active. |
 | **Show Job Details** | Shows the status, the check result, the model, and the changed files. Select a file to open it. |
 | **Cancel Active Job** | Asks the runner to stop the worker. |
 | **Accept Job**, **Reject Job** | Record your review decision for a finished job that waits for acceptance. |
@@ -336,7 +337,29 @@ Expand a job to see its attempts and its changed files. Each attempt shows the m
 | **Open Worktree** | Opens a Relay worktree in a new window. It is for a file in a worktree job. |
 | **Apply Worktree Changes** | Transfers the changes of a finished successful worktree job. Open the original repository root first. Relay stops on a conflict. |
 
-The status bar shows the number of active jobs. When a job ends, a notification shows the result, with **Show Logs** and **Show Changes**. To turn off the notification, clear **Relay: Notify On Finish**.
+When a job ends, a notification shows the result and the cost, with **Show Logs** and **Show Changes**. If the check passed and the job waits for your review, the notification also has **Accept**. To turn off the notification, clear **Relay: Notify On Finish**.
+
+### The Overview and Needs Action views
+
+These views need runner 1.18.0 or later.
+
+| Part | What it shows |
+| --- | --- |
+| **Overview** view | The cost of today and of the last 30 days, a chart of the last 14 days, the last known quota, and one piece of advice. It includes all projects. |
+| **Needs Action** view | The jobs of this workspace that need your decision, with the most urgent job first. The icon in the Activity Bar shows their number. |
+| **Relay: Show Usage Insights** | The full usage report in an editor tab. It is the same report as the [Usage tab](#usage-tab) of the dashboard. |
+| Status bar | The number of active jobs, the number of jobs that need your decision, and the cost of today for all projects. |
+| **R** mark in the Explorer | A job changed this file in the last 24 hours, and the result waits for your review. |
+
+A job needs your decision in three cases:
+
+| Case | What you can do |
+| --- | --- |
+| A workflow step waits for approval | Approve or reject the step. The row shows the time that is left and the number of steps that wait. |
+| A job stopped with a problem in the last 3 days | Recover it, or leave it. After 3 days, the job is only in **Relay Jobs**. |
+| A finished job waits for a review | Accept or reject the result. |
+
+To decide on several finished jobs together, run **Relay: Review Waiting Jobs**. Select the jobs, then select **Accept All** or **Reject All**. The dialog shows how many of the jobs did not pass a local check. This records your decision. It does not change files.
 
 ## Start a job from the terminal
 
@@ -377,6 +400,10 @@ Then run it. Replace `plan` with `dispatch`. Add options as necessary:
 | `--routing-policy economy` | Selects a routing policy. |
 | `--outside-antigravity` | Tells the runner that it does not run inside Antigravity. Then Gemini work goes through `agy`. |
 | `--ignore-settings` | Ignores the saved dashboard settings for this command. |
+
+The preview shows a `forecast` for each planned model: the usual cost and time of your earlier jobs of this type. If you have no such jobs, it uses all earlier jobs of the model. Without earlier jobs, there is no forecast.
+
+Before a worker starts, Relay looks for the program of your check. If the program is not on your `PATH`, the dispatch stops and costs nothing. If a tool such as `npm` or `cargo` has no project file in the folder, Relay prints a warning and continues.
 
 ### Run one worker without a check
 
@@ -429,6 +456,7 @@ python3 "$RUNNER" jobs              # List the jobs
 python3 "$RUNNER" status JOB_ID     # Show one job
 python3 "$RUNNER" watch JOB_ID      # Follow the job until it stops
 python3 "$RUNNER" explain JOB_ID    # Show the routing decisions and the stop reason
+python3 "$RUNNER" trace JOB_ID      # Show the latest messages and tool calls of the worker
 python3 "$RUNNER" cancel JOB_ID     # Ask the job to stop
 python3 "$RUNNER" accept JOB_ID     # Record approval
 python3 "$RUNNER" reject JOB_ID     # Record rejection
@@ -481,7 +509,7 @@ Both need a new prompt and a check command (`--verify-json`). Both keep the mode
 
 ## The dashboard
 
-The dashboard is a local web page. It reads the records in the cache on your computer. It makes no live quota requests.
+The dashboard is a local web page. It reads the records in the cache on your computer. It makes a live quota request only when you select **Check quota now** in the **Usage** tab.
 
 ### Start the dashboard
 
@@ -513,7 +541,7 @@ The four cards at the top filter the list:
 | --- | --- |
 | All jobs | Every job in this cache. |
 | Active | Planned, running, verifying, or retry pending jobs. |
-| Needs review | Finished jobs that wait for your decision. |
+| Needs action | Workflow steps that wait for approval, jobs that stopped in the last 3 days, and finished jobs that wait for a review. The most urgent job is first. |
 | Decided | Approved or rejected jobs. |
 
 Jobs that one chat started are together under an **Orchestrator** row. The orchestrator is your chat in Claude Code, Codex, or Antigravity. A job has no orchestrator if you started it from the dashboard or the extension, if it has no host provider, or if it is from an older version of Relay.
@@ -548,7 +576,27 @@ The buttons depend on the status:
 | Waits for step approval | **Approve step**, **Reject step**, **Request cancellation**. The header lists the manual checks of the prerequisites. **Reject step** asks for a one-line reason. The first decision wins. |
 | Stopped or rejected (not approved, not skipped) | **Recover job**, **Retry job**. These open the **Commands** tab with the job ID filled in. |
 
-A cost marked "(includes estimates)" uses the local price list for attempts without a reported cost. Estimates use the base input and output rates. They do not include cache discounts or your account pricing.
+A cost marked "(includes estimates)" uses the local price list for attempts without a reported cost. Estimates use the base input and output rates, and the lower rate for cached input if the price list has it. They do not include long-context rates or your account pricing.
+
+### Usage tab
+
+The **Usage** tab shows where your money and your tokens go. It reads the job records of all projects. It makes no model requests. Select the time range, and filter by provider, task, project, or host.
+
+| Section | Shows |
+| --- | --- |
+| Numbers at the top | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
+| Advice | Tips from fixed rules, for example a cheaper model that passed the same type of check. Select **Show jobs** to see the jobs behind a tip. |
+| Cost for each day | The cost or the tokens of each provider over time. |
+| Provider quota | The last known quota of Codex and Gemini, with its history. Select **Check quota now** to read it again. |
+| Token mix | New input, cached input, and output tokens. |
+| Where the money goes | The cost by model, task, project, host, and more. Select **Export CSV** to save the table. |
+| Which model does which task | The cost and the number of jobs for each task and model. |
+| When jobs start, How jobs end | The busy hours, and the results of the jobs. |
+| Most expensive jobs, Latest workflows | The jobs and workflows with the highest cost or the latest start. Select a job to open it. |
+
+"+?" next to a cost means that some attempts have no known cost. The real cost is higher. Costs are not the same as your subscription charges.
+
+In the terminal, use `usage`, for example `usage --days 7 --task coding`. Add `--compact` for a short result that an agent can read.
 
 ### Stored records tab
 
@@ -578,9 +626,9 @@ The **Commands** tab prepares a runner command for you.
 
 If you change a field after you prepare the command, prepare it again.
 
-The dashboard can run these commands: `preflight`, `route`, `plan`, `dispatch`, `recover`, `retry`, `capabilities`, `run`, `resume`, `review`, `skills list`, `skills search`, `cooldowns list`, `cooldowns clear`, `bg`, `unblock`, `list`, `stop`, `accept`, `reject`, `cancel`, `approve-step`, `reject-step`.
+The dashboard can run these commands: `preflight`, `route`, `plan`, `dispatch`, `recover`, `retry`, `capabilities`, `run`, `resume`, `review`, `skills list`, `skills search`, `cooldowns list`, `cooldowns clear`, `quota`, `bg`, `unblock`, `list`, `stop`, `accept`, `reject`, `cancel`, `approve-step`, `reject-step`.
 
-You must run these commands in a terminal: `jobs`, `status`, `watch`, `explain`, `benchmark`, `dashboard`, `performance`, `metrics`, `handoff`, `logs`, `wait`, `rm`, and `parallel`. A command also becomes terminal-only if you use an option that needs files or more trust, for example `--prompt-file`, `--context-file`, `--add-dir`, `--full-context`, `--sandbox danger-full-access`, or `--permission-mode bypassPermissions`.
+You must run these commands in a terminal: `jobs`, `status`, `watch`, `explain`, `trace`, `usage`, `benchmark`, `dashboard`, `performance`, `metrics`, `handoff`, `logs`, `wait`, `rm`, and `parallel`. A command also becomes terminal-only if you use an option that needs files or more trust, for example `--prompt-file`, `--context-file`, `--add-dir`, `--full-context`, `--sandbox danger-full-access`, or `--permission-mode bypassPermissions`.
 
 **Command activity** lists the commands that you started in this dashboard session, with their state and exit code. It keeps the last 24 commands until you stop the dashboard. Up to 4 commands can run at the same time. The dashboard shows the result only for short reports, such as `preflight`, `route`, `plan`, and `capabilities`. For a job, look in the **Jobs** tab.
 
@@ -767,6 +815,25 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 - Shows a notification when a job in this workspace ends. This includes the jobs that you start in a terminal.
 - The runner does not use this setting.
 
+### Usage and display settings
+
+The runner does not use these settings.
+
+#### agentRelay.showStatusBar
+
+- Type: on or off. Default: on.
+- Shows the active jobs, the jobs that need your decision, and the cost of today in the status bar.
+
+#### agentRelay.markChangedFiles
+
+- Type: on or off. Default: on.
+- Marks a file with **R** in the Explorer when a job changed it in the last 24 hours and the result waits for your review. Files in a worktree get no mark.
+
+#### agentRelay.dailySpendAlertUsd
+
+- Type: a number larger than 0, or empty. Default: empty.
+- Shows one warning each day when the jobs of all projects cost this amount. It does not stop jobs. To set a limit for a job, use **Max Job Cost Usd**.
+
 ## Which setting wins
 
 Relay takes each value from the first source that has it:
@@ -904,6 +971,7 @@ All Relay data is in one folder on your computer. The default is `~/.cache/agy-o
 | `worktrees/` | The Git worktrees that Relay made. Keep the active worktrees when you clean the cache. |
 | `background-worktrees/` | Markers for detached background sessions that use a cache worktree. |
 | `metrics/` | The usage records. |
+| `quota/` | The quota readings of Codex and Gemini, for the chart in the **Usage** tab. Each file keeps at most 2000 readings. |
 | `benchmarks/` | The model comparison reports. |
 | `format.json` | The cache format. An older runner stops if the format is newer than it supports. |
 
@@ -940,6 +1008,9 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `cancel`, `accept`, `reject` | Change the state of a job. |
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |
+| `usage` | Shows costs, tokens, models, quota, and advice for a time range. It makes no model requests. |
+| `quota` | Reads the current Codex and Gemini quota, and saves the reading. |
+| `trace` | Shows the messages and the tool calls of the last attempt of a job. |
 | `metrics`, `performance` | Show the usage and performance reports. |
 | `benchmark` | Compares models on a set of tasks. It runs only with `--execute`. |
 | `capabilities` | Shows the models, the efforts, and the features that the runner supports. |

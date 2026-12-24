@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.15.0
+
+- The extension includes runner 1.18.0. The new views need this version.
+- The new **Overview** view shows the cost of today and of the last 30 days, a chart, the last known quota, and one piece of advice.
+- **Relay: Show Usage Insights** opens the full usage report: cost, tokens, and results by model, task, project, host, and hour. You can filter it, open the jobs behind each number, and export a table as CSV. The dashboard has the same report in its **Usage** tab.
+- The new **Needs Action** view lists the jobs that need your decision, with the most urgent job first. The Activity Bar icon shows their number.
+- **Relay: Review Waiting Jobs** accepts or rejects several finished jobs together.
+- **Show Worker Activity** opens the messages and tool calls of a worker. The text updates while the job runs.
+- Job rows, the status bar, and notifications show the cost. The plan shows the usual cost and time of your earlier jobs.
+- Files that a job changed get an **R** mark in the Explorer until you review the result.
+- **Relay: Daily Spend Alert Usd** shows one warning each day at the amount that you set.
+- Cost estimates for Codex and Gemini now use the lower price for cached input. Earlier estimates were much too high.
+- Relay checks that the program of your check exists before a worker starts, so a wrong command costs nothing.
+- An error message now shows the reason that the runner gives.
+
 ## 1.14.0
 
 - The extension includes runner 1.17.0.

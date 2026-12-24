@@ -59,7 +59,8 @@ Relay runs locally. Each CLI sends the task to its own provider with your sign-i
 | Workflows | Run independent jobs or wait for earlier steps. | `parallel --jobs-file jobs.json` |
 | Handoff | Continue a stopped task with another provider. | `handoff` |
 | Supervision | Follow a job and inspect why it stopped. | `watch ID`, `explain ID`, `dashboard --live` |
-| Usage | Compare attempts, time, cost and results. | `metrics --by-task`, `performance`, `benchmark` |
+| Usage | See where money and tokens go, and get advice to pay less. | `usage`, `quota`, `dashboard --live` |
+| Comparison | Compare attempts, time, cost and results. | `metrics --by-task`, `performance`, `benchmark` |
 
 ## Requirements
 
@@ -144,7 +145,7 @@ python3 "$RUNNER" dispatch --outside-antigravity --task-type coding --allow-prov
 python3 "$RUNNER" dashboard --live
 ```
 
-Select **Needs review**. Open the job and check that `relay-demo.txt` contains `Relay` in the reported worktree. Record your decision. Approval and rejection leave the files in place. Press Ctrl+C in the terminal to stop the dashboard.
+Select **Needs action**. Open the job and check that `relay-demo.txt` contains `Relay` in the reported worktree. Record your decision. Approval and rejection leave the files in place. Press Ctrl+C in the terminal to stop the dashboard.
 
 ## Supported models and routing matrix
 
@@ -310,9 +311,11 @@ Set `PACKET` to the reported file path first. Remove `--dry-run` to continue. Fo
 
 ### Dashboards
 
-Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` for a searchable offline copy. Choose a new filename each time. Counts cover all foreground jobs in the cache. `--limit 20` shows 20 recent jobs or sets the live page size. Dashboard views read local cooldowns without live quota requests.
+Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` for a searchable offline copy. Choose a new filename each time. Counts cover all foreground jobs in the cache. `--limit 20` shows 20 recent jobs or sets the live page size. Dashboard views read local records. Only **Check quota now** makes a live quota request.
 
 The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
+
+The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens, quota and results by model, task and project. It gives advice from fixed rules and makes no model requests. `usage` prints the same report as JSON.
 
 Use **Commands** to preview and confirm supported commands. Use the terminal for full output and `parallel`. **Stored records** shows local usage and the cache inventory. **Settings** saves defaults in `settings.json`. See [dashboard settings](skills/agent-relay/GUIDE.md#dashboard-settings) and [which setting wins](skills/agent-relay/GUIDE.md#which-setting-wins). Use `--ignore-settings` on supported commands to skip saved defaults.
 
@@ -325,7 +328,7 @@ First-pass rates use verified checks. Approval and rejection rates use explicit 
 <details>
 <summary>Cost estimates and reproducible benchmarks</summary>
 
-If a provider omits cost, Relay estimates it only when both token counts are positive and both catalog rates are known. Estimates use base input and output rates without cache discounts or account pricing. Reports identify estimates separately. Combined cost stays unknown if any attempt lacks both a report and an estimate. Budgets use reported usage.
+If a provider omits cost, Relay estimates it only when both token counts are positive and both catalog rates are known. Estimates use the base input and output rates, and the lower rate for cached input if the price list has it. They do not include long-context rates or your account pricing. Reports identify estimates separately. Combined cost stays unknown if any attempt lacks both a report and an estimate. Budgets use reported usage.
 
 For a single-model comparison, pin `--model` and `--effort`. Compare the same 30 to 50 representative tasks in fresh worktrees at one commit. Include regression tests and identical checks. Use a separate `AGY_ORCHESTRATOR_CACHE_DIR` for each comparison.
 
