@@ -33,6 +33,6 @@ The runner already has the protection and its tests. The extension only gives it
 
 ## Consequences
 
-- With **Host Provider** set to `claude`, Relay does not use Claude, because Claude Code does not report its quota. The user must turn on **Allow Unknown Host Quota** to share it.
+- (Amended 2026-12-24: [ADR-0050](0050-claude-quota-reads.md) adds a Claude quota read.) With **Host Provider** set to `claude`, Relay does not use Claude, because Claude Code does not report its quota. The user must turn on **Allow Unknown Host Quota** to share it.
 - The plan does not read quotas. The plan can show the host's model, and the job then skips that model when it starts.
 - Host detection needs its own design, if it is wanted later.

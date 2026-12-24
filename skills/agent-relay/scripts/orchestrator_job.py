@@ -54,7 +54,8 @@ import time
 from typing import Any, Callable, NamedTuple
 
 from provider_quota import (
-    HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
+    CLAUDE_LEAN_SETTING_SOURCES, HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted,
+    read_provider_quota, require_quota,
 )
 from quota_history import QUOTA_PROVIDERS, record_quota
 from session_usage import RUN, run_usage, saved_totals
@@ -91,7 +92,6 @@ WAIT_RESUME_THRESHOLD_MINUTES = 30
 WORKER_ENV_FLAG = "AGY_ORCHESTRATOR_WORKER"
 
 DEFAULT_CLAUDE_PERMISSION_MODE = "auto"
-DEFAULT_CLAUDE_LEAN_SETTING_SOURCES = "project,local"
 VALID_CLAUDE_PERMISSION_MODES = (
     "auto",
     "bypassPermissions",
@@ -727,7 +727,7 @@ def build_claude_command(
     effective_disable_slash = disable_slash_commands or (lean and not bare and not safe_mode)
     effective_setting_sources = setting_sources
     if effective_setting_sources is None and lean and not bare and not safe_mode and not restricted:
-        effective_setting_sources = DEFAULT_CLAUDE_LEAN_SETTING_SOURCES
+        effective_setting_sources = CLAUDE_LEAN_SETTING_SOURCES
     effective_exclude_dynamic = (
         exclude_dynamic_system_prompt_sections or (lean and not bare)
     ) and not system_prompt
@@ -1625,7 +1625,10 @@ def execute_single_run(
         resolved_gemini_backend, runner_bin = select_gemini_backend(gemini_backend)
         if resolved_gemini_backend != "agy":
             raise ValueError("Gemini CLI cannot enforce reasoning effort. Use --gemini-backend agy.")
-    guard = worker_quota_guard(host_reserve, prov, runner_bin if not extra_args else None, cwd,
+    else:
+        runner_bin = resolve_claude_bin()
+    # --bare does not use the subscription login, so the subscription quota does not apply to it.
+    guard = worker_quota_guard(host_reserve, prov, runner_bin if not (extra_args or bare) else None, cwd,
                                lean=lean, dry_run=dry_run, route_quota=route_quota)
     independent = job is None
     read_only = read_only_execution(prov, restricted, sandbox, permission_mode, extra_args or [])
@@ -1678,10 +1681,10 @@ def execute_single_run(
             json_schema = json.dumps(RESULT_SCHEMA)
 
         if prov == "claude":
-            claude_bin = resolve_claude_bin()
+            assert runner_bin is not None
             eff_output_format = output_format or "json"
             cmd = build_claude_command(
-                claude_bin=claude_bin,
+                claude_bin=runner_bin,
                 mode="print",
                 prompt=final_prompt,
                 permission_mode=None if (restricted and not permission_mode_explicit) else permission_mode,
@@ -3604,7 +3607,7 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
             if provider in cooldowns:
                 raise ValueError(f"{provider} is on cooldown.")
             if provider == "claude":
-                resolve_claude_bin()
+                runner_bin = resolve_claude_bin()
             elif provider == "codex":
                 runner_bin = resolve_codex_bin()
             elif outside:
@@ -4206,7 +4209,9 @@ def refresh_quota() -> dict[str, Any]:
     problems = {}
     for provider in QUOTA_PROVIDERS:
         try:
-            if provider == "codex":
+            if provider == "claude":
+                binary = resolve_claude_bin()
+            elif provider == "codex":
                 binary = resolve_codex_bin()
             else:
                 backend, binary = select_gemini_backend()
@@ -4640,7 +4645,7 @@ def cmd_review(args: argparse.Namespace) -> int:
               record_metrics=args.record_metrics, record_job_text=args.record_job_text,
               timeout_seconds=args.timeout, timeout_source=args.timeout_source,
               **policy_fields(args.host_reserve, [prov]))
-    with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
+    with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov != "gemini" else None, cwd), job.track():
         if cache_tree(cwd) is not None:
             job.claim(cwd)
         job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)
@@ -5033,7 +5038,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_use.add_argument("--host", help="Provider of the host, or none.")
     p_use.add_argument("--compact", action="store_true", help="Return only the totals, the models, the quota and the advice.")
     p_use.set_defaults(func=cmd_usage)
-    p_quota = sub.add_parser("quota", help="Read the Codex and Gemini quota now, without tokens.")
+    p_quota = sub.add_parser("quota", help="Read the Claude, Codex and Gemini quota now, without tokens.")
     p_quota.set_defaults(func=cmd_quota)
 
     # skills

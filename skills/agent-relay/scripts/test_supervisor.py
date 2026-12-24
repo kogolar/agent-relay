@@ -44,7 +44,9 @@ class SupervisorTests(test_execution.ExecutionFixture):
 
     def test_nonhost_quota_preserves_attempts(self) -> None:
         self.install_codex_fixture(10)
-        with patch.object(oj, "read_provider_quota", side_effect=[ProviderQuota(), ProviderQuota(denied=True)]):
+        codex = [ProviderQuota(), ProviderQuota(denied=True)]
+        with patch.object(oj, "read_provider_quota", side_effect=lambda provider, *_, **__:
+                          codex.pop(0) if provider == "codex" else ProviderQuota()):
             result = self.cli(*self.args("raise SystemExit(1)"), "--allow-provider", "codex",
                               "--max-attempts", "3", expected=1)
         self.assertEqual(len(result["attempts"]), 2)
@@ -69,7 +71,7 @@ class SupervisorTests(test_execution.ExecutionFixture):
             self.assertEqual(json.loads(Path(packet).read_text())["allowed_providers"], ["claude"])
             self.cli("handoff", packet, "--provider", "codex", "--model", "gpt-6.2-sol",
                      "--dry-run", expected=2)
-            read.assert_not_called()
+            self.assertEqual({call.args[0] for call in read.call_args_list}, {"claude"})
 
     def test_parallel_workspace_and_ownership(self) -> None:
         sub = self.repo / "sub"

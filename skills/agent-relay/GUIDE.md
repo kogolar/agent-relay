@@ -131,7 +131,7 @@ You can use an agent yourself while Relay runs jobs. For example, you can chat w
 - Relay starts only one shared foreground worker for each provider at a time.
 - If Relay cannot read the host quota, it does not send work to the host. You can change this with **Allow unknown host quota**. Then Relay cannot keep the reserve.
 
-Relay reads live quota from the Codex app server and from the Antigravity CLI. Claude Code does not report its quota. Relay uses a local cooldown check for Claude and for native Gemini.
+Relay reads live quota from Claude Code, from the Codex app server and from the Antigravity CLI. If a read fails, the quota is unknown. Relay then uses a local cooldown check. Native Gemini always uses the cooldown check.
 
 > **Note:** If you set no host provider, Relay keeps no reserve. It can use all of the quota of every permitted provider.
 
@@ -590,7 +590,7 @@ The **Usage** tab shows where your money and your tokens go. It reads the job re
 | Numbers at the top | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
 | Advice | Tips from fixed rules, for example a cheaper model that passed the same type of check. Select **Show jobs** to see the jobs behind a tip. |
 | Cost for each day | The cost or the tokens of each provider over time. |
-| Provider quota | The last known quota of Codex and Gemini, with its history. Select **Check quota now** to read it again. This costs no tokens. Claude does not report its quota. |
+| Provider quota | The last known quota of Claude, Codex and Gemini, with its history. Select **Check quota now** to read it again. This costs no tokens. |
 | Token mix | New input, cached input, and output tokens. |
 | Where the money goes | The cost, jobs, tokens, check results, approvals, and time by model, task, project, provider, effort, or host. Select **Export CSV** to save the table. |
 | Which model does which task | The cost for each task and model. A stronger color means a higher cost. |
@@ -808,7 +808,7 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 | --- | --- |
 | empty | See the item above. |
 | `codex` | Relay prefers the other providers. It uses Codex only while more than the reserve of each Codex quota window is left. |
-| `claude` | Relay prefers the other providers. Claude Code does not report its quota, so Relay does not use Claude. To permit Claude, select **Allow Unknown Host Quota**. |
+| `claude` | Relay prefers the other providers. Relay uses Claude only while more than **Host Reserve Percent** of each Claude quota window is left. If the Claude quota is unknown, select **Allow Unknown Host Quota** to permit Claude. |
 | `gemini` | Relay prefers the other providers. It sends Gemini work through `agy` only while more than the reserve of each Gemini quota window is left. In the Antigravity editor, Relay does not use `agy`, because Antigravity runs Gemini itself. |
 
 #### agentRelay.hostReservePercent
@@ -991,7 +991,7 @@ All Relay data is in one folder on your computer. The default is `~/.cache/agy-o
 | `worktrees/` | The Git worktrees that Relay made. Keep the active worktrees when you clean the cache. |
 | `background-worktrees/` | Markers for detached background sessions that use a cache worktree. |
 | `metrics/` | The usage records. |
-| `quota/` | The quota readings of Codex and Gemini, for the chart in the **Usage** tab. Each file keeps at most 2000 readings. |
+| `quota/` | The quota readings of Claude, Codex and Gemini, for the chart in the **Usage** tab. Each file keeps at most 2000 readings. |
 | `benchmarks/` | The model comparison reports. |
 | `format.json` | The cache format. An older runner stops if the format is newer than it supports. |
 
@@ -1031,7 +1031,7 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |
 | `usage` | Shows costs, tokens, models, quota, and advice for a time range. It makes no model requests. |
-| `quota` | Reads the current Codex and Gemini quota, and saves the reading. |
+| `quota` | Reads the current Claude, Codex and Gemini quota, and saves the reading. |
 | `trace` | Shows the messages and the tool calls of the last attempt of a job. |
 | `metrics`, `performance` | Show the usage and performance reports. |
 | `benchmark` | Compares models on a set of tasks. It runs only with `--execute`. |
@@ -1065,7 +1065,7 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | A cost in **Usage** changed after an update | Runner 1.18.0 uses the lower price for cached input. Earlier estimates for Codex and Gemini were too high. |
 | The job used a model that you did not expect | Look at **Routing decisions** in the dashboard, or run `explain JOB_ID`. Look for a **Pinned dispatch model** in the dashboard settings. |
 | The job used no host reserve | Set a host provider in VS Code, in the dashboard, or in `AGY_ORCHESTRATOR_HOST_PROVIDER`. |
-| Relay does not use Claude | **Host Provider** is `claude`, and Relay cannot read the Claude quota. Select **Allow Unknown Host Quota**, or permit another provider. |
+| Relay does not use Claude | **Host Provider** is `claude`, and the Claude quota is in the reserve or unknown. Run `quota` to see it. Wait for the reset, lower **Host Reserve Percent**, or permit another provider. For an unknown quota, you can select **Allow Unknown Host Quota**. |
 | The job is quota blocked | Wait for the reset, or permit another provider. Run `cooldowns list`. |
 | The job is failed after all attempts | Read the logs and the diffs. Run a new job with a clearer task or more attempts. |
 | The job stops after one attempt with a setup error | Your check command exited with a code other than 0 or 1, or it printed a setup error. Fix the command. |

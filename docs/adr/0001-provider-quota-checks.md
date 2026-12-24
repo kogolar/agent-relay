@@ -15,7 +15,7 @@ Use the Codex app-server account quota request and the Antigravity CLI quota com
 ## Alternatives considered
 
 - Estimate remaining quota from local worker metrics. Local metrics miss usage from other sessions and cannot represent provider quota windows reliably.
-- Require known quota for all providers. Claude Code exposes its status line quota after the first model response, so this policy would prevent Claude routing without a live task.
+- Require known quota for all providers. (Amended 2026-12-24: [ADR-0050](0050-claude-quota-reads.md) adds a Claude quota read.) Claude Code exposes its status line quota after the first model response, so this policy would prevent Claude routing without a live task.
 - Use undocumented service endpoints. These endpoints require separate credential handling and can change without notice.
 
 ## Consequences

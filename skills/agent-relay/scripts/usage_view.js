@@ -297,7 +297,7 @@ const RelayUsage = (() => {
   check.disabled = state.checking;
   const problems = Object.entries(state.problems || {}).map(([provider, problem]) =>
    el('p', 'u-note', words(provider) + ': ' + problem));
-  return card('Provider quota', 'Relay saves each reading that it makes before a launch. A check costs no tokens. Claude does not report quota.',
+  return card('Provider quota', 'Relay saves each reading that it makes before a launch. A check costs no tokens.',
    check, report.quota.length ? quotaList(report, new Date()) : el('p', 'u-empty', 'No quota reading yet. Select Check quota now.'),
    ...problems);
  }

@@ -27,7 +27,7 @@ Before native Gemini delegation inside Antigravity, run route with --host-provid
 
 - Prefer one direct runner call. Reserve a model-worker subagent for a separate context. Honor the requested provider. Use only approved providers.
 - Use route --task-type TYPE --compact for the routing recommendation. Types include orchestration, ui_prototype, coding, tests_fast, scan_triage, visual_budget, migration_terminal, architecture_refactor, long_context, security_review, security_long_context, review and extreme_debug. Both review types require a different author provider.
-- Routing skips providers with a local cooldown or a supported CLI that reports exhausted included quota. Codex and outside-Antigravity Gemini support live quota reads. An unknown quota can still route. The full route report shows why a model was skipped. Dry runs use local checks.
+- Routing skips providers with a local cooldown or a supported CLI that reports exhausted included quota. Claude, Codex and outside-Antigravity Gemini support live quota reads. An unknown quota can still route. The full route report shows why a model was skipped. Dry runs use local checks.
 - Never use low. Use medium for routine work. Use high for complex or extreme jobs. Reserve xhigh or max for extreme cases after high fails or on explicit request.
 - Use a separate review only for high-risk changes or by request. Supply --author-provider and choose a different reviewer. Use --restricted for read-only jobs.
 - Keep lean mode. Use --skill NAME only for a necessary skill. Check compatibility with skills search. Use --full-context only for required MCP servers or plugins.
@@ -95,7 +95,7 @@ Each producer returns one JSON object with the four fields `decisions`, `interfa
 
 Producers and consumers always start a fresh session. The runner rejects `resume` and continuation flags. For a Codex config override, use `--config key=value` because the runner rejects `-c` in result jobs. Use `--profile prod` because the runner also rejects an attached profile such as `-prod`. The runner sets the output format and schema. Leave those flags out of `extra_args`. With agy, the runner also rejects `--conversation`, `--resume`, `--continue`, `--input-format` and their single-dash forms. It rejects single-dash schema and output format flags too. The agy 1.6.0 CLI parser recognizes these forms. Local missing-argument and invalid-value checks confirmed them without a model request.
 
-The runner cannot read Claude quota, so a Claude producer on a Claude host stops with `provider_stopped` without `--allow-unknown-host-quota`.
+A Claude producer on a Claude host stops with `provider_stopped` when the Claude quota is in the host reserve. It also stops when the quota is unknown, unless you pass `--allow-unknown-host-quota`.
 
 To limit workflow admissions, use `workflow_budget_usd` in the jobs object (runner 1.11.0 or newer). Each step needs a positive `max_budget_usd` reservation. The scheduler accounts for active reservations before each launch. It settles the charge from reported costs or estimates across all attempts. Unknown usage charges at least the reservation. An uncertain launch error also consumes the reservation. A step skipped before an attempt costs zero. If a reservation cannot fit after active steps finish, the step stops with `workflow_budget_reached`. Actual provider spend can exceed a reservation. See [the workflow budget](GUIDE.md#checks-between-steps).
 

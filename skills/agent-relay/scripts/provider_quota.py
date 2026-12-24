@@ -13,6 +13,9 @@ from worker_output import maybe_parse_json
 
 CODEX_QUOTA_TIMEOUT = 5
 AGY_QUOTA_TIMEOUT = 15
+CLAUDE_QUOTA_TIMEOUT = 15
+# Lean workers skip the user settings. A quota read must use the same login as the worker.
+CLAUDE_LEAN_SETTING_SOURCES = "project,local"
 
 
 @dataclass(frozen=True)
@@ -171,6 +174,44 @@ def parse_agy_quota(result: object) -> ProviderQuota:
     return ProviderQuota(tuple(windows))
 
 
+def parse_claude_quota(report: object) -> ProviderQuota:
+    """Parse the usage_report of `claude -p /usage`. Its format is not documented (ADR-0050)."""
+    limits = _mapping(_mapping(report).get("rate_limits")).get("limits")
+    if not isinstance(limits, list):
+        return ProviderQuota()
+    windows = []
+    for item in limits:
+        limit = _mapping(item)
+        kind = limit.get("kind")
+        # A limit with a scope applies to one model. The other models can still have quota.
+        if not isinstance(kind, str) or limit.get("scope") is not None:
+            continue
+        name = {"session": "5-hour window", "weekly_all": "weekly window"}.get(kind)
+        used = _number(limit.get("percent"), 100)
+        if name is not None and used is not None:
+            windows.append(QuotaWindow(name, 100 - used, _reset_time(limit.get("resets_at"))))
+    return ProviderQuota(tuple(windows))
+
+
+def _read_claude_usage(binary: str, cwd: Path, lean: bool) -> object:
+    # Claude Code answers /usage itself, so no model runs. --disable-slash-commands would turn it off.
+    command = [binary, "-p", "/usage", "--output-format", "stream-json", "--verbose",
+               "--no-session-persistence", "--strict-mcp-config", "--tools", "",
+               "--settings", '{"disableAllHooks":true}']
+    if lean:
+        command.extend(["--setting-sources", CLAUDE_LEAN_SETTING_SOURCES])
+    result = subprocess.run(
+        command, cwd=cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL, timeout=CLAUDE_QUOTA_TIMEOUT, check=False,
+    )
+    if result.returncode == 0:
+        for line in result.stdout.decode("utf-8").splitlines():
+            event = _mapping(maybe_parse_json(line))
+            if "usage_report" in event:
+                return event["usage_report"]
+    return None
+
+
 async def _rpc_result(reader: asyncio.StreamReader, request_id: int) -> object:
     while line := await reader.readline():
         message = _mapping(json.loads(line))
@@ -220,6 +261,8 @@ def read_provider_quota(provider: str, binary: str, cwd: Path, *, lean: bool = T
     try:
         if provider == "codex":
             return parse_codex_quota(asyncio.run(_codex_account_with_timeout(binary, cwd, lean)))
+        if provider == "claude":
+            return parse_claude_quota(_read_claude_usage(binary, cwd, lean))
         if provider == "gemini":
             result = subprocess.run(
                 [binary, "usage", "--json"], cwd=cwd, stdin=subprocess.DEVNULL,

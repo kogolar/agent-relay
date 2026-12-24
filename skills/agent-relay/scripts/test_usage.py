@@ -314,6 +314,7 @@ class QuotaHistoryTests(CacheTestCase):
         record_quota("codex", ProviderQuota(), now=NOW)
         record_quota("claude", self.quota(5), now=NOW)
         self.assertEqual(read_history("codex"), [])
+        self.assertEqual(read_history("claude")[0]["windows"][0]["remaining_percent"], 5)
         with patch.multiple(quota_history, MAX_READINGS=5, KEEP_READINGS=3):
             for index in range(7):
                 record_quota("codex", self.quota(90 - index), now=NOW + timedelta(minutes=index))
@@ -352,13 +353,15 @@ class QuotaHistoryTests(CacheTestCase):
             self.assertEqual(latest["windows"][0]["outdated"], outdated)
 
     def test_quota_command_reports_each_provider(self) -> None:
-        with patch.object(oj, "resolve_codex_bin", return_value="codex"), \
+        with patch.object(oj, "resolve_claude_bin", return_value="claude"), \
+                patch.object(oj, "resolve_codex_bin", return_value="codex"), \
                 patch.object(oj, "select_gemini_backend", side_effect=FileNotFoundError("agy is not installed.")), \
                 patch.object(oj, "read_provider_quota", return_value=self.quota(70)), \
                 redirect_stdout(io.StringIO()) as output:
             self.assertEqual(oj.main(["quota"]), 0)
         report = json.loads(output.getvalue())
-        self.assertEqual(report["quota"][0]["windows"][0]["remaining_percent"], 70)
+        self.assertEqual([(entry["provider"], entry["windows"][0]["remaining_percent"]) for entry in report["quota"]],
+                         [("claude", 70), ("codex", 70)])
         self.assertEqual(report["problems"], {"gemini": "agy is not installed."})
 
 

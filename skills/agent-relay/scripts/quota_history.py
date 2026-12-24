@@ -17,8 +17,8 @@ from attention import parse_time
 from provider_quota import ProviderQuota
 from runtime_state import exclusive_file_lock, get_cache_dir
 
-# The providers that report quota to a command. Claude Code does not.
-QUOTA_PROVIDERS = ("codex", "gemini")
+# The providers that report quota to a command.
+QUOTA_PROVIDERS = ("claude", "codex", "gemini")
 MAX_READINGS = 2000
 KEEP_READINGS = 1500
 WINDOW_MINUTES = {"5-hour window": 300, "weekly window": 7 * 24 * 60}

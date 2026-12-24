@@ -190,12 +190,12 @@ Set `--host-provider gemini` in Antigravity, `--host-provider claude` in Claude 
 
 Relay skips providers on cooldown or with confirmed exhaustion. A direct run stops before launch if the provider reports exhaustion. Set `--host-reserve-percent` to change the 20% threshold. Relay blocks a shared worker at or below that threshold in any reported window.
 
-Claude and native Gemini use local cooldowns. When host quota is unknown, Relay blocks shared work unless you approve `--allow-unknown-host-quota`. This option cannot override a known limit. Relay allows one shared foreground worker per provider and cache. Detached Claude sessions need a different host if you set one.
+Native Gemini uses local cooldowns. When host quota is unknown, Relay blocks shared work unless you approve `--allow-unknown-host-quota`. This option cannot override a known limit. Relay allows one shared foreground worker per provider and cache. Detached Claude sessions need a different host if you set one.
 
 <details>
 <summary>Quota checks, model preferences and effort</summary>
 
-Relay uses your existing sign-in to read quota from the Codex app server (5-second timeout) and `agy` (15 seconds). The full `route` report shows status, remaining percentage and reset time when available. A failed or unsupported read gives unknown quota. A non-host provider can still run. Dry runs use local checks. Worker arguments that can change the account or backend skip the live read.
+Relay uses your existing sign-in to read quota from the Codex app server (5-second timeout), Claude Code (`claude -p "/usage"`, 15 seconds) and `agy` (15 seconds). The read starts no model and costs no tokens. The full `route` report shows status, remaining percentage and reset time when available. A failed or unsupported read gives unknown quota. A non-host provider can still run. Dry runs use local checks. Worker arguments that can change the account or backend, such as `--bare` for Claude, skip the live read.
 
 The router checks installed CLIs, the Codex model cache and effort limits. `capabilities` distinguishes cached Codex levels from local policy. Native Gemini features remain unknown. Repeat `--require-capability` to filter by runner support. Supply the actual inputs separately. Check remote access, prices and comparative quality separately.
 

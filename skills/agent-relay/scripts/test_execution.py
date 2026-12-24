@@ -17,7 +17,7 @@ from unittest.mock import patch
 
 from dashboard_data import job_details
 import orchestrator_job as oj
-from provider_quota import parse_codex_quota
+from provider_quota import ProviderQuota, parse_codex_quota
 from runtime_state import (SnapshotRejected, delete_workflow_refs, snapshot, snapshot_worktree,
                            workflow_ref)
 from runtime_state import _is_secret_path, _reject_outside_links, _tree_entries
@@ -82,6 +82,10 @@ print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":cost, "r
         cache = patch.object(oj, "read_codex_models_cache", return_value={"exists": False})
         cache.start()
         self.addCleanup(cache.stop)
+        # The fake workers count their runs, so a quota read must not start them.
+        usage = patch("provider_quota._read_claude_usage", return_value=None)
+        self.claude_usage = usage.start()
+        self.addCleanup(usage.stop)
         self.git("init")
         (self.repo / "app.py").write_text("initial")
         self.git("add", "app.py")
@@ -463,7 +467,8 @@ class ExecutionTests(ExecutionFixture):
         self.install_codex_fixture(10)
         quota = [parse_codex_quota({"rateLimits": {"primary": {"usedPercent": used}}})
                  for used in (10, 90)]
-        with patch.object(oj, "read_provider_quota", side_effect=quota):
+        with patch.object(oj, "read_provider_quota", side_effect=lambda provider, *_, **__:
+                          quota.pop(0) if provider == "codex" else ProviderQuota()):
             result = self.cli("dispatch", "--host-provider", "codex", "--task-type", "tests_fast",
                               "--allow-provider", "claude", "--allow-provider", "codex",
                               "--max-attempts", "3", "--cwd", str(self.repo), "--prompt", "edit",
@@ -471,6 +476,32 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual([attempt["provider"] for attempt in result["attempts"]], ["claude", "claude"])
         self.assertIn("20% reserve", result["skipped_attempts"][0]["reason"])
         self.assertFalse((self.repo / "codex-started").exists())
+
+    def claude_limits(self, session: int, weekly: int = 0) -> None:
+        self.claude_usage.return_value = {"rate_limits": {"limits": [
+            {"kind": "session", "percent": session}, {"kind": "weekly_all", "percent": weekly}]}}
+
+    def test_exhausted_claude_quota_stops_the_worker_before_launch(self) -> None:
+        self.claude_limits(10, 100)
+        route = self.cli("route", "--task-type", "coding", "--allow-provider", "claude", "--allow-provider", "codex")
+        claude = next(item for item in route["fallback_chain"] if item["provider"] == "claude")
+        self.assertFalse(claude["available"])
+        self.assertIn("claude quota exhausted (weekly window)", claude["unavailable_reason"])
+        run = ("run", "--provider", "claude", "--cwd", str(self.repo), "--prompt", "edit", "--json")
+        self.cli(*run, expected=2)
+        self.assertEqual((self.repo / "app.py").read_text(), "initial")
+        # The subscription quota does not apply to a --bare run.
+        self.cli(*run, "--bare")
+        self.assertNotEqual((self.repo / "app.py").read_text(), "initial")
+
+    def test_known_claude_host_quota_runs_without_approval_and_keeps_the_reserve(self) -> None:
+        args = ("dispatch", "--host-provider", "claude", "--allow-provider", "claude", "--task-type", "tests_fast",
+                "--cwd", str(self.repo), "--prompt", "edit", "--verify-json", '["true"]')
+        self.claude_limits(80)
+        self.cli(*args, expected=2)
+        self.cli(*args, "--allow-unknown-host-quota", expected=2)
+        self.claude_limits(79)
+        self.assertTrue(self.cli(*args)["verified"])
 
     def test_unknown_claude_host_needs_approval_and_foreground(self) -> None:
         args = ("--host-provider", "claude", "--cwd", str(self.repo), "--prompt", "edit")
