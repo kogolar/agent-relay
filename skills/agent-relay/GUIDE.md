@@ -397,10 +397,10 @@ Relay does not plan a task before it codes. The `plan` command only previews the
 | Hard: the cause is unclear, several designs are valid, or an earlier attempt failed | Yes |
 | Routine: the change is clear and easy to check, even if it is large | No |
 
-**Get the plan.** `--restricted` makes the worker read-only. This is one more paid run.
+**Get the plan.** `--restricted` makes the worker read-only. `--role planner` shows the job as "Planner" in the dashboard and the extension. This is one more paid run.
 
 ```bash
-python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort high --restricted --compact \
+python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort high --restricted --role planner --compact \
   --prompt "Plan this change. Do not edit files. Give the files, decisions, constraints, risks, acceptance checks and open questions: ..."
 ```
 

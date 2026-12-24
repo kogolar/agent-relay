@@ -24,7 +24,7 @@ ATTEMPT_FIELDS = (
 )
 WORKFLOW_ID_FIELDS = ("workflow_id", "step_id")
 JOB_FIELDS = (
-    "job_id", "task", "status", "provider", "model", "effort", "phase", "started_at",
+    "job_id", "task", "role", "status", "provider", "model", "effort", "phase", "started_at",
     "updated_at", "elapsed_seconds", "stop_reason", "verified", "verification_skipped", "restricted",
     "resumable", "parent_job", "benchmark_id", "record_metrics", "max_job_seconds",
     "timeout_seconds", "timeout_source",

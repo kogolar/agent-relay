@@ -1555,6 +1555,7 @@ def execute_single_run(
     result_sink: dict[str, Any] | None = None,
     record_text: bool = False,
     persist_state: bool = True,
+    role: str | None = None,
 ) -> tuple[int, dict[str, Any]]:
     """Build and execute a single Claude, Codex, or outside-Antigravity Gemini run."""
     if result_sink is not None:
@@ -1604,6 +1605,7 @@ def execute_single_run(
                         author=author, complexity=complexity, record_metrics=bool(record_as),
                         record_job_text=record_text, timeout_seconds=timeout, timeout_source=timeout_source,
                         risk=risk, routing_policy=policy, required=required,
+                        **({"role": role} if role else {}),
                         **policy_fields(host_reserve, allowed))
         if job is None:
             job = Job(**metadata)
@@ -1932,6 +1934,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         wrap_json=args.wrap_json or args.compact,
         record_as=args.subcommand if args.record_metrics else None,
         record_text=args.record_job_text,
+        role=getattr(args, "role", None),
     )
 
     if args.compact:
@@ -2061,6 +2064,8 @@ def cmd_resume(args: argparse.Namespace) -> int:
     if args.bg:
         if prov != "claude":
             raise ValueError("Detached `--bg` resume is only supported for provider 'claude'.")
+        if args.role:
+            raise ValueError("A `--bg` session has no job record. Use --role without --bg.")
         return cmd_bg(args)
     return cmd_run(args)
 
@@ -4509,6 +4514,11 @@ class TrackPermissionModeAction(argparse.Action):
         setattr(namespace, "permission_mode_explicit", True)
 
 
+# A role only names the job in the job lists. It does not change routing, permissions or metrics.
+JOB_ROLES = ("planner",)
+ROLE_HELP = "Name the job by its role in the dashboard and the VS Code extension."
+
+
 def add_common_execution_args(parser: argparse.ArgumentParser, *, include_provider: bool = True) -> None:
     if include_provider:
         parser.add_argument(
@@ -4766,6 +4776,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_run.add_argument("--resume", help="Resume an existing session ID.")
     p_run.add_argument("-c", "--continue", dest="continue_last", action="store_true")
     p_run.add_argument("--session-id", help="Explicit Claude session UUID.")
+    p_run.add_argument("--role", choices=JOB_ROLES, help=ROLE_HELP)
     p_run.set_defaults(func=cmd_run)
 
     # resume
@@ -4773,6 +4784,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_res.add_argument("session", help="Session/thread/conversation ID to resume.")
     p_res.add_argument("--bg", action="store_true", help="Resume Claude in background mode.")
     add_common_execution_args(p_res, include_provider=True)
+    p_res.add_argument("--role", choices=JOB_ROLES, help=ROLE_HELP)
     p_res.set_defaults(func=cmd_resume)
 
     # handoff

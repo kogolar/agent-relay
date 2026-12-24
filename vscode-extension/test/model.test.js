@@ -73,6 +73,11 @@ test('titles start with the step id', () => {
     assert.equal(model.jobTitle(job({ step_id: 7, task: 'tests_fast' })), 'tests fast · aaaaaaaa');
 });
 
+test('titles show the role of a job in place of its task', () => {
+    assert.equal(model.jobTitle(job({ role: 'planner', task: 'run' })), 'planner · aaaaaaaa');
+    assert.equal(model.jobTitle(job({ role: 7, task: 'run' })), 'run · aaaaaaaa');
+});
+
 test('shows the workflow facts with exact step ids and the token estimate', () => {
     assert.deepEqual(model.workflowFacts(job({
         workflow_id: '0123456789abcdef'.repeat(2),

@@ -20,7 +20,7 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  * @typedef {{ provider?: string, model?: string, effort?: string, verified?: boolean, verification_skipped?: boolean, check_exit?: number | null,
  *   seconds?: number, cost_usd?: number | null, input_tokens?: number | null, output_tokens?: number | null,
  *   failure?: string | null }} Attempt
- * @typedef {{ job_id: string, cwd: string, status: string, task?: string, model?: string, effort?: string,
+ * @typedef {{ job_id: string, cwd: string, status: string, task?: string, role?: unknown, model?: string, effort?: string,
  *   verified?: boolean, verification_skipped?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
  *   changed_files?: unknown[], started_at?: string, workflow_id?: string, step_id?: string,
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
@@ -49,7 +49,7 @@ function label(value) {
 /** @param {Job} job */
 function jobTitle(job) {
     const step = typeof job.step_id === 'string' ? job.step_id : '';
-    return [step, label(job.task) || 'Job', job.job_id.slice(0, 8)].filter(Boolean).join(' · ');
+    return [step, label(job.role) || label(job.task) || 'Job', job.job_id.slice(0, 8)].filter(Boolean).join(' · ');
 }
 
 /** @param {{origin_cwd?: string, cwd?: string}} job @returns {string | undefined} */

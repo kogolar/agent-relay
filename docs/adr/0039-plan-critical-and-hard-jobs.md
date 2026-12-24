@@ -18,6 +18,8 @@
 4. **Approval.** For a critical job, the user approves the plan before the coder starts.
 5. **Instructions only.** The rule is in `SKILL.md`, `rules/AGENTS.md` and the user guide. The runner does not change.
 
+**Update 2026-12-24:** `run` and `resume` have `--role planner`. The job record stores the optional `role`, and the dashboard and the extension show it in place of the task. Before this, a planner showed as "Run". The role does not change routing, permissions or metrics. Older records stay "Run".
+
 ## Alternatives rejected
 
 - *One `parallel` workflow with a planner step, `results_from` and `approve_before`.* The runner keeps a producer's result private (ADR-0019, ADR-0022), so the user would approve a plan that they cannot read (#64). The upstream block also has a limit of 4000 characters and the label "data, not instructions".

@@ -52,7 +52,7 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
             {"id": row[0], "task": row[1], "model": row[2], "effort": row[3], "status": row[4],
              "attempts": row[5], "elapsed": row[6], "reason": row[7], "provider": job.get("provider"),
              "started_at": job["started_at"], "active": job["status"] in ACTIVE,
-             **fields(job, WORKFLOW_ID_FIELDS)}
+             **fields(job, ("role", *WORKFLOW_ID_FIELDS))}
             for job, row in zip(jobs, rows)
         ]
         job = next((job for job in jobs if job["job_id"] == selected), None)

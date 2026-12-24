@@ -117,6 +117,21 @@ class SavedTextRunnerTests(test_execution.ExecutionFixture):
         detail = dashboard_data.job_details(record)
         self.assertEqual(detail["saved_text"]["prompt"], "fixture-task-prompt")
 
+    def test_planner_role_reaches_the_record_and_the_job_list(self) -> None:
+        planner = self.run_job("--restricted", "--role", "planner")
+        plain = self.run_job()
+        record = oj.load_job(planner)
+        self.assertEqual((record["task"], record["role"]), ("run", "planner"))
+        self.assertNotIn("role", oj.load_job(plain))
+        self.assertEqual(dashboard_data.job_details(record)["role"], "planner")
+        history = {row["id"]: row for row in dashboard.snapshot(10, {}, live=True)["history"]}
+        self.assertEqual(history[planner]["role"], "planner")
+        self.assertNotIn("role", history[plain])
+
+    def test_background_resume_rejects_a_role(self) -> None:
+        self.cli("resume", "11111111-1111-4111-8111-111111111111", "--provider", "claude", "--bg",
+                 "--role", "planner", "--prompt", "x", expected=2)
+
     def test_flag_and_saved_setting_turn_saving_off(self) -> None:
         key = self.run_job("--no-record-job-text")
         self.assertFalse(text_path(key).exists())

@@ -474,6 +474,9 @@ function node(tag, value, className) {
 function label(value) {
  return statusNames[value] || String(value || '').replaceAll('_', ' ').replace(/^./, c => c.toUpperCase());
 }
+function jobName(job) {
+ return label(job.role || job.task);
+}
 function time(value) {
  if (!value) return '—';
  const date = new Date(value);
@@ -532,8 +535,8 @@ function jobButton(title, id) {
 function jobRow(job) {
  const row = node('tr');
  row.dataset.selected = String(job.id === selected);
- const title = jobButton(label(job.task), job.id);
- title.setAttribute('aria-label', label(job.task) + ' job ' + job.id);
+ const title = jobButton(jobName(job), job.id);
+ title.setAttribute('aria-label', jobName(job) + ' job ' + job.id);
  const name = node('td');
  name.append(title, node('span', [job.step_id, job.model, job.id.slice(0,8)].filter(Boolean).join(' · '), 'sub'));
  const status = node('td');
@@ -553,7 +556,7 @@ function drawJobs() {
  }
  const queries = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
  const matches = jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
-  && queries.every(query => [job.id,job.workflow_id,job.step_id,job.task,label(job.task),job.model,job.provider,
+  && queries.every(query => [job.id,job.workflow_id,job.step_id,job.role,job.task,label(job.task),job.model,job.provider,
    job.status,label(job.status),job.reason]
    .join(' ').toLowerCase().includes(query)));
  const lastPage = Math.max(0, Math.ceil(matches.length / size) - 1);
@@ -659,7 +662,7 @@ function drawDetail(job) {
  }
  const active = activeStatuses.includes(job.status);
  const header = node('div', undefined, 'detail-top');
- header.append(pill(job.status, active), node('h2', label(job.task)),
+ header.append(pill(job.status, active), node('h2', jobName(job)),
   node('p', job.job_id, 'mono muted'));
  const actions = node('div', undefined, 'actions');
  if (job.status === 'awaiting_acceptance') {
