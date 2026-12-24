@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.1
+
+- The extension includes runner 1.18.1.
+- A retry gets a part of the failed check output. Relay now removes passwords and keys from more formats in that text, such as XML elements, URL parameters, `curl -u` logins, and YAML blocks.
+- File paths and the messages after test names now stay in that text, because the worker needs them to correct the failure.
+
 ## 1.15.0
 
 - The extension includes runner 1.18.0. The new views need this version.
