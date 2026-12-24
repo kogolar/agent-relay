@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.17.0
+
+- The extension includes runner 1.20.0.
+- **Relay: Failure Output** controls if a retry gets a redacted part of the failed check output. Set it to `false` if your check prints private data.
+- **Relay: Diagnose Failures** asks a different provider for the cause after two failed tries. This adds one paid run. It needs three tries and two providers.
+- You can change both for one job in **Change Options**. The plan shows if they are on. The dashboard settings have them too.
+- The job details show the verdict of the failure review.
+
 ## 1.16.0
 
 - The extension includes runner 1.19.0.
