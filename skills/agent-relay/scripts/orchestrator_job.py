@@ -57,7 +57,7 @@ from provider_quota import (
     CLAUDE_LEAN_SETTING_SOURCES, HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted,
     read_provider_quota, require_quota,
 )
-from quota_history import QUOTA_PROVIDERS, record_quota
+from quota_history import QUOTA_PROVIDERS, check_due, check_lock, mark_checked, record_quota
 from session_usage import RUN, run_usage, saved_totals
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
@@ -4166,7 +4166,8 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     validate_positive(args.watch, "--watch")
     if args.live:
         from dashboard_commands import CommandPanel, FormParser
-        dashboard.serve(args.limit, load_active_cooldowns, CommandPanel(build_parser(FormParser)), refresh_quota)
+        dashboard.serve(args.limit, load_active_cooldowns, CommandPanel(build_parser(FormParser)), refresh_quota,
+                        refresh_quota_if_due)
         return 0
     while True:
         view = dashboard.snapshot(args.limit, load_active_cooldowns())
@@ -4204,8 +4205,9 @@ def cmd_usage(args: argparse.Namespace) -> int:
     return 0
 
 
-def refresh_quota() -> dict[str, Any]:
-    """Ask each provider for its quota. This costs no tokens."""
+def read_all_quota() -> dict[str, Any]:
+    """Ask each provider for its quota. This costs no tokens. The caller holds the check lock."""
+    mark_checked()
     problems = {}
     for provider in QUOTA_PROVIDERS:
         try:
@@ -4224,8 +4226,38 @@ def refresh_quota() -> dict[str, Any]:
     return {"quota": quota_report(), "problems": problems}
 
 
-def cmd_quota(_args: argparse.Namespace) -> int:
+def refresh_quota() -> dict[str, Any]:
+    with check_lock(blocking=True):
+        return read_all_quota()
+
+
+def refresh_quota_if_due(minutes: int | None = None) -> dict[str, Any] | None:
+    """Check when the interval passed since the last check of any process. None means that no check ran."""
+    interval = orchestrator_settings.quota_check_minutes() if minutes is None else minutes
+    if not check_due(interval):
+        return None
+    try:
+        with check_lock(blocking=False):
+            # Another process can finish a check between the first test and the lock.
+            return read_all_quota() if check_due(interval) else None
+    except BlockingIOError:
+        return None
+
+
+def cmd_quota(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
+    if args.interval is not None and not args.if_due:
+        raise ValueError("Use --interval together with --if-due.")
+    if args.save_interval is not None:
+        if args.if_due:
+            raise ValueError("Use --save-interval without --if-due.")
+        orchestrator_settings.save_quota_check_minutes(args.save_interval)
+        print(json.dumps({"quota_check_minutes": args.save_interval}))
+        return 0
+    if args.if_due:
+        due = refresh_quota_if_due(args.interval)
+        print(json.dumps({"checked": due is not None, "problems": due["problems"] if due else {}}))
+        return 0
     report = refresh_quota()
     print(json.dumps(report, indent=2))
     return 0 if report["quota"] else 1
@@ -5039,6 +5071,12 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_use.add_argument("--compact", action="store_true", help="Return only the totals, the models, the quota and the advice.")
     p_use.set_defaults(func=cmd_usage)
     p_quota = sub.add_parser("quota", help="Read the Claude, Codex and Gemini quota now, without tokens.")
+    p_quota.add_argument("--if-due", action="store_true",
+                         help="Read it only when the check interval passed since the last check.")
+    p_quota.add_argument("--interval", type=int, metavar="MINUTES",
+                         help="The interval for --if-due. Without it, Relay uses the saved interval.")
+    p_quota.add_argument("--save-interval", type=int, metavar="MINUTES",
+                         help="Save the interval for regular checks, and do not check now. 0 turns them off.")
     p_quota.set_defaults(func=cmd_quota)
 
     # skills

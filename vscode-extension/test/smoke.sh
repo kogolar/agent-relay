@@ -16,6 +16,8 @@ import sys
 
 test_dir, repo = map(Path, sys.argv[1:])
 settings = {
+    # A regular check would contact the real providers.
+    "agentRelay.quotaCheckMinutes": 0,
     "agentRelay.runnerPath": str(repo / "skills/agent-relay/scripts/orchestrator_job.py"),
     "agentRelay.pythonPath": sys.executable,
     "telemetry.telemetryLevel": "off",

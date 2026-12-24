@@ -1,10 +1,12 @@
-"""Keep the quota readings that Relay already makes, and compare use with the time that passed (ADR-0044).
+"""Keep the quota readings, and compare use with the time that passed (ADR-0044).
 
-Relay reads the quota before a launch. Those readings were lost after the decision. This module saves
-them in one local file for each provider, so a chart costs no extra provider call.
+Relay reads the quota before a launch and in regular checks (ADR-0051). This module saves the readings in
+one local file for each provider. It also saves the time of the last check, so the dashboard and each
+VS Code window share one schedule.
 """
 from __future__ import annotations
 
+from contextlib import AbstractContextManager
 from datetime import datetime, timedelta, timezone
 import json
 import os
@@ -15,12 +17,12 @@ from typing import Any
 
 from attention import parse_time
 from provider_quota import ProviderQuota
-from runtime_state import exclusive_file_lock, get_cache_dir
+from runtime_state import atomic_json, exclusive_file_lock, get_cache_dir
 
 # The providers that report quota to a command.
 QUOTA_PROVIDERS = ("claude", "codex", "gemini")
-MAX_READINGS = 2000
-KEEP_READINGS = 1500
+MAX_READINGS = 6000
+KEEP_READINGS = 5000
 WINDOW_MINUTES = {"5-hour window": 300, "weekly window": 7 * 24 * 60}
 # With less of the window behind us, one job looks like a very high rate.
 PACE_MIN_ELAPSED = 0.1
@@ -30,6 +32,41 @@ def history_path(provider: str) -> Path:
     if provider not in QUOTA_PROVIDERS:
         raise ValueError("This provider has no quota readings.")
     return get_cache_dir() / "quota" / f"{provider}.jsonl"
+
+
+def check_lock(*, blocking: bool) -> AbstractContextManager[None]:
+    """One quota check at a time for all processes that use this cache."""
+    return exclusive_file_lock(get_cache_dir() / "quota" / "check.lock", blocking=blocking)
+
+
+def mark_checked(now: datetime | None = None) -> None:
+    atomic_json(get_cache_dir() / "quota" / "checked.json", {"at": (now or datetime.now(timezone.utc)).isoformat()})
+
+
+def last_check() -> datetime | None:
+    try:
+        data = json.loads((get_cache_dir() / "quota" / "checked.json").read_text(encoding="utf-8"))
+    except (FileNotFoundError, NotADirectoryError, ValueError):
+        return None  # Without a valid time, the next check is due now and writes a new one.
+    return parse_time(data.get("at")) if isinstance(data, dict) else None
+
+
+def check_due(minutes: int, now: datetime | None = None) -> bool:
+    """Zero minutes means that only the user starts a check."""
+    if minutes <= 0:
+        return False
+    now, last = now or datetime.now(timezone.utc), last_check()
+    # The clock of the computer can go back. A time in the future must not stop the checks.
+    return last is None or last > now or now - last >= timedelta(minutes=minutes)
+
+
+def _balance(line: str) -> object:
+    """The part of a saved reading that a chart shows, or None for a damaged line."""
+    try:
+        reading = json.loads(line)
+        return reading["status"], [(window["name"], window["remaining_percent"]) for window in reading["windows"]]
+    except (ValueError, KeyError, TypeError):
+        return None
 
 
 def record_quota(provider: str, quota: ProviderQuota, *, now: datetime | None = None) -> None:
@@ -42,13 +79,20 @@ def record_quota(provider: str, quota: ProviderQuota, *, now: datetime | None = 
         if path.is_symlink() or path.parent.is_symlink():
             raise OSError("The quota history path is a link.")
         with exclusive_file_lock(path.with_suffix(".lock")):
-            with path.open("a", encoding="utf-8") as handle:
-                handle.write(line + "\n")
-            lines = path.read_text(encoding="utf-8").splitlines()
-            if len(lines) > MAX_READINGS:
+            lines = path.read_text(encoding="utf-8").splitlines() if path.is_file() else []
+            # Regular checks repeat the same balance. The first and the last of them draw the same line.
+            repeated = len(lines) > 1 and _balance(lines[-2]) == _balance(lines[-1]) == _balance(line)
+            if repeated:
+                lines.pop()
+            lines.append(line)
+            if repeated or len(lines) > MAX_READINGS:
+                kept = lines[-KEEP_READINGS:] if len(lines) > MAX_READINGS else lines
                 shorter = path.with_suffix(".tmp")
-                shorter.write_text("\n".join(lines[-KEEP_READINGS:]) + "\n", encoding="utf-8")
+                shorter.write_text("\n".join(kept) + "\n", encoding="utf-8")
                 os.replace(shorter, path)
+            else:
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(line + "\n")
     except OSError as exc:
         print(f"Warning: cannot save the quota reading ({type(exc).__name__}).", file=sys.stderr)
 

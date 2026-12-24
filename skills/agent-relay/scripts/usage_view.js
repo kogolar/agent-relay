@@ -14,6 +14,7 @@ const RelayUsage = (() => {
   waiting_for_approval:'Waiting for approval', authentication_required:'Sign-in required'};
  const WEEKDAYS = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
  const TICKS = 4;
+ const CHECK_MINUTES = [1, 3, 5, 10, 15, 30, 60];
 
  const compact = new Intl.NumberFormat(undefined, {notation:'compact', maximumFractionDigits:1});
  const whole = new Intl.NumberFormat(undefined, {maximumFractionDigits:0});
@@ -247,47 +248,64 @@ const RelayUsage = (() => {
 
  function quotaState(window) {
   if (window.outdated) return ['old', 'This window reset after the last check.'];
-  if (window.runs_out_at) return [window.remaining_percent <= 10 ? 'bad' : 'warn',
-   'Fast: at this rate it is empty on ' + moment(window.runs_out_at) + '.'];
-  if (window.remaining_percent <= 10) return ['bad', 'Almost empty.'];
-  return ['good', window.elapsed_percent === null ? 'Available.' : 'On pace: ' + whole.format(window.used_percent) +
-   '% used, ' + whole.format(window.elapsed_percent) + '% of the time gone.'];
+  if (window.runs_out_at) return [window.used_percent >= 90 ? 'bad' : 'warn',
+   'Fast: at this rate it is used up on ' + moment(window.runs_out_at) + '.'];
+  if (window.used_percent >= 90) return ['bad', 'Almost used up.'];
+  return ['good', window.elapsed_percent === null ? 'Available.' : 'On pace: ' + whole.format(window.elapsed_percent) +
+   '% of the time is gone.'];
  }
  function trend(history, name) {
-  const values = history.map(point => [new Date(point.at).valueOf(), point.windows[name]]).filter(([, value]) => value !== undefined);
+  // The history has the part that is left. The page shows the part that is used.
+  const values = history.filter(point => point.windows[name] !== undefined)
+   .map(point => [new Date(point.at).valueOf(), 100 - point.windows[name]]);
   if (values.length < 2) return null;
   const space = 'http://www.w3.org/2000/svg', chart = document.createElementNS(space, 'svg');
   chart.setAttribute('viewBox', '0 0 100 24');
   chart.setAttribute('preserveAspectRatio', 'none');
   chart.setAttribute('class', 'u-trend');
   chart.setAttribute('role', 'img');
-  chart.setAttribute('aria-label', 'Quota left in the last ' + values.length + ' checks');
+  chart.setAttribute('aria-label', 'Quota used in the last ' + values.length + ' checks');
   const start = values[0][0], span = values.at(-1)[0] - start || 1;
   const line = document.createElementNS(space, 'polyline');
   line.setAttribute('points', values.map(([at, value]) => (100 * (at - start) / span).toFixed(2) + ',' + (23 - .22 * value).toFixed(2)).join(' '));
   chart.append(line);
   return chart;
  }
+ // A check can take 35 seconds, so wait before a missing reading counts as a failed one.
+ function missedCheck(checks, entry, now) {
+  const checked = checks?.checked_at ? new Date(checks.checked_at) : null;
+  return checked !== null && new Date(entry.at) < checked && now - checked > 60000;
+ }
+ // Without a handler or a valid setting there is nothing to change, so the page shows no selector.
+ function intervalSelect(checks, handlers) {
+  if (!handlers.setQuotaInterval || typeof checks?.minutes !== 'number') return null;
+  const select = el('select'), choices = [...new Set([...CHECK_MINUTES, checks.minutes])].filter(Boolean).sort((left, right) => left - right);
+  select.append(new Option('Off, manual only', '0'), ...choices.map(minutes => new Option('Every ' + plural(minutes, 'minute'), String(minutes))));
+  select.value = String(checks.minutes);
+  select.addEventListener('change', () => handlers.setQuotaInterval(Number(select.value)));
+  return el('label', '', el('span', '', 'Check automatically'), select);
+ }
  function quotaList(report, now) {
   return el('div', 'u-quota', ...report.quota.flatMap(entry => entry.windows.map(window => {
    const [state, message] = quotaState(window);
    const fill = el('i'), meter = el('div', 'u-meter', fill);
-   fill.style.width = (window.outdated ? 0 : window.remaining_percent) + '%';
+   fill.style.width = (window.outdated ? 0 : window.used_percent) + '%';
    meter.setAttribute('role', 'meter');
    meter.setAttribute('aria-valuemin', '0');
    meter.setAttribute('aria-valuemax', '100');
-   meter.setAttribute('aria-valuenow', String(window.remaining_percent));
-   meter.setAttribute('aria-label', words(entry.provider) + ' ' + window.name + ', quota left');
+   meter.setAttribute('aria-valuenow', String(window.used_percent));
+   meter.setAttribute('aria-label', words(entry.provider) + ' ' + window.name + ', quota used');
    if (!window.outdated && window.elapsed_percent !== null) {
     const mark = el('b');
-    mark.style.left = 100 - window.elapsed_percent + '%';
-    mark.title = 'The part of the time that is left';
+    mark.style.left = window.elapsed_percent + '%';
+    mark.title = 'The part of the time that is gone';
     meter.append(mark);
    }
    const item = el('div', 'u-window', el('div', 'u-window-head', el('strong', '', words(entry.provider) + ' · ' + window.name),
-     el('span', '', window.outdated ? 'No reading' : whole.format(window.remaining_percent) + '% left')), meter,
+     el('span', '', window.outdated ? 'No reading' : whole.format(window.used_percent) + '% used')), meter,
     el('p', 'u-note', message + (window.resets_at && !window.outdated ? ' Resets ' + until(window.resets_at, now) + '.' : '') +
-     ' Checked ' + ago(entry.at, now) + '.'), trend(entry.history, window.name));
+     ' Checked ' + ago(entry.at, now) + '.' + (missedCheck(report.quota_checks, entry, now) ? ' The last check got no reading.' : '')),
+    trend(entry.history, window.name));
    item.dataset.state = state;
    return item;
   })));
@@ -297,8 +315,8 @@ const RelayUsage = (() => {
   check.disabled = state.checking;
   const problems = Object.entries(state.problems || {}).map(([provider, problem]) =>
    el('p', 'u-note', words(provider) + ': ' + problem));
-  return card('Provider quota', 'Relay saves each reading that it makes before a launch. A check costs no tokens.',
-   check, report.quota.length ? quotaList(report, new Date()) : el('p', 'u-empty', 'No quota reading yet. Select Check quota now.'),
+  return card('Provider quota', 'The part of each quota window that is used. A check costs no tokens.',
+   el('div', 'u-filters', intervalSelect(report.quota_checks, handlers), check), report.quota.length ? quotaList(report, new Date()) : el('p', 'u-empty', 'No quota reading yet. Select Check quota now.'),
    ...problems);
  }
 
@@ -467,7 +485,7 @@ const RelayUsage = (() => {
   return bar;
  }
 
- // The full report. Handlers: query, openJob, openJobs, checkQuota and saveCsv.
+ // The full report. Handlers: query, openJob, openJobs, checkQuota, setQuotaInterval and saveCsv.
  function full(root, options) {
   const handlers = {...options, filters:{provider:1, task:1, project:1, host:1}};
   let report, state = {measure:'cost', group:'model', seriesTable:false, checking:false, problems:{}};
@@ -511,7 +529,7 @@ const RelayUsage = (() => {
     columns(recent.series.points, providerParts('cost'), money, pointLines(recent, 'cost'), tip, 'Cost in the last 14 days', true),
     legend(PROVIDERS.filter(provider => report.groups.provider.some(row => row.key === provider)).map(provider =>
      [provider, words(provider)])));
-   if (report.quota.length) root.append(el('h2', '', 'Quota'), quotaList({quota:report.quota.map(entry => ({...entry, history:[]}))}, new Date()));
+   if (report.quota.length) root.append(el('h2', '', 'Quota'), quotaList({quota_checks:report.quota_checks, quota:report.quota.map(entry => ({...entry, history:[]}))}, new Date()));
    if (waiting) root.append(button(plural(waiting, 'job') + ' need' + (waiting === 1 ? 's' : '') + ' your decision', handlers.review, 'u-wide'));
    if (report.insights.length) root.append(el('h2', '', 'Advice'), adviceList(report, {}, 1));
    root.append(button('Open usage insights', handlers.open, 'u-wide u-primary'));

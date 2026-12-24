@@ -92,7 +92,7 @@ class HostReserve:
             if window.remaining_percent <= self.percent:
                 raise HostQuotaBlocked(
                     f"{provider} host quota reserve protects the {window.name} "
-                    f"({window.remaining_percent:g}% left, {self.percent}% reserve)."
+                    f"({100 - window.remaining_percent:g}% used, {self.percent}% reserve)."
                 )
 
 

@@ -57,13 +57,14 @@ function problemHtml(text) {
  *   context: vscode.ExtensionContext,
  *   runnerConfig: () => Promise<Runner>,
  *   report: (error: unknown) => void,
+ *   warn: (message: string) => void,
  *   openJob: (id: string) => Promise<void>,
  *   openJobs: (ids: string[], title: string) => Promise<void>,
  *   review: () => Promise<void>,
  *   changed: (report: any) => void,
  * }} host
  */
-function createUsage({ context, runnerConfig, report, openJob, openJobs, review, changed }) {
+function createUsage({ context, runnerConfig, report, warn, openJob, openJobs, review, changed }) {
     const media = vscode.Uri.joinPath(vscode.Uri.file(context.extensionPath), 'media');
     /** @type {vscode.WebviewView | undefined} */
     let overview;
@@ -75,6 +76,10 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
     /** @type {any} */
     let query = {};
     let loadedAt = 0;
+    /** @type {NodeJS.Timeout | undefined} */
+    let quotaTimer;
+    let quotaTriedAt = 0;
+    let disposed = false;
     /** @type {Promise<void> | undefined} */
     let loading;
 
@@ -88,7 +93,34 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
     async function read(wanted) {
         const { code, data } = await run(await usageRunner(), model.usageArgs(wanted));
         if (code !== 0 || !model.validUsage(data)) throw new Error('The runner returned an invalid usage report.');
+        const own = ownInterval();
+        if (own !== undefined && data.quota_checks) data.quota_checks.minutes = own;
         return data;
+    }
+
+    /** The interval from the VS Code settings. Without it, the interval that the dashboard shares applies. */
+    function ownInterval() {
+        const minutes = vscode.workspace.getConfiguration('agentRelay').get('quotaCheckMinutes');
+        return model.validQuotaInterval(minutes) ? minutes : undefined;
+    }
+
+    /** Plan the next regular quota check from the last report. An older runner reports no schedule. */
+    function scheduleQuota() {
+        clearTimeout(quotaTimer);
+        const minutes = latest?.quota_checks?.minutes;
+        const delay = model.quotaDelay(latest?.quota_checks, quotaTriedAt, Date.now());
+        if (disposed || delay === undefined) return;
+        quotaTimer = setTimeout(async () => {
+            quotaTriedAt = Date.now();
+            try {
+                const { code } = await run(await usageRunner(), ['quota', '--if-due', `--interval=${minutes}`], { timeoutMs: 90_000 });
+                if (code !== 0) throw new Error(`The runner stopped with exit code ${code}.`);
+            } catch (error) {
+                warn(`The regular quota check failed: ${error instanceof Error ? error.message : String(error)}`);
+            }
+            // The new report also plans the next check.
+            if (!disposed) await refresh(true);
+        }, delay);
     }
 
     /** @param {vscode.Webview | undefined} webview @param {unknown} error */
@@ -129,6 +161,7 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
             } finally {
                 loadedAt = Date.now();
                 loading = undefined;
+                scheduleQuota();
             }
             await updatePanel();
         })();
@@ -147,6 +180,23 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
         }
         void webview.postMessage({ type: 'quota', problems });
         await refresh(true);
+    }
+
+    /** Save the interval where the current one comes from. @param {unknown} minutes */
+    async function setQuotaInterval(minutes) {
+        if (!model.validQuotaInterval(minutes)) throw new Error('Select a valid quota check interval.');
+        try {
+            if (ownInterval() !== undefined) {
+                await vscode.workspace.getConfiguration('agentRelay').update('quotaCheckMinutes', minutes, vscode.ConfigurationTarget.Global);
+            } else {
+                const { code } = await run(await usageRunner(), ['quota', `--save-interval=${minutes}`]);
+                if (code !== 0) throw new Error('The runner could not save the quota check interval.');
+            }
+        } finally {
+            // A report that started before the change has the old interval.
+            await loading;
+            await refresh(true);
+        }
     }
 
     /** @param {any} message */
@@ -182,6 +232,7 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
                 }
                 return;
             case 'checkQuota': await checkQuota(webview); return;
+            case 'setQuotaInterval': await setQuotaInterval(message.minutes); return;
             case 'saveCsv': await saveCsv(message); return;
             case 'review': await review(); return;
             case 'open': await open(); return;
@@ -246,7 +297,15 @@ function createUsage({ context, runnerConfig, report, openJob, openJobs, review,
         },
     });
 
-    return { open, refresh, dispose() { provider.dispose(); panel?.dispose(); } };
+    return {
+        open, refresh,
+        dispose() {
+            disposed = true;
+            clearTimeout(quotaTimer);
+            provider.dispose();
+            panel?.dispose();
+        },
+    };
 }
 
 module.exports = { createUsage };

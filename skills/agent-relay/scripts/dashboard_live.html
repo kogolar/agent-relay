@@ -457,7 +457,7 @@ const reviewVerdicts = {
  code:'The code is wrong', test:'The check is wrong for this task', task:'The task is not clear',
  environment:'A tool, a service or the setup is the cause'
 };
-const EXECUTION_FIELDS = ['--max-workers', '--record-metrics', '--record-job-text', '--strict-gates'];
+const EXECUTION_FIELDS = ['--max-workers', '--record-metrics', '--record-job-text', '--strict-gates', '--quota-check-minutes'];
 const jobsView = byId('jobs-view');
 const usageView = byId('usage-view');
 const recordsView = byId('records-view');
@@ -1264,6 +1264,20 @@ const usageReport = RelayUsage.full(byId('usage-report'), {
    problems = {relay:error.message};
   }
   usageReport.set({checking:false, problems});
+  refreshUsage();
+ },
+ setQuotaInterval:async minutes => {
+  let problems = {};
+  try {
+   await post('/api/quota-interval', {minutes});
+   // The Settings form saves all its fields, so an old value there would undo this change.
+   const field = settingsForm.elements.namedItem('--quota-check-minutes');
+   if (field) field.value = minutes;
+  } catch (error) {
+   problems = {relay:error.message};
+  }
+  // Draw again after a failure too, so the selector shows the saved value.
+  usageReport.set({problems});
   refreshUsage();
  }
 });

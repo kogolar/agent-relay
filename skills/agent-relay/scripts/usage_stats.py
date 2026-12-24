@@ -17,7 +17,8 @@ from typing import Any, NamedTuple
 from attention import attention_by_job, parse_time
 from costs import cache_savings, cost_estimate
 from job_state import ACTIVE, SKIPPED
-from quota_history import QUOTA_PROVIDERS, latest_quota, read_history
+import orchestrator_settings
+from quota_history import QUOTA_PROVIDERS, last_check, latest_quota, read_history
 
 MAX_DAYS = 3650
 # More bars than this are too thin to read, so a longer range uses one bar for each week.
@@ -325,6 +326,16 @@ def quota_report(now: datetime | None = None, since: datetime | None = None) -> 
     return report
 
 
+def quota_checks() -> dict[str, Any]:
+    """The schedule of the regular checks. The Settings tab shows the error of an invalid settings file."""
+    try:
+        minutes = orchestrator_settings.quota_check_minutes()
+    except ValueError:
+        minutes = None
+    checked = last_check()
+    return {"minutes": minutes, "checked_at": checked.isoformat() if checked else None}
+
+
 def usage_report(jobs: list[dict[str, Any]], *, days: int | None = 30, filters: dict[str, str] | None = None,
                  now: datetime | None = None) -> dict[str, Any]:
     from usage_insights import insights  # It uses the types of this module.
@@ -359,6 +370,7 @@ def usage_report(jobs: list[dict[str, Any]], *, days: int | None = 30, filters: 
         "workflows": _workflows(selected),
         "attention": _attention(jobs, _filtered(everything, filters), now),
         "quota": quota_report(now, datetime.combine(first, datetime.min.time()).astimezone()),
+        "quota_checks": quota_checks(),
         "insights": insights(selected),
     }
 

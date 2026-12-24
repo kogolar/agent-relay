@@ -9,7 +9,7 @@ import json
 import os
 from pathlib import Path
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 from typing import Any
 import unittest
 from unittest.mock import patch
@@ -19,11 +19,13 @@ from costs import MODEL_CATALOG, cache_savings, cost_estimate
 import dashboard
 from job_state import Job
 import orchestrator_job as oj
+import orchestrator_settings
 from provider_quota import ProviderQuota, QuotaWindow
 import quota_history
 from session_usage import run_usage, with_run_usage
-from quota_history import history_path, latest_quota, pace, read_history, record_quota
-from usage_stats import compact_usage, forecast, job_totals, project_root, usage_report
+from quota_history import (check_due, check_lock, history_path, last_check, latest_quota, mark_checked, pace,
+                           read_history, record_quota)
+from usage_stats import compact_usage, forecast, job_totals, project_root, quota_checks, usage_report
 from verification import require_check_command
 from worker_output import parse_agy_json
 
@@ -325,6 +327,14 @@ class QuotaHistoryTests(CacheTestCase):
             handle.write('{"at": "2026-05-20T12:0')
         self.assertEqual(len(read_history("codex")), len(history))
 
+    def test_repeated_balances_keep_the_first_and_the_last_reading(self) -> None:
+        for index, left in enumerate((80, 80, 80, 80, 70, 80)):
+            record_quota("codex", self.quota(left), now=NOW + timedelta(minutes=3 * index))
+        found = [(datetime.fromisoformat(row["at"]) - NOW, row["windows"][0]["remaining_percent"])
+                 for row in read_history("codex")]
+        self.assertEqual(found, [(timedelta(minutes=minutes), left)
+                                 for minutes, left in ((0, 80), (9, 80), (12, 70), (15, 80))])
+
     def test_a_failed_save_only_warns(self) -> None:
         folder = self.base / "cache"
         folder.mkdir()
@@ -363,6 +373,93 @@ class QuotaHistoryTests(CacheTestCase):
         self.assertEqual([(entry["provider"], entry["windows"][0]["remaining_percent"]) for entry in report["quota"]],
                          [("claude", 70), ("codex", 70)])
         self.assertEqual(report["problems"], {"gemini": "agy is not installed."})
+
+
+class QuotaCheckTests(CacheTestCase):
+    def setUp(self) -> None:
+        super().setUp()
+        self.reads: list[str] = []
+
+        def read(provider: str, *_args: Any, **_options: Any) -> ProviderQuota:
+            self.reads.append(provider)
+            return ProviderQuota((QuotaWindow("5-hour window", 70, None),))
+
+        for name, value in (("resolve_claude_bin", "claude"), ("resolve_codex_bin", "codex"),
+                            ("select_gemini_backend", ("agy", "agy"))):
+            patcher = patch.object(oj, name, return_value=value)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+        patcher = patch.object(oj, "read_provider_quota", side_effect=read)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def quota(self, *argv: str) -> tuple[int, dict[str, Any], str]:
+        output, errors = io.StringIO(), io.StringIO()
+        with redirect_stdout(output), redirect_stderr(errors):
+            code = oj.main(["quota", *argv])
+        return code, json.loads(output.getvalue() or "{}"), errors.getvalue()
+
+    def test_a_check_is_due_after_the_interval(self) -> None:
+        self.assertTrue(check_due(3, NOW), "No check ran before.")
+        mark_checked(NOW)
+        self.assertEqual(last_check(), NOW)
+        for seconds, minutes, due in ((0, 3, False), (179, 3, False), (180, 3, True), (180, 5, False), (9999, 0, False),
+                                      (-60, 3, True)):
+            with self.subTest(seconds=seconds, minutes=minutes):
+                self.assertEqual(check_due(minutes, NOW + timedelta(seconds=seconds)), due)
+        (self.base / "cache" / "quota" / "checked.json").write_text("{")
+        self.assertTrue(check_due(3, NOW), "A damaged file must not stop the checks.")
+
+    def test_regular_checks_share_one_schedule(self) -> None:
+        self.assertEqual(self.quota("--if-due")[:2], (0, {"checked": True, "problems": {}}))
+        self.assertEqual(self.reads, ["claude", "codex", "gemini"])
+        self.assertFalse(self.quota("--if-due")[1]["checked"])
+        mark_checked(datetime.now(timezone.utc) - timedelta(minutes=4))
+        self.assertFalse(self.quota("--if-due", "--interval=5")[1]["checked"])
+        with check_lock(blocking=False):
+            self.assertFalse(self.quota("--if-due")[1]["checked"], "Another process checks now.")
+        self.assertEqual(len(self.reads), 3)
+        self.assertTrue(self.quota("--if-due")[1]["checked"])
+        self.assertEqual(self.quota()[0], 0)
+        self.assertEqual(len(self.reads), 9, "The user can always check now.")
+        self.assertFalse(self.quota("--if-due")[1]["checked"], "A check by the user also counts for the schedule.")
+
+    def test_zero_minutes_turns_regular_checks_off(self) -> None:
+        self.assertEqual(quota_checks(), {"minutes": 3, "checked_at": None})
+        orchestrator_settings.save({"--max-workers": 4})
+        self.assertEqual(self.quota("--save-interval=0")[:2], (0, {"quota_check_minutes": 0}))
+        self.assertEqual(orchestrator_settings.load(), {"--max-workers": 4, "--quota-check-minutes": 0})
+        self.assertFalse(self.quota("--if-due")[1]["checked"])
+        self.assertEqual(self.reads, [])
+        self.assertEqual(usage_report([], now=NOW)["quota_checks"]["minutes"], 0)
+
+    def test_invalid_intervals_change_nothing(self) -> None:
+        for argv in (["--save-interval=-1"], ["--save-interval=1441"], ["--interval=5"], ["--if-due", "--save-interval=5"]):
+            with self.subTest(argv=argv):
+                self.assertEqual(self.quota(*argv)[0], 2)
+        self.assertEqual((self.reads, orchestrator_settings.load()), ([], {}))
+        orchestrator_settings.save({})
+        (self.base / "cache" / "settings.json").write_text("{")
+        self.assertIsNone(quota_checks()["minutes"])
+
+    def test_dashboard_timer_continues_after_a_problem_and_stops(self) -> None:
+        stop, calls = Event(), []
+
+        def check() -> None:
+            calls.append(1)
+            if len(calls) == 4:
+                stop.set()
+            if len(calls) < 3:
+                raise ValueError("Local settings are invalid.")
+
+        errors = io.StringIO()
+        with patch.object(dashboard, "QUOTA_TIMER_SECONDS", 0.001), redirect_stderr(errors):
+            timer = Thread(target=dashboard.quota_timer, args=(stop, check), daemon=True)
+            timer.start()
+            timer.join(5)
+        self.assertFalse(timer.is_alive())
+        self.assertEqual(len(calls), 4)
+        self.assertEqual(errors.getvalue().count("Local settings are invalid."), 1)
 
 
 class CheckCommandTests(CacheTestCase):
@@ -445,6 +542,14 @@ class UsageRequestTests(CacheTestCase):
                 self.assertEqual(calls, [])
                 self.assertEqual(send("POST", "/api/quota", "{}", **headers)[0], 200)
                 self.assertEqual(calls, [1])
+                self.assertEqual(send("POST", "/api/quota-interval", '{"minutes": 10}',
+                                      **{**headers, "X-Dashboard-Token": "x"})[0], 403)
+                for body in ("{}", '{"minutes": "5"}', '{"minutes": true}', '{"minutes": 1441}'):
+                    self.assertEqual(send("POST", "/api/quota-interval", body, **headers)[0], 400)
+                self.assertEqual(json.loads(send("GET", "/api/usage")[1])["quota_checks"]["minutes"], 3)
+                self.assertEqual(send("POST", "/api/quota-interval", '{"minutes": 10}', **headers)[0], 200)
+                self.assertEqual(json.loads(send("GET", "/api/usage")[1])["quota_checks"]["minutes"], 10)
+                self.assertEqual(calls, [1], "A new interval does not start a check.")
             finally:
                 server.shutdown()
                 serving.join()

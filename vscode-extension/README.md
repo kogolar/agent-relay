@@ -118,7 +118,7 @@ A file with an **R** mark in the Explorer was changed by a job in the last 24 ho
 
 ![The usage report with the cost, tokens, and results, and advice to pay less. The data is a demo.](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/usage.png)
 
-The **Overview** view shows the cost of today and of the last 30 days, a chart, the last known quota, and one piece of advice. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
+The **Overview** view shows the cost of today and of the last 30 days, a chart, the used quota, and one piece of advice. Relay reads the quota every 3 minutes. This costs no tokens. To change the interval, use **Check automatically** in the full report or the **Quota Check Minutes** setting. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
 
 The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
 
@@ -166,6 +166,7 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Host Provider** | none | The agent that you use at the same time as Relay, for example Claude Code in VS Code. Relay keeps part of its quota for you. See [Protect the quota of your own agent](#protect-the-quota-of-your-own-agent). Only your user settings can set it. |
 | **Host Reserve Percent** | empty | The part of each host quota window that Relay does not use. Empty uses the reserve saved in the dashboard settings, or 20%. Only your user settings can set it. |
 | **Allow Unknown Host Quota** | off | Let Relay use the host provider when it cannot read the host's quota. Only your user settings can set it. |
+| **Quota Check Minutes** | empty | How often VS Code reads the quota of each provider. `0` checks only when you select **Check quota now**. Empty uses the interval saved in the dashboard, or 3 minutes. Only your user settings can set it. |
 | **Notify On Finish** | on | Show a notification when a job finishes. |
 | **Show Status Bar** | on | Show the active jobs, the jobs that need your decision, and the cost of today. |
 | **Mark Changed Files** | on | Mark files in the Explorer when a job changed them and the result waits for your review. |

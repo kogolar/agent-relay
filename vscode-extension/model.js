@@ -320,6 +320,27 @@ function pollDelay(hasActive, visible) {
     return 30_000;
 }
 
+const QUOTA_INTERVAL_LIMIT = 24 * 60;
+
+/** Zero minutes means that only the user starts a quota check. @param {unknown} minutes @returns {minutes is number} */
+function validQuotaInterval(minutes) {
+    return typeof minutes === 'number' && Number.isInteger(minutes) && minutes >= 0 && minutes <= QUOTA_INTERVAL_LIMIT;
+}
+
+/**
+ * The time until the next regular quota check, or undefined for no check. Other windows and the dashboard use
+ * the same schedule, so `checkedAt` can be newer than the last try of this window. `triedAt` stops a fast
+ * repeat after a try that failed.
+ * @param {{ minutes?: unknown, checked_at?: unknown } | undefined} checks @param {number} triedAt @param {number} now
+ */
+function quotaDelay(checks, triedAt, now) {
+    if (!validQuotaInterval(checks?.minutes) || checks.minutes === 0) return undefined;
+    const checked = typeof checks.checked_at === 'string' ? Date.parse(checks.checked_at) : NaN;
+    // A time in the future comes from a clock that went back.
+    const last = Math.max(Number.isNaN(checked) || checked > now ? 0 : checked, triedAt > now ? 0 : triedAt);
+    return Math.max(0, last + checks.minutes * 60_000 - now);
+}
+
 /**
  * Check commands that fit the files at the folder root, best first.
  * @param {string[]} names file names at the folder root
@@ -672,7 +693,7 @@ function taskTypeItems(catalog, current) {
 module.exports = {
     ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT, attentionJobs, attentionText,
     changeCountText, changeEntries, changePath, choiceText, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
-    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, planRetries, pollDelay,
-    reviewPossible, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validUsage,
+    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, planRetries, pollDelay, quotaDelay,
+    reviewPossible, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validQuotaInterval, validUsage,
     verification, workflowFacts,
 };

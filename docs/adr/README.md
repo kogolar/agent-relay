@@ -47,3 +47,4 @@
 | [0048](0048-cost-of-resumed-runs.md) | Count only the run in the cost of a resumed session | Accepted | 2026-12-24 |
 | [0049](0049-saved-failure-options.md) | Save the check output and failure review options | Accepted | 2026-12-24 |
 | [0050](0050-claude-quota-reads.md) | Read Claude quota with the usage command | Accepted | 2026-12-24 |
+| [0051](0051-regular-quota-checks.md) | Check the quota at a regular interval | Accepted | 2026-12-25 |

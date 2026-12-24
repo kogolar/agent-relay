@@ -57,6 +57,12 @@ transcript = Path(os.environ['CLAUDE_CONFIG_DIR'], 'projects', 'repo', '11111111
 transcript.parent.mkdir(parents=True)
 transcript.write_text(json.dumps({'type': 'assistant', 'message': {'content': [
     {'type': 'text', 'text': 'I start a planner.'}]}}) + '\\n')
+from datetime import datetime, timedelta, timezone
+from provider_quota import ProviderQuota, QuotaWindow
+from quota_history import record_quota
+now = datetime.now(timezone.utc)
+for minutes, left in ((30, 90), (0, 70)):
+    record_quota('claude', ProviderQuota((QuotaWindow('5-hour window', left, now + timedelta(hours=3)),)), now=now - timedelta(minutes=minutes))
 with live_server(10, dict) as server:
     print(json.dumps({'port': server.server_port, 'producer': producer.key,
                       'consumer': consumer.key, 'skipped': skipped.key, 'rejected': rejected.key,
@@ -217,6 +223,34 @@ test('the Usage tab shows cost and tokens, filters them, and lists open decision
     assert.equal((await filtered).status(), 200);
     await usage.getByRole('button', { name: 'Clear filters' }).click();
     await usage.getByText('$1.56').first().waitFor({ state: 'visible' });
+
+    // 30% of the quota is used and 40% of the time is gone.
+    const meter = usage.getByRole('meter', { name: 'Claude 5-hour window, quota used' });
+    assert.equal(await meter.getAttribute('aria-valuenow'), '30');
+    assert.deepEqual(await meter.evaluate(item => [item.querySelector('i').style.width, item.querySelector('b').style.left]), ['30%', '40%']);
+    await usage.getByText('30% used', { exact: true }).waitFor({ state: 'visible' });
+    assert.doesNotMatch(String(await usage.textContent()), /% left/);
+    // More use draws a higher line. The vertical axis of the chart goes down.
+    const heights = await usage.locator('.u-trend polyline').evaluate(line => line.getAttribute('points').split(' ').map(point => Number(point.split(',')[1])));
+    assert.ok(heights[0] > heights.at(-1));
+    await page.locator('#show-settings').click();
+    const interval = page.locator('#settings-field-quota-check-minutes');
+    await interval.waitFor({ state: 'visible' });
+    assert.equal(await interval.inputValue(), '');
+    await page.locator('#show-usage').click();
+    const automatic = usage.getByLabel('Check automatically');
+    assert.equal(await automatic.inputValue(), '3');
+    const changed = page.waitForResponse(response => response.url().endsWith('/api/quota-interval'));
+    await automatic.selectOption('10');
+    assert.equal((await changed).status(), 200);
+    await page.locator('#show-settings').click();
+    await page.waitForFunction(() => document.getElementById('settings-field-quota-check-minutes').value === '10');
+    await page.locator('#show-usage').click();
+    await page.waitForFunction(() => [...document.querySelectorAll('#usage-report select')].some(item => item.value === '10'));
+    if (process.env.RELAY_TEST_SCREENSHOT) {
+        await usage.locator('.u-card').filter({ has: page.getByRole('heading', { name: 'Provider quota' }) })
+            .screenshot({ path: process.env.RELAY_TEST_SCREENSHOT.replace(/\.png$/, '-quota.png') });
+    }
 
     await page.goto('about:blank');
     await page.goto(`http://127.0.0.1:${jobs.port}/`);

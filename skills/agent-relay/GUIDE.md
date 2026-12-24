@@ -512,7 +512,7 @@ Both need a new prompt and a check command (`--verify-json`). Both keep the mode
 
 ## The dashboard
 
-The dashboard is a local web page. It reads the records in the cache on your computer. It makes a live quota request only when you select **Check quota now** in the **Usage** tab.
+The dashboard is a local web page. It reads the records in the cache on your computer. While it runs, it also reads the quota of each provider every 3 minutes. You can change this interval or turn it off. See [Quota checks](#quota-checks).
 
 ### Start the dashboard
 
@@ -590,7 +590,7 @@ The **Usage** tab shows where your money and your tokens go. It reads the job re
 | Numbers at the top | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
 | Advice | Tips from fixed rules, for example a cheaper model that passed the same type of check. Select **Show jobs** to see the jobs behind a tip. |
 | Cost for each day | The cost or the tokens of each provider over time. |
-| Provider quota | The last known quota of Claude, Codex and Gemini, with its history. Select **Check quota now** to read it again. This costs no tokens. |
+| Provider quota | The used part of each quota window of Claude, Codex and Gemini, with its history. The line on the bar shows how much of the time is gone. Set **Check automatically**, or select **Check quota now**. See [Quota checks](#quota-checks). |
 | Token mix | New input, cached input, and output tokens. |
 | Where the money goes | The cost, jobs, tokens, check results, approvals, and time by model, task, project, provider, effort, or host. Select **Export CSV** to save the table. |
 | Which model does which task | The cost for each task and model. A stronger color means a higher cost. |
@@ -600,6 +600,24 @@ The **Usage** tab shows where your money and your tokens go. It reads the job re
 "+?" next to a cost means that some attempts have no known cost. The real cost is higher. Costs are not the same as your subscription charges.
 
 In the terminal, use `usage`, for example `usage --days 7 --task coding`. Add `--compact` for a short result that an agent can read.
+
+#### Quota checks
+
+A quota check asks Claude Code, Codex and the Antigravity CLI for the used quota. It uses your existing sign-in, starts no model, and costs no tokens.
+
+| Check | How |
+| --- | --- |
+| Automatic | Every 3 minutes while the dashboard runs or VS Code is open with a trusted local workspace. |
+| Manual | Select **Check quota now** in the **Usage** tab, or run `quota`. This always works. |
+
+You can change the interval in these places:
+
+- **Check automatically** in the **Provider quota** section, in the dashboard and in VS Code. Select **Off, manual only** to stop the automatic checks.
+- **Quota check interval (minutes)** in the **Settings** tab, from 0 to 1440. 0 means manual only.
+- `quota --save-interval 10` in a terminal.
+- **Relay: Quota Check Minutes** in the VS Code settings. If you set it, it applies to VS Code only and comes first there.
+
+The first three places change the same saved value. The dashboard and all VS Code windows share the time of the last check, so they do not check twice in one interval. If a provider gives no reading, the section shows "The last check got no reading." and the age of the last reading.
 
 ### Stored records tab
 
@@ -713,6 +731,7 @@ Relay checks token and cost limits between attempts. One attempt can go past a l
 | Record usage metrics | `--record-metrics` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves local usage records: tokens, time, and cost. Off affects only the metrics reports. The job records stay. |
 | Save prompts and answers | `--record-job-text` | On | plan, dispatch, run, resume, unblock, handoff, parallel, review | Saves each job's prompt and final answer in a local file, so the dashboard can show them. The job record never holds them. Benchmark trials also follow this setting. |
 | Require checks between steps | `--strict-gates` | Off | parallel | Stops a workflow before it starts when a step changes files, later steps depend on it, and it has no `verify`. A jobs file or the flag takes precedence. See [Checks between steps](#checks-between-steps). |
+| Quota check interval (minutes) | none | 3 | dashboard, VS Code | How often Relay reads the quota while the dashboard or VS Code is open. 0 means manual only. See [Quota checks](#quota-checks). |
 
 A runner ignores saved fields that it does not know, and prints one warning. A newer runner can have saved them.
 
@@ -824,6 +843,15 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 - Type: on or off. Default: off. User only.
 - Lets Relay send work to the host provider when it cannot read the quota of that provider. Then Relay cannot keep the reserve.
 - It applies only when **Host Provider** is set. There is no dashboard setting for it.
+
+### Quota check setting
+
+#### agentRelay.quotaCheckMinutes
+
+- Type: a whole number from 0 to 1440, or empty. Default: empty.
+- How often VS Code reads the quota of each provider, in minutes. 0 checks only when you select **Check quota now**.
+- Empty: VS Code uses **Quota check interval (minutes)** from the dashboard, or 3 minutes.
+- Only your user settings can set it. See [Quota checks](#quota-checks).
 
 ### Notification setting
 
@@ -991,7 +1019,7 @@ All Relay data is in one folder on your computer. The default is `~/.cache/agy-o
 | `worktrees/` | The Git worktrees that Relay made. Keep the active worktrees when you clean the cache. |
 | `background-worktrees/` | Markers for detached background sessions that use a cache worktree. |
 | `metrics/` | The usage records. |
-| `quota/` | The quota readings of Claude, Codex and Gemini, for the chart in the **Usage** tab. Each file keeps at most 2000 readings. |
+| `quota/` | The quota readings of Claude, Codex and Gemini, for the chart in the **Usage** tab. Each file keeps at most 6000 readings. `checked.json` has the time of the last check. |
 | `benchmarks/` | The model comparison reports. |
 | `format.json` | The cache format. An older runner stops if the format is newer than it supports. |
 
@@ -1031,7 +1059,7 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |
 | `usage` | Shows costs, tokens, models, quota, and advice for a time range. It makes no model requests. |
-| `quota` | Reads the current Claude, Codex and Gemini quota, and saves the reading. |
+| `quota` | Reads the current Claude, Codex and Gemini quota, and saves the reading. `--if-due` reads it only when the check interval passed. `--save-interval MINUTES` changes the interval. |
 | `trace` | Shows the messages and the tool calls of the last attempt of a job. |
 | `metrics`, `performance` | Show the usage and performance reports. |
 | `benchmark` | Compares models on a set of tasks. It runs only with `--execute`. |

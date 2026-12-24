@@ -26,6 +26,9 @@ from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
 from usage_stats import FILTERS, usage_report
 
+# How often the dashboard looks if a quota check is due. The interval itself is a setting.
+QUOTA_TIMER_SECONDS = 15
+
 JOB_EXTRAS = {"trace": job_trace, "handoff": job_handoff, "host-trace": host_trace}
 
 
@@ -353,7 +356,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                     or not submitted.isascii() or not secrets.compare_digest(submitted, token)):
                 self.json_response(403, {"error": "Open the dashboard from the URL printed in your terminal."})
                 return
-            if self.path not in ("/api/job-action", "/api/commands", "/api/settings", "/api/quota"):
+            if self.path not in ("/api/job-action", "/api/commands", "/api/settings", "/api/quota", "/api/quota-interval"):
                 self.json_response(404, {"error": "Unknown dashboard action."})
                 return
             lengths = self.headers.get_all("Content-Length", [])
@@ -374,9 +377,12 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 self.change_job(payload)
             elif self.path == "/api/quota":
                 self.read_quota()
-            elif self.path == "/api/settings":
+            elif self.path in ("/api/settings", "/api/quota-interval"):
                 try:
-                    orchestrator_settings.save(payload)
+                    if self.path == "/api/settings":
+                        orchestrator_settings.save(payload)
+                    else:
+                        orchestrator_settings.save_quota_check_minutes(payload.get("minutes"))
                 except ValueError as exc:
                     self.json_response(400, {"error": str(exc)})
                 except OSError:
@@ -455,14 +461,35 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
     return ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
 
 
+def quota_timer(stop: threading.Event, check_if_due: Callable[[], object]) -> None:
+    """Read the quota at the saved interval until the dashboard stops (ADR-0051)."""
+    warned = None
+    while True:
+        try:
+            check_if_due()
+            warned = None
+        except (OSError, ValueError, RuntimeError) as exc:
+            # The same problem returns on each turn, so print it one time.
+            if warned != str(exc):
+                warned = str(exc)
+                print(f"Warning: the regular quota check failed. {exc}", file=sys.stderr)
+        if stop.wait(QUOTA_TIMER_SECONDS):
+            return
+
+
 def serve(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]], commands: CommandPanel,
-          refresh_quota: Callable[[], dict[str, Any]]) -> None:
+          refresh_quota: Callable[[], dict[str, Any]], check_if_due: Callable[[], object]) -> None:
+    stop = threading.Event()
     with live_server(limit, load_cooldowns, commands, refresh_quota) as server:
         print(f"Live dashboard: http://127.0.0.1:{server.server_port}/  (Ctrl+C to stop)", flush=True)
+        # A daemon thread, so Ctrl+C does not wait for a provider.
+        threading.Thread(target=quota_timer, args=(stop, check_if_due), daemon=True).start()
         try:
             server.serve_forever()
         except KeyboardInterrupt:
             return
+        finally:
+            stop.set()
 
 
 def export(view: dict[str, Any], path: Path) -> None:

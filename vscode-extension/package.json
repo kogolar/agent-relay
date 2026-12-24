@@ -223,6 +223,14 @@
           "scope": "application",
           "markdownDescription": "Let Relay send work to the **Host Provider** when it cannot read that provider's quota. Then Relay cannot keep the reserve. It applies only when **Host Provider** is set. Only your user settings can set it."
         },
+        "agentRelay.quotaCheckMinutes": {
+          "type": ["integer", "null"],
+          "default": null,
+          "minimum": 0,
+          "maximum": 1440,
+          "scope": "application",
+          "markdownDescription": "How often VS Code reads the quota of each provider, in minutes. Set `0` to check only when you select **Check quota now**. Leave it empty to use the interval saved in the Relay dashboard, or 3 minutes. A check costs no tokens. Only your user settings can set it."
+        },
         "agentRelay.notifyOnFinish": {
           "type": "boolean",
           "default": true,
@@ -251,7 +259,7 @@
   "scripts": {
     "check": "node --check extension.js && node --check runner.js && node --check model.js && node --check usage.js && node --check media/usage-page.js && node --check scripts/bundle-runner.js && node --check scripts/check-package.js",
     "typecheck": "tsc --allowJs --checkJs --noEmit --target es2022 --module node16 extension.js model.js runner.js usage.js scripts/*.js",
-    "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js test/package.test.js",
+    "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js test/package.test.js test/usage.test.js",
     "test:dashboard-browser": "node --test test/dashboard-browser.test.js",
     "vscode:prepublish": "node scripts/bundle-runner.js",
     "check-package": "node scripts/check-package.js",

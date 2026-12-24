@@ -30,6 +30,20 @@ test('polls fast only while a job is active and the view is visible', () => {
     assert.equal(model.pollDelay(false, false), 30_000);
 });
 
+test('plans the next quota check from the last check of any window', () => {
+    const now = Date.parse('2026-12-25T12:00:00Z');
+    const at = seconds => new Date(now - seconds * 1000).toISOString();
+    const delay = (minutes, seconds, tried = 0) => model.quotaDelay({ minutes, checked_at: seconds === null ? null : at(seconds) }, tried, now);
+    assert.equal(delay(3, null), 0);
+    assert.equal(delay(3, 60), 120_000);
+    assert.equal(delay(3, 600), 0);
+    assert.equal(delay(3, 600, now), 180_000, 'A failed try must not repeat at once.');
+    assert.equal(delay(3, -3600), 0, 'Ignore a time in the future.');
+    assert.equal(delay(1440, 0), 1440 * 60_000);
+    for (const minutes of [0, -1, 1.5, 1441, '3', null, undefined]) assert.equal(delay(minutes, 600), undefined);
+    assert.equal(model.quotaDelay(undefined, 0, now), undefined, 'An older runner reports no schedule.');
+});
+
 test('reads renamed, deleted and untracked entries from Git porcelain', () => {
     const entries = model.changeEntries(job({
         changed_files: ['R  old.js -> new.js', ' D gone.txt', '?? new file.txt', 'not porcelain', 7],

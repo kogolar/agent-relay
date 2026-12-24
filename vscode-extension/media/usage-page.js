@@ -22,6 +22,7 @@
                 view.set({ checking: true, problems: {} });
                 send('checkQuota');
             },
+            setQuotaInterval: minutes => send('setQuotaInterval', { minutes }),
         });
     window.addEventListener('message', ({ data }) => {
         if (data.type === 'report') {

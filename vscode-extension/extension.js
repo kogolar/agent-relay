@@ -693,7 +693,7 @@ function activate(context) {
     }
 
     const usage = createUsage({
-        context, runnerConfig, report,
+        context, runnerConfig, report, warn: message => output.warn(message),
         async openJob(id) {
             if (jobs.some(job => job.job_id === id)) await commands.details({ job_id: id });
             else await openDashboard(`job=${id}`);
@@ -1292,6 +1292,7 @@ function activate(context) {
         vscode.workspace.onDidChangeConfiguration(event => {
             if (['runnerPath', 'pythonPath', 'showStatusBar', 'markChangedFiles', 'dailySpendAlertUsd']
                 .some(name => event.affectsConfiguration(`${SETTINGS}.${name}`))) void refresh();
+            if (event.affectsConfiguration(`${SETTINGS}.quotaCheckMinutes`)) void usage.refresh(true);
         }),
         {
             dispose() {
