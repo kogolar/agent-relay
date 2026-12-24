@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.15.2
+
+- The extension includes runner 1.18.2.
+- A Gemini job that stops because of a missing permission now has the status **Waiting for approval**, not **Failed**. The output and the dashboard name the denied tool.
+- If Gemini gives an answer although a tool was denied, the job succeeds and the output has a warning.
+
 ## 1.15.1
 
 - The extension includes runner 1.18.1.
