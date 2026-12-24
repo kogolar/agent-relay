@@ -177,6 +177,9 @@ class Job:
         root = workspace_root(cwd)
         if self.workspace == root:
             return
+        # A failure reviewer reads the worktree while its parent waits, so the lock of the parent covers it.
+        if self.parent is not None and self.parent.workspace == root:
+            return
         digest = hashlib.sha256(os.fsencode(root)).hexdigest()
         try:
             self.stack.enter_context(lock(get_cache_dir() / "workspaces" / (digest + ".lock")))

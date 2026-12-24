@@ -125,6 +125,12 @@ class FailureReviewTests(test_execution.ExecutionFixture):
             self.assertIn("output-marker", review["argv"][-1])
             self.assert_no_text_in_state()
 
+    def test_diagnosis_runs_in_the_worktree_that_its_parent_owns(self) -> None:
+        for loop in self.loops():
+            extra = ("--worktree", "fixture") if loop == "dispatch" else ()
+            result = self.run_loop(loop, *extra, step={"worktree": "fixture"})
+            self.assertEqual(result["diagnosis"].get("verdict"), "code", result["diagnosis"])
+
     def test_too_few_routes_give_a_warning(self) -> None:
         out, err = io.StringIO(), io.StringIO()
         argv = ["dispatch", "--allow-provider", "claude", "--allow-provider", "codex", "--task-type", "coding",
