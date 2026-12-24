@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.18.0
+
+- The extension includes runner 1.21.0.
+- Relay now reads the Claude quota from Claude Code. The read costs no tokens. It adds 1 to 2 seconds before a Claude launch.
+- Relay skips Claude before a launch when the 5-hour or weekly quota is used up.
+- With **Host Provider** set to `claude`, Relay uses Claude while more than the reserve is left. You need **Allow Unknown Host Quota** only when Relay cannot read the quota.
+- The **Usage** tab shows the Claude quota and its history.
+
 ## 1.17.1
 
 - The extension includes runner 1.20.1.
