@@ -458,7 +458,7 @@ python3 "$RUNNER" reject-step JOB_ID --reason "TEXT"  # Skip a waiting workflow 
 | `timed_out` | Timed out | The attempt or the job ran too long. | Make the task smaller. Make sure that the check ends on its own. |
 | `authentication_required` | Sign-in required | The agent CLI is not signed in. | Sign in to that CLI in a terminal. |
 | `waiting_for_approval` | Waiting for approval | A Claude session waits for a permission. | Approve it with `unblock`. |
-| `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Run the workflow again. You cannot recover or retry a skipped step. |
+| `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Restart an eligible workflow or run it again. The individual recovery commands cannot start a skipped step. |
 
 ### Review the changes
 
@@ -852,6 +852,19 @@ Give `verify` to every step that changes files when a later step depends on it. 
 - **Workflow budget:** set `"workflow_budget_usd": 5` in the jobs object. Give each step a positive `max_budget_usd`, for example `1.5`. The scheduler reserves this amount before it starts a step. It waits for active steps to settle if their reservations use the remaining budget. If the step still cannot reserve, it is skipped with `workflow_budget_reached`. Failed attempts also count. The runner uses reported costs or catalog estimates. If costs are unknown, it charges at least the reservation. This includes an attempted launch that gives an error before the runner can confirm that the worker started. A step skipped before an attempt costs zero. This budget controls which steps start. Actual provider spend can exceed a reservation. The summary and step details show the budget charges. This field needs runner 1.11.0 or newer. Older runners reject it. See [ADR-0031](../../docs/adr/0031-workflow-budget.md).
 - **Version gate for checks and approvals:** `manual_checks`, `approve_before` and `approval_timeout_minutes` need runner 1.9.0 or newer. `max_attempts` needs runner 1.10.0 or newer. Runners 1.10–1.12 only retry the step’s own check on non-producers. Retries of result producers, retries after an earlier check and `retry_escalation` need runner 1.13.0 or newer. Older runners reject unknown jobs-object fields.
 
+### Restart a workflow
+
+Use the workflow ID from the previous summary and supply the same jobs file and effective settings.
+
+```bash
+python3 "$RUNNER" parallel --resume-from <workflow_id> --jobs-file jobs.json --dry-run
+python3 "$RUNNER" parallel --resume-from <workflow_id> --jobs-file jobs.json
+```
+
+Every step must use a Git worktree. Every reused step needs a verified snapshot that Git can still read. Relay rejects explicit session continuation, a changed specification, an incomplete source workflow, and a successful step without a verified snapshot. If a step that needs to run again requires a private upstream result from a reused step, the restart stops. Relay keeps those results in memory only.
+
+A restart creates a new workflow ID and job records that link to the previous run. Reused steps make no worker calls and consume no new budget. Failed and skipped steps start from the original base or their prerequisite's verified snapshot. They run their checks and wait for any configured approval again. The new run has its own workflow budget. Keep the original jobs file. A workflow from a runner without restart manifests requires a complete new run. Worktree cleanup can eventually make a snapshot unavailable. See [ADR-0042](../../docs/adr/0042-workflow-restart.md).
+
 ### What the next step gets
 
 A step with `results_from` gets the result of each earlier step as data. A result has the fields `decisions`, `interfaces`, `open_questions` and `warnings`. From runner 1.8.0, it can also have `rejected` (approaches that the step tried and dropped, with the reason) and `commands_run` (exact commands that already ran, with their result). These lists are what the earlier worker reports. The runner does not check them.
@@ -864,6 +877,16 @@ From runner 1.8.0, a step with `base_from` also gets a block of **runner-checked
 - a warning for each changed file that the earlier step's report does not name, by path or by file name.
 
 The results block then has a heading that says that the reports are not checked. The facts block has at most 3,000 characters. With more changed files, the runner shows as many as fit and says how many it left out. The dry run shows `facts_limit_chars`. The step record shows `facts_chars` and `unmentioned_files`. The warnings come from a text match, so treat them as hints: a file name that two files share can hide one of them, and a report that describes a file in other words gives a warning.
+
+### Remove finished worktrees
+
+Use `python3 "$RUNNER" worktrees list` to list registered Relay cache worktrees. Each row gives the path, associated job, status, age in seconds and other associated jobs if present. A tree with no known job has a null job ID and status.
+
+Use `python3 "$RUNNER" worktrees remove <path-or-basename>` to select one or more trees. Relay uses Git to remove only registered detached trees with finished foreground jobs from its cache. It refuses active jobs, locked trees and jobs awaiting acceptance. It also refuses trees with no proven owner or unreadable job records. The `--force-dirty` flag confirms removal of tracked, untracked and ignored local changes. Git index flags such as assume-unchanged and skip-worktree can hide edits. Relay also requires confirmation when these flags are set.
+
+Stop all old runner installations and any detached sessions that use the selected trees before cleanup. Older runners do not record all tree allocations or take the workspace lock for all read-only workers. Relay lists trees of unknown ownership for inspection. It leaves background-managed trees for their provider, even after the session stops.
+
+Relay preserves job records and does not remove other trees automatically. A snapshot commit can become unreachable after removal. Keep the worktrees you need for integration or workflow restart.
 
 ## Where Relay keeps data
 
@@ -879,6 +902,7 @@ All Relay data is in one folder on your computer. The default is `~/.cache/agy-o
 | `cooldowns.json` | The providers on cooldown. |
 | `handoffs/` | Handoff packets. They can contain prompts and diffs. Read them before you share them. |
 | `worktrees/` | The Git worktrees that Relay made. Keep the active worktrees when you clean the cache. |
+| `background-worktrees/` | Markers for detached background sessions that use a cache worktree. |
 | `metrics/` | The usage records. |
 | `benchmarks/` | The model comparison reports. |
 | `format.json` | The cache format. An older runner stops if the format is newer than it supports. |
@@ -912,6 +936,7 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | `handoff` | Continues a stopped job from a handoff packet with another provider. |
 | `parallel` | Runs many jobs, with optional dependencies. |
 | `jobs`, `status`, `watch`, `explain` | Show jobs. |
+| `worktrees list`, `worktrees remove` | List cache worktrees or remove explicitly selected finished worktrees. |
 | `cancel`, `accept`, `reject` | Change the state of a job. |
 | `recover`, `retry` | Start a new linked dispatch from a stopped job. |
 | `dashboard` | Shows the dashboard. |

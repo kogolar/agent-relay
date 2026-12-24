@@ -27,6 +27,7 @@ from workflow import (CONTEXT_LIMIT, BaselineStopped, base_chain, base_sources, 
                       compose_prompt, dependencies, gate_mode, has_worktree_label, producers, read_manifest,
                       render_context, repository_key, result_sources, schedule, ungated_steps, with_context,
                       WorkflowBudget, paid_runs, workflow_charge)
+from workflow_restart import pin_restart, restart_preflight, specification_digest, write_manifest
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import (ACTIVE, AWAITING_STEP_APPROVAL, SKIPPED, STEP_DECISIONS, Job, control, load_job,
@@ -61,6 +62,7 @@ from worker_output import (
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
                               estimate_tokens, render_upstream, validate_result)
 from worktree_changes import apply_worktree, worktree_file
+from worktree_lifecycle import cache_tree, list_worktrees, protect_background, remove_worktrees
 from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard_head, path_guard_result, read_changes,
                             render_facts, unmentioned_files)
 from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
@@ -1126,6 +1128,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
     "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
     "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd", "path_guard",
+    "parent_workflow_id", "parent_job_id", "reused_from_job", "reused_check_exit",
     "diagnosis",
 )
 
@@ -1619,6 +1622,10 @@ def execute_single_run(
                 raise ValueError("Resume in the existing worktree.")
             origin = cwd
             cwd = prepare_tree(cwd, worktree, dry_run, commit=commit)
+            if not dry_run and job is not None:
+                job.data.setdefault("worktree_history", []).append(str(cwd))
+                job.data.setdefault("origin_cwd", str(origin))
+                job.update(job.data["status"])
             if not dry_run and job is not None and not job.data.get("workflow_id"):
                 # Workflow records already have the pinned root commit and the input snapshot.
                 base = subprocess.run(["git", "rev-parse", "HEAD"], cwd=cwd,
@@ -1738,7 +1745,7 @@ def execute_single_run(
             return 0, preview
 
         assert job is not None
-        if "path_guard" in job.data or (not restricted and not (prov == "codex" and sandbox == "read-only")):
+        if cache_tree(cwd) is not None or "path_guard" in job.data or (not restricted and not (prov == "codex" and sandbox == "read-only")):
             job.claim(cwd)
         job.update("running", phase="worker", provider=prov, model=effective_model, effort=eff, cwd=str(cwd),
                    session_id=resume, resumable=bool(resume), attempt=len(job.data["attempts"]) + 1)
@@ -2193,6 +2200,7 @@ def cmd_bg(args: argparse.Namespace) -> int:
         )
         return 0
 
+    protect_background(cwd)
     result = execute_subprocess(cmd, cwd, timeout=args.timeout, mark_as_worker=True)
     session_id = parse_bg_session_id(result["stdout"]) or parse_bg_session_id(result["stderr"])
     rate_info = detect_rate_limit(ok=result["ok"], stdout=result["stdout"], stderr=result["stderr"])
@@ -2648,6 +2656,18 @@ class WorkflowRun:
         self.worker_usage: dict[str, list[dict[str, Any]]] = {}
         self.workflow_id = uuid4().hex
         self.budget = None if jobs_spec.workflow_budget_usd is None else WorkflowBudget(jobs_spec.workflow_budget_usd)
+        self.spec_digest = specification_digest(plans, graph, sources, gate_report, args, jobs_spec.workflow_budget_usd)
+        self.reused: dict[str, dict] = {}
+        self.previous_jobs: dict[str, str] = {}
+        if args.resume_from:
+            self.base_commits, self.reused, self.previous_jobs = restart_preflight(
+                args.resume_from, self.spec_digest, plans, graph, sources, base_commits)
+            for plan in plans:
+                plan["base_commit"] = self.base_commits[repository_key(plan["cwd"])]
+                if plan["base_from"] is None:
+                    plan["input_commit"] = plan["base_commit"]
+                elif plan["base_from"] in self.reused:
+                    plan["input_commit"] = self.reused[plan["base_from"]]["snapshot_commit"]
 
     def execute_plan(self, plan: dict[str, Any], prompt: str | None = None, *, cwd: Path | None = None,
                      resume: str | None = None, max_budget_usd: float | None = None) -> dict[str, Any]:
@@ -2699,7 +2719,13 @@ class WorkflowRun:
         graph, sources, gate_report = self.graph, self.sources, self.gate_report
         previews = []
         for plan in plans:
-            preview = self.execute_plan(plan)
+            if plan["step"] in self.reused:
+                source = self.reused[plan["step"]]
+                preview = {"dry_run": True, "reused_from_job": source["job_id"],
+                           "snapshot_commit": source["snapshot_commit"], "provider": source["provider"],
+                           "model": source["model"], "effort": source["effort"], "cwd": source["cwd"]}
+            else:
+                preview = self.execute_plan(plan)
             preview["serialized_workspace"] = "queue" in plan
             preview["id"] = keys[plan["index"]]
             preview["depends_on"] = graph[preview["id"]]
@@ -2724,9 +2750,11 @@ class WorkflowRun:
             preview["index"] = plan["index"]
             preview["name"] = plan["name"]
             if self.budget is not None:
-                preview["workflow_budget_reservation_usd"] = plan["max_budget_usd"]
+                preview["workflow_budget_reservation_usd"] = 0 if plan["step"] in self.reused else plan["max_budget_usd"]
             previews.append(preview)
         report = {} if self.budget is None else {"workflow_budget_usd": float(self.budget.limit)}
+        if args.resume_from:
+            report["parent_workflow_id"] = args.resume_from
         print(json.dumps({"dry_run": True, "runner_version": RUNNER_VERSION, **gate_report, **report,
                           "manual_checks": manual_report(plans), "jobs": previews}, indent=2))
         return 0
@@ -2741,6 +2769,8 @@ class WorkflowRun:
         launched = entry["returncode"] is not None
         reason = entry["stop_reason"]
         status = SKIPPED if entry["skipped"] else job_status(reason)
+        if "parent_workflow_id" in job.data:
+            entry.update(parent_workflow_id=job.data["parent_workflow_id"], parent_job_id=job.data["parent_job_id"])
         entry.update(job_id=job.key, status=status, step_id=job.data["step_id"],
                      upstream_sources=job.data["upstream_sources"], upstream_chars=job.data["upstream_chars"])
         if "facts_chars" in job.data:
@@ -2853,6 +2883,8 @@ class WorkflowRun:
                 entry["snapshot_commit"] = commit
                 job.update("verifying", snapshot_commit=commit)
                 tree = prepare_tree(tree, "check", False, commit=commit)
+                job.data.setdefault("worktree_history", []).append(str(tree))
+                job.update("verifying")
             job.data["check_cwd"] = entry["check_cwd"] = str(tree)
             check = verify_in_tree(job, entry, verify, tree, timeout)
             self.check_streams[job.key] = {"stdout": str(check.get("stdout") or ""), "stderr": str(check.get("stderr") or "")}
@@ -2921,9 +2953,9 @@ class WorkflowRun:
         changes = read_changes(plan["cwd"], data["input_commit"], data["snapshot_commit"])
         # The sink holds the report only. The consumer may not see it, but the comparison needs it.
         report = source.get("result_sink", {}).get("result")
-        record = data["attempts"][-1]
+        check_exit = data["reused_check_exit"] if data.get("reused_from_job") else data["attempts"][-1].get("check_exit")
         return BaseFacts(step, data["base_commit"], data["input_commit"], data["snapshot_commit"], changes,
-                         source["verify"], bool(data.get("verified")), record.get("check_exit"),
+                         source["verify"], bool(data.get("verified")), check_exit,
                          None if report is None else unmentioned_files(changes, report))
 
     def escalated_routes(self, plan: dict[str, Any], cwd: Path, entry: dict[str, Any]) -> list[tuple[str, str, str]]:
@@ -3211,6 +3243,26 @@ class WorkflowRun:
                     entry[f"upstream_check_{stream}_file"] = str(path)
         return entry
 
+    def reuse_step(self, plan: dict[str, Any], source: dict[str, Any]) -> dict[str, Any]:
+        """Record inherited verification without claiming a new attempt or spend."""
+        job = plan["job"]
+        fields = {k: source[k] for k in ("provider", "model", "effort", "input_commit", "snapshot_commit",
+                  "verified", "verification_expected", "result_status", "reused_check_exit", "path_guard",
+                  "manual_checks", "approval", "upstream_checks") if k in source}
+        # Private results have not survived the earlier run. The preflight rejects consumers that need them.
+        fields.update(reused_from_job=source["job_id"], result_status=None if not plan["result_schema"] else "missing")
+        if self.budget is not None:
+            fields.update(workflow_budget_usd=float(self.budget.limit), workflow_budget_charge_usd=0,
+                          workflow_budget_reservation_usd=0)
+        job.update(source["status"], **fields, stop_reason=None)
+        self.stacks[job.key].close()
+        return {**fields, "index": plan["index"], "name": plan["name"], "job_id": job.key,
+                "step_id": plan["step"], "parent_workflow_id": self.args.resume_from,
+                "parent_job_id": source["job_id"], "cwd": str(plan["cwd"]), "ok": True,
+                "status": source["status"], "verified": True, "stop_reason": None,
+                "returncode": None, "total_cost_usd": None, "skipped": False,
+                "attempts": [], "usage": None, "duration_sec": 0.0}
+
     def run(self) -> int:
         args, plans, keys = self.args, self.plans, self.keys
         graph, sources, base_commits = self.graph, self.sources, self.base_commits
@@ -3233,6 +3285,8 @@ class WorkflowRun:
                           result_status="missing" if plan["result_schema"] else None,
                           upstream_sources=[], upstream_chars=0, upstream_estimated_tokens=0, blocked_by=[],
                           required=plan["required"], **policy_fields(plan["host_reserve"], plan["allowed"]))
+                if args.resume_from:
+                    job.data.update(parent_workflow_id=args.resume_from, parent_job_id=self.previous_jobs[key])
                 if plan["worktree"] is not None:
                     job.data["origin_cwd"] = cwd
                 if "base_commit" in plan:
@@ -3250,11 +3304,19 @@ class WorkflowRun:
                 self.stacks[job.key] = controller.enter_context(ExitStack())
                 if self.budget is not None:
                     job.data.update(workflow_budget_usd=float(self.budget.limit),
-                                    workflow_budget_reservation_usd=plan["max_budget_usd"])
+                                    workflow_budget_reservation_usd=0 if key in self.reused else plan["max_budget_usd"])
                 plan["job"] = self.stacks[job.key].enter_context(job.track())
+            manifest_jobs = {key: plan["job"].key for key, plan in zip(keys, plans)}
+            write_manifest(workflow_id, self.spec_digest, base_commits, manifest_jobs, complete=False)
             try:
+                if args.resume_from:
+                    pin_restart(workflow_id, base_commits, plans, self.reused)
                 schedule_args = (plans, graph, min(args.max_workers, len(plans)), self.guarded_run, self.on_skip, sources)
-                results = schedule(*schedule_args, budget=self.budget) if self.budget is not None else schedule(*schedule_args)
+                options = {} if self.budget is None else {"budget": self.budget}
+                if args.resume_from:
+                    options.update(reused=self.reused, reuse=self.reuse_step)
+                results = schedule(*schedule_args, **options)
+                write_manifest(workflow_id, self.spec_digest, base_commits, manifest_jobs, complete=True)
             finally:
                 # Run every cleanup even if another repository reports an error.
                 with ExitStack() as cleanup:
@@ -3376,6 +3438,8 @@ class WorkflowRun:
                                       for row in results if "path_guard" in row]
         if self.budget is not None:
             summary.update(workflow_budget_usd=float(self.budget.limit), workflow_budget_charge_usd=float(self.budget.charged))
+        if args.resume_from:
+            summary["parent_workflow_id"] = args.resume_from
         print(json.dumps(summary, indent=2))
         return 0 if summary["succeeded"] == len(results) else 1
 
@@ -3934,6 +3998,15 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     return (0 if verified or (skip_check and reason is None and attempts) else 1), payload
 
 
+def cmd_worktrees(args: argparse.Namespace) -> int:
+    if args.worktrees_action == "list":
+        print(json.dumps({"worktrees": list_worktrees()}, indent=2))
+    else:
+        enforce_not_nested_worker()
+        print(json.dumps({"removed": remove_worktrees(args.paths, force_dirty=args.force_dirty)}, indent=2))
+    return 0
+
+
 def cmd_jobs(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
     if args.subcommand == "jobs":
@@ -3954,7 +4027,8 @@ def cmd_jobs(args: argparse.Namespace) -> int:
     if args.subcommand in ("recover", "retry"):
         previous = load_job(args.job_id)
         if previous["status"] == SKIPPED:
-            raise ValueError("A skipped workflow step cannot be recovered. Run the workflow again.")
+            raise ValueError("A skipped workflow step cannot be recovered. Run the workflow again. "
+                             "Use parallel --resume-from for an eligible workflow restart.")
         if previous["status"] in ACTIVE or previous["status"] in ("completed", "awaiting_acceptance"):
             raise ValueError("This job is not eligible for recovery.")
         if not previous.get("model") or not previous.get("cwd"):
@@ -4462,6 +4536,8 @@ def cmd_review(args: argparse.Namespace) -> int:
               timeout_seconds=args.timeout, timeout_source=args.timeout_source,
               **policy_fields(args.host_reserve, [prov]))
     with worker_quota_guard(args.host_reserve, prov, cmd[0] if prov == "codex" else None, cwd), job.track():
+        if cache_tree(cwd) is not None:
+            job.claim(cwd)
         job.update("running", cwd=str(cwd), provider=prov, model=model, effort=eff)
         if args.record_job_text:
             save_job_text(job.key, prompt=review_prompt)
@@ -4814,6 +4890,7 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
 
     # parallel
     p_par = sub.add_parser("parallel", help="Run mixed Claude, Codex, and outside-Antigravity Gemini jobs concurrently.")
+    p_par.add_argument("--resume-from", help="Restart a finished workflow using the same jobs specification.")
     p_par.add_argument("--jobs-file", help="JSON file with an array of job objects.")
     p_par.add_argument("--jobs-json", help="Inline JSON array of job objects.")
     p_par.add_argument("--provider", choices=VALID_PROVIDERS, default="claude", help="Default provider when omitted.")
@@ -4846,6 +4923,15 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_sk_search.add_argument("--include-marketplaces", action="store_true")
     p_sk_search.add_argument("--limit", type=int, default=20)
     p_sk.set_defaults(func=cmd_skills)
+
+    # Worktree cleanup
+    p_wt = sub.add_parser("worktrees", help="List or remove finished Relay worktrees.")
+    wt_sub = p_wt.add_subparsers(dest="worktrees_action", required=True)
+    wt_sub.add_parser("list", help="List registered Relay cache worktrees.")
+    wt_remove = wt_sub.add_parser("remove", help="Remove selected worktrees of finished runs.")
+    wt_remove.add_argument("paths", nargs="+")
+    wt_remove.add_argument("--force-dirty", action="store_true", help="Confirm removal of local changes.")
+    p_wt.set_defaults(func=cmd_worktrees)
 
     # cooldowns
     p_cd = sub.add_parser("cooldowns", help="Inspect or clear local provider cooldowns.")

@@ -46,15 +46,31 @@ def lock(path: Path) -> Iterator[None]:
         yield
 
 
+def read_job_record(path: Path, key: str) -> dict[str, Any]:
+    if path.is_symlink() or path.parent.is_symlink() or (path.exists() and not path.is_file()):
+        raise ValueError("Invalid job record.")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if (not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key
+            or not isinstance(data.get("status"), str) or not isinstance(data.get("started_at"), str)):
+        raise ValueError("Invalid job record.")
+    activity = data.get("activity", [])
+    if not isinstance(activity, list) or not all(isinstance(event, dict) for event in activity):
+        raise ValueError("Invalid job record.")
+    attempts = data.get("attempts", [])
+    # Active and reviewable records can be updated by the runner or the job controls.
+    if (data["status"] in ACTIVE or data["status"] == "awaiting_acceptance") and (
+            not isinstance(attempts, list) or not all(isinstance(attempt, dict) for attempt in attempts)):
+        raise ValueError("Invalid job record.")
+    return data
+
+
 def load_job(key: str) -> dict[str, Any]:
     path = job_path(key)
-    data = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict) or data.get("version") != 1 or data.get("job_id") != key:
-        raise ValueError("Invalid job record.")
+    data = read_job_record(path, key)
     if data["status"] in ACTIVE:
         try:
             with lock(path.with_suffix(".lock")):
-                data = json.loads(path.read_text(encoding="utf-8"))
+                data = read_job_record(path, key)
                 if data["status"] in ACTIVE:
                     data.update(status="interrupted", updated_at=datetime.now(timezone.utc).isoformat())
                     record_activity(data)
@@ -161,11 +177,16 @@ class Job:
         root = workspace_root(cwd)
         if self.workspace == root:
             return
+        # A failure reviewer reads the worktree while its parent waits, so the lock of the parent covers it.
+        if self.parent is not None and self.parent.workspace == root:
+            return
         digest = hashlib.sha256(os.fsencode(root)).hexdigest()
         try:
             self.stack.enter_context(lock(get_cache_dir() / "workspaces" / (digest + ".lock")))
         except BlockingIOError as exc:
             raise ValueError("Another editor owns this worktree. Use a separate worktree.") from exc
+        if not cwd.is_dir() or workspace_root(cwd) != root:
+            raise ValueError("The workspace changed before the job could start.")
         self.workspace = root
 
     def step_decision(self) -> dict[str, Any] | None:

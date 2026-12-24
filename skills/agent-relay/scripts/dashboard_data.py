@@ -276,16 +276,17 @@ def records(load_cooldowns: Callable[[], dict[str, dict[str, Any]]]) -> dict[str
     def metric_paths() -> list[Path]:
         return stored_files(cache, "metrics", r"[a-f0-9]{32}\.json")
 
+    skipped_records: list[str] = []
     sections = {
         "usage": lambda: metrics_report(paths=metric_paths()),
         "measurements": lambda: measurements(metric_paths()),
-        "performance": lambda: performance(recent_jobs()),
+        "performance": lambda: performance(recent_jobs(skipped_records=skipped_records)),
         "benchmarks": lambda: benchmarks(cache),
         "sessions": lambda: sessions(cache),
         "cooldowns": lambda: cooldown_records(cache, load_cooldowns()),
         "inventory": lambda: inventory(cache),
     }
-    result: dict[str, Any] = {"cache": str(cache), "errors": []}
+    result: dict[str, Any] = {"cache": str(cache), "errors": [], "skipped_records": skipped_records}
     for name, load in sections.items():
         try:
             result[name] = load()

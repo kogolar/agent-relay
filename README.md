@@ -250,7 +250,7 @@ Use unique step IDs and set each provider. A task type selects a model within th
 | `results_from` | Receive structured results as prompt data. Requires runner 1.3.0 or later. |
 | `base_from` | Start from one prerequisite’s verified code snapshot. Set `verify` on the source. Both fields require runner 1.4.0 or later. |
 
-Include each source in `depends_on`. Check the `runner` field of the `--version` JSON output first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Run the workflow again for skipped steps.
+Include each source in `depends_on`. Check the `runner` field of the `--version` JSON output first. Runner 1.3.0 rejects `base_from` and `verify`. Older versions ignore them. Failed prerequisites skip dependent steps. Independent branches continue. Restart an eligible workflow or run it again for skipped steps.
 
 Give `verify` to every step that changes files when a later step depends on it. `parallel` warns about each such step without `verify` (`ungated_steps`). Strict mode (`--strict-gates`, `"strict_gates": true` in a jobs object, or the saved setting) stops the workflow before launch. `"recheck_upstream": true` in a jobs object runs the checks of the earlier `base_from` steps again after each step's own check. A jobs object needs runner 1.7.0 or later. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps).
 
@@ -265,6 +265,8 @@ Some checks need a person. List them per step in the jobs object, and add `appro
 Relay never runs manual checks and never marks them as passed. The summary lists them with `"run_by_relay": false`. Before `deploy` starts, the runner waits until you run `approve-step <job ID>` or `reject-step <job ID> --reason TEXT`, or use the buttons in the live dashboard or the VS Code extension. A rejection or a timeout skips the step with `approval_rejected` or `approval_timeout`. Unlike `verify`, manual checks do not gate a step by themselves.
 
 A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. A check exit code 1 from its own check or an earlier check when `recheck_upstream` is on can start another attempt, in the same tree. Setup errors stop the step. The retry gets a redacted part of the check output. Set `"failure_output": false` in the jobs object to turn this off, or `"diagnose_failures": true` to get a review before attempt 3 (runner 1.14.0 or newer). Retries after an earlier check, retries of result producers and `retry_escalation` need runner 1.13.0 or newer. The model stays the same by default. Use `"retry_escalation": true` in the jobs object to opt in for task-routed steps with no model pin or explicit `resume`. Runners 1.10–1.12 only retry the step’s own check on non-producers. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
+
+Restart a finished workflow with `parallel --resume-from <workflow_id> --jobs-file jobs.json`. Use the original jobs specification and execution settings. Relay reuses successful steps with verified Git snapshots and starts only the remaining steps in fresh worktrees. It keeps the original pinned base. If a required commit or private `results_from` answer is unavailable, the restart stops before launch. The command needs a workflow manifest from a runner that supports restart. Use `--dry-run` to check eligibility. See [ADR-0042](docs/adr/0042-workflow-restart.md).
 
 Use `workflow_budget_usd` in a jobs object to limit which steps the runner starts (runner 1.11.0 or newer). Each step needs its own `max_budget_usd` reservation. Actual provider spend can exceed a reservation. See the [workflow budget rules](skills/agent-relay/GUIDE.md#checks-between-steps).
 
@@ -291,6 +293,8 @@ Give each step with `base_from` a separate worktree in the same repository. A st
 Relay runs the trusted check in a clean worktree at the snapshot. Only a passing `snapshot_commit` can start the consumer. Look for `base_unverified` or `snapshot_rejected` on skipped jobs. Relay keeps failed worktrees for inspection.
 
 Relay removes temporary refs under `refs/relay/workflows/<workflow_id>/<job_id>` at the end of the run, including after errors. Worktree heads retain their commits. Unreachable objects can remain until Git cleans them up. Integrate only the last worktree in a chain. See the [snapshot rules and skip reasons](skills/agent-relay/SKILL.md#start-a-step-from-verified-code).
+
+Use `worktrees list` to inspect the cache. Use `worktrees remove <path>` to remove a selected finished worktree. Accept or reject pending reviews first. If the tree has local changes, add `--force-dirty` only after you confirm that you can discard them. Cleanup can make a workflow snapshot unavailable. See the [cleanup rules](skills/agent-relay/GUIDE.md#remove-finished-worktrees).
 
 </details>
 

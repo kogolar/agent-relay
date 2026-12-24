@@ -6,6 +6,7 @@ import json
 import math
 from pathlib import Path
 import re
+import sys
 from statistics import median
 from typing import Any
 
@@ -14,9 +15,26 @@ from job_state import ACTIVE, SKIPPED, load_job
 from runtime_state import get_cache_dir
 
 
-def recent_jobs() -> list[dict[str, Any]]:
-    paths = (get_cache_dir() / "jobs").glob("*.json")
-    return sorted((load_job(path.stem) for path in paths), key=lambda row: row["started_at"], reverse=True)
+def recent_jobs(*, skipped_records: list[str] | None = None) -> list[dict[str, Any]]:
+    jobs = []
+    skipped = []
+    directory = get_cache_dir() / "jobs"
+    if directory.is_symlink():
+        skipped.append("jobs/")
+    paths = [] if directory.is_symlink() else sorted(directory.glob("*.json"))
+    for path in paths:
+        try:
+            if not path.is_file() or path.is_symlink():
+                raise ValueError("Invalid job record.")
+            jobs.append(load_job(path.stem))
+        except (OSError, ValueError):
+            # Report only the escaped file name, never record contents or exception text.
+            skipped.append(json.dumps(path.name)[1:-1])
+    if skipped_records is not None:
+        skipped_records.extend(skipped)
+    elif skipped:
+        print("Warning: Skipped unreadable or invalid job records: " + ", ".join(skipped), file=sys.stderr)
+    return sorted(jobs, key=lambda row: row["started_at"], reverse=True)
 
 
 def performance(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -37,3 +37,5 @@
 | [0038](0038-failure-diagnosis.md) | Diagnose a repeated check failure before the last attempt | Accepted | 2026-12-23 |
 | [0039](0039-plan-critical-and-hard-jobs.md) | Plan critical and hard jobs before the coder starts | Accepted | 2026-12-23 |
 | [0040](0040-orchestrator-in-job-lists.md) | Show the orchestrator chat with its jobs | Accepted | 2026-12-24 |
+| [0041](0041-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Accepted | 2026-12-22 |
+| [0042](0042-workflow-restart.md) | Restart a workflow from verified snapshots | Accepted | 2026-12-22 |

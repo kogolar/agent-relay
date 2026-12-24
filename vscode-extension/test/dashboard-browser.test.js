@@ -31,6 +31,8 @@ skipped = Job(task='coding', workflow_id=workflow, step_id='Skipped')
 skipped.update('skipped', stop_reason='prerequisite_failed')
 rejected = Job(task='coding', workflow_id=workflow, step_id='Rejected')
 rejected.update('rejected')
+bad = producer.path.parent / 'bad<record>.json'
+bad.write_text('fixture-private-damaged-data')
 os.environ['CLAUDE_CODE_SESSION_ID'] = '11111111-2222-4333-8444-555555555555'
 planner = Job(task='run', role='planner', host_provider='claude')
 planner.update('completed')
@@ -94,6 +96,11 @@ test('workflow links, complete commit IDs, and recovery controls in the live das
     const address = `http://127.0.0.1:${jobs.port}/`;
     await page.goto(`${address}#job=${jobs.consumer}`);
     const consumer = await detailFor(page, jobs.consumer);
+    const warning = page.locator('#job-record-warning');
+    await warning.waitFor({ state: 'visible' });
+    assert.match(await warning.textContent(), /bad<record>\.json/);
+    assert.equal(await warning.locator('record').count(), 0);
+    assert.doesNotMatch(await page.locator('body').textContent(), /fixture-private-damaged-data/);
     const link = consumer.locator('dt').filter({ hasText: /^Starts from$/ }).locator('+ dd').getByRole('link');
     assert.equal(await link.textContent(), 'Build<A>');
     assert.equal(await link.getAttribute('href'), `#job=${jobs.producer}`);
