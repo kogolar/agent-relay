@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.14.0
+
+- The extension includes runner 1.17.0.
+- A damaged job record no longer stops the job list or the dashboard. The dashboard shows the file name of each record that it skips.
+- In the terminal, `worktrees list` and `worktrees remove` clean up the worktrees of finished jobs.
+- In the terminal, `parallel --resume-from <workflow_id>` runs only the failed and skipped steps of a workflow again. This works for workflows that you start with runner 1.17.0 or later.
+- Two jobs can no longer use the same Relay worktree at the same time, even if one only reads.
+
 ## 1.13.0
 
 - The extension includes runner 1.16.0.
