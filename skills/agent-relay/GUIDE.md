@@ -348,7 +348,7 @@ These views need runner 1.18.0 or later.
 
 | Part | What it shows |
 | --- | --- |
-| **Overview** view | The cost of today and of the last 30 days, a chart of the last 14 days, the last known quota, and one piece of advice. It includes all projects. |
+| **Overview** view | The cost of today and of the last 30 days, a chart of the last 14 days, the used quota of each provider, and one piece of advice. It includes all projects. |
 | **Needs Action** view | The jobs of this workspace that need your decision, with the most urgent job first. The icon in the Activity Bar shows their number. |
 | **Relay: Show Usage Insights** | The full usage report in an editor tab. It is the same report as the [Usage tab](#usage-tab) of the dashboard. |
 | Status bar | The number of active jobs, the number of jobs that need your decision, and the cost of today for all projects. |
@@ -918,6 +918,7 @@ This table shows the result for each value in a job that you start in VS Code:
 | Host provider | `agentRelay.hostProvider` | Host provider | The extension value. If empty: `AGY_ORCHESTRATOR_HOST_PROVIDER`, then the dashboard value, then none. |
 | Host reserve | `agentRelay.hostReservePercent` | Host quota reserve (%) | The extension value, if a host provider is set in the extension. Otherwise the dashboard value, or 20%. No reserve without a host provider. |
 | Unknown host quota | `agentRelay.allowUnknownHostQuota` | none | The extension value, if a host provider is set in the extension. |
+| Quota check interval | `agentRelay.quotaCheckMinutes` | Quota check interval (minutes) | In VS Code: the extension value. If empty: the dashboard value, or 3 minutes. The dashboard always uses its own value. |
 
 The plan dialog in VS Code shows the host provider and the reserve that the job uses, from all sources. Read it before you select **Run Job**.
 
@@ -1094,6 +1095,8 @@ Run `python3 "$RUNNER" COMMAND --help` to see all options of a command.
 | The job used a model that you did not expect | Look at **Routing decisions** in the dashboard, or run `explain JOB_ID`. Look for a **Pinned dispatch model** in the dashboard settings. |
 | The job used no host reserve | Set a host provider in VS Code, in the dashboard, or in `AGY_ORCHESTRATOR_HOST_PROVIDER`. |
 | Relay does not use Claude | **Host Provider** is `claude`, and the Claude quota is in the reserve or unknown. Run `quota` to see it. Wait for the reset, lower **Host Reserve Percent**, or permit another provider. For an unknown quota, you can select **Allow Unknown Host Quota**. |
+| The quota shows "The last check got no reading." | Sign in to the CLI of that provider in a terminal. Then run `quota` and read `problems` in its result. |
+| The quota does not update | Look at **Check automatically** in the **Usage** tab. Automatic checks run only while the dashboard or VS Code is open. |
 | The job is quota blocked | Wait for the reset, or permit another provider. Run `cooldowns list`. |
 | The job is failed after all attempts | Read the logs and the diffs. Run a new job with a clearer task or more attempts. |
 | The job stops after one attempt with a setup error | Your check command exited with a code other than 0 or 1, or it printed a setup error. Fix the command. |

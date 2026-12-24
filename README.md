@@ -60,7 +60,7 @@ Relay runs locally. Each CLI sends the task to its own provider with your sign-i
 | Handoff | Continue a stopped task with another provider. | `handoff` |
 | Supervision | Follow a job, read what the worker does, and inspect why it stopped. | `watch ID`, `trace ID`, `explain ID`, `dashboard --live` |
 | Decisions | See the steps, stopped jobs and results that need your decision, with the most urgent first. | `dashboard --live`, VS Code |
-| Usage | See where money and tokens go, and get advice to pay less. | `usage`, `quota`, `dashboard --live` |
+| Usage | See where money and tokens go and how much quota you used, and get advice to pay less. | `usage`, `quota`, `dashboard --live` |
 | Comparison | Compare attempts, time, cost and results. | `metrics --by-task`, `performance`, `benchmark` |
 
 ## Requirements
@@ -318,9 +318,9 @@ Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` fo
 
 The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
 
-The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens, quota and results by model, task and project. It gives advice from fixed rules and makes no model requests. `usage` prints the same report as JSON.
+The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens and results by model, task and project. It also shows the used part of each quota window, and if you use it faster than the time passes. It gives advice from fixed rules and makes no model requests. `usage` prints the same report as JSON. See [quota checks](skills/agent-relay/GUIDE.md#quota-checks) for the interval.
 
-![The Usage tab with the cost for each day, the cost of each model, and the provider quota. The data is a demo.](docs/assets/dashboard-usage.png)
+![The Usage tab with the cost for each day, the cost of each model, and the used quota of Claude, Codex and Gemini. The data is a demo.](docs/assets/dashboard-usage.png)
 
 **Needs action** in the **Jobs** tab lists the workflow steps that wait for approval, the jobs that stopped in the last 3 days, and the results that wait for a review.
 

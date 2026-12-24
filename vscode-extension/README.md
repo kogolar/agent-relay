@@ -203,6 +203,7 @@ The extension settings take precedence over the dashboard settings and the envir
 | "The runner does not know the model …" | Change **Relay: Preferred Model**, or leave it empty. |
 | "Usage needs Relay runner 1.18.0 or later." | Clear **Relay: Runner Path**, or set it to a newer runner. |
 | "… is not on PATH. No worker started." | Install the program of your check command, or correct its name. The job cost nothing. |
+| The quota does not update | Look at **Check automatically** in the usage report. If the report says "The last check got no reading.", sign in to that agent's CLI in a terminal. |
 | The job stops with "quota blocked" or "rate limited" | Wait for the limit to reset, or permit another agent for the next job. |
 | The job is "failed" after all its attempts | The check command failed on each try. Open the logs and the diffs. Then fix the change, or run a new job with a clearer task or more attempts. |
 | The job is "authentication required" | Sign in to that agent's CLI in a terminal, then run the job again. |
