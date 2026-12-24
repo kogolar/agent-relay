@@ -155,6 +155,20 @@
           "enum": [null, 1, 2, 3],
           "markdownDescription": "The number of tries for each job: 1, 2, or 3. When the check command fails, Relay starts the next try. Leave it empty to use **Dispatch attempts** from the dashboard settings, or 1."
         },
+        "agentRelay.failureOutput": {
+          "type": ["boolean", "null"],
+          "default": null,
+          "enum": [null, true, false],
+          "scope": "application",
+          "markdownDescription": "Send a redacted part of the failed check output to the next try. Redaction can miss a secret, so set this to `false` if your check prints private data. Leave it empty to use **Send check output to retries** from the dashboard settings, or on. Needs Relay runner 1.14.0 or later."
+        },
+        "agentRelay.diagnoseFailures": {
+          "type": ["boolean", "null"],
+          "default": null,
+          "enum": [null, true, false],
+          "scope": "application",
+          "markdownDescription": "After two failed tries, ask a different provider for the cause before the last try. This adds one paid run. It applies only to jobs with **Max Attempts** 3 and two or more providers. Leave it empty to use **Review repeated failures** from the dashboard settings, or off. Needs Relay runner 1.14.0 or later."
+        },
         "agentRelay.maxJobCostUsd": {
           "type": ["number", "null"],
           "default": null,

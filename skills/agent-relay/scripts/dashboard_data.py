@@ -94,6 +94,15 @@ def approval_results(job: dict[str, Any]) -> list[dict[str, Any]] | None:
             ] if isinstance(listed, list) else None
 
 
+def failure_review(job: dict[str, Any]) -> dict[str, str] | None:
+    """The status and verdict of the failure review (ADR-0038). The record has no text from the reviewer."""
+    review = job.get("diagnosis")
+    if not isinstance(review, dict) or not isinstance(review.get("status"), str):
+        return None
+    return {key: review[key] for key in ("status", "verdict", "provider", "model", "job_id")
+            if isinstance(review.get(key), str) and review[key]}
+
+
 def upstream_checks(job: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The earlier checks of a recheck_upstream step, without entries of the wrong type, or None."""
     listed = job.get("upstream_checks")
@@ -144,6 +153,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
     manual = text_list(job.get("manual_checks"))
     approval = step_approval(job)
     results = approval_results(job)
+    review = failure_review(job)
     return {
         **fields(job, JOB_FIELDS),
         **workflow_budget_fields(job),
@@ -151,6 +161,7 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
         **({"manual_checks": manual} if manual else {}),
         **({"approval": approval} if approval is not None else {}),
         **({"approval_results": results} if results is not None else {}),
+        **({"failure_review": review} if review is not None else {}),
         "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
         **cost_totals(attempts),

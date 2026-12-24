@@ -38,6 +38,7 @@ rejected.update('rejected', attempts=[{'provider': 'gemini', 'model': 'gemini-4-
     'worker_ok': False, 'denied_tools': ['Bash (command)', 'Read<File>']}] * 2)
 from job_text import save_job_text
 save_job_text(producer.key, answer='Decisions\\n- Keep <b>one</b> table')
+rejected.update('rejected', diagnosis={'status': 'completed', 'verdict': 'test', 'model': 'gpt-6.3-astra', 'job_id': waiting.key})
 gate = Job(task='coding', workflow_id=workflow, step_id='Gate', depends_on=['Build<A>', 'Skipped'], record_job_text=False)
 gate_lock = gate.track()
 gate_lock.__enter__()
@@ -130,7 +131,7 @@ test('workflow links, complete commit IDs, and recovery controls in the live das
     await select(jobs.skipped);
     const skipped = await detailFor(page, jobs.skipped);
     assert.equal(await skipped.getByRole('button', { name: 'Recover job', exact: true }).count(), 0);
-    assert.equal(await skipped.locator('dt').filter({ hasText: /^Denied tools$/ }).count(), 0);
+    assert.equal(await skipped.locator('dt').filter({ hasText: /^(Denied tools|Failure review)$/ }).count(), 0);
     assert.equal(await skipped.getByRole('button', { name: 'Retry job', exact: true }).count(), 0);
 
     await select(jobs.rejected);
@@ -139,6 +140,8 @@ test('workflow links, complete commit IDs, and recovery controls in the live das
     await rejected.getByRole('button', { name: 'Retry job', exact: true }).waitFor({ state: 'visible' });
     const denied = rejected.locator('dt').filter({ hasText: /^Denied tools$/ }).locator('+ dd');
     assert.equal(await denied.textContent(), 'Bash (command), Read<File>');
+    const review = rejected.locator('dt').filter({ hasText: /^Failure review$/ }).locator('+ dd');
+    assert.equal(await review.textContent(), 'The check is wrong for this task (gpt-6.3-astra)');
 
     await select(jobs.gate);
     const gate = await detailFor(page, jobs.gate);

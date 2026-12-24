@@ -27,13 +27,14 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
  *   input_commit?: string, snapshot_commit?: string, host_provider?: unknown, host_session_id?: unknown, upstream_checks?: unknown, manual_checks?: unknown,
- *   approval?: unknown, workflow_budget_usd?: number, workflow_budget_reservation_usd?: number,
+ *   approval?: unknown, diagnosis?: unknown, workflow_budget_usd?: number, workflow_budget_reservation_usd?: number,
  *   workflow_budget_charge_usd?: number, updated_at?: string, attention?: any, totals?: any }} Job
  * @typedef {{ kind: 'approve_step' | 'review' | 'recover', order: number, since: string, expires_at?: string, waiting_steps?: string[] }} Attention
  * @typedef {{ days?: string, provider?: string, task?: string, project?: string, host?: string }} UsageQuery
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
+ *   failureOutput?: boolean, diagnoseFailures?: boolean,
  *   allowUnknownHostQuota?: boolean, outsideAntigravity?: boolean, skipCheck?: boolean, worktree?: boolean }} JobOptions
  */
 
@@ -129,6 +130,20 @@ function approvalFacts(approval) {
     return facts;
 }
 
+const REVIEW_VERDICTS = new Map([['code', 'the code is wrong'], ['test', 'the check is wrong for this task'],
+    ['task', 'the task is not clear'], ['environment', 'a tool, a service or the setup is the cause']]);
+
+/**
+ * The verdict of the failure review. A review without a usable answer also gives a line, because it can cost money.
+ * @param {any} review @returns {string[]}
+ */
+function reviewFacts(review) {
+    if (!review || typeof review.status !== 'string') return [];
+    const result = review.status === 'completed' ? REVIEW_VERDICTS.get(review.verdict) ?? 'unknown verdict'
+        : review.status === 'unavailable' ? 'no independent reviewer was available' : 'the reviewer gave no usable answer';
+    return [`Failure review: ${result}${typeof review.model === 'string' && review.model ? ` (${review.model})` : ''}`];
+}
+
 /** @param {Job} job @returns {string[]} */
 function workflowFacts(job) {
     const facts = [];
@@ -152,6 +167,7 @@ function workflowFacts(job) {
         if (typeof value === 'string' && COMMIT_ID.test(value)) facts.push(`${title}: ${value}`);
     }
     facts.push(...upstreamCheckFacts(job.upstream_checks));
+    facts.push(...reviewFacts(job.diagnosis));
     for (const check of textList(job.manual_checks)) facts.push(`Manual check (not run by Relay): ${check}`);
     facts.push(...approvalFacts(job.approval));
     for (const [title, value] of [
@@ -377,6 +393,7 @@ function editorPrompt(text) {
  * @param {{ taskType?: unknown, maxAttempts?: unknown, maxCostUsd?: unknown, attemptTimeoutMinutes?: unknown,
  *   preferredModel?: unknown,
  *   preferredEffort?: unknown, hostProvider?: unknown, hostReservePercent?: unknown,
+ *   failureOutput?: unknown, diagnoseFailures?: unknown,
  *   allowUnknownHostQuota?: unknown, outsideAntigravity?: unknown, skipCheck?: unknown, worktree?: unknown }} raw
  * @param {string[]} taskTypes
  * @returns {JobOptions}
@@ -393,6 +410,15 @@ function normalizeOptions(raw, taskTypes) {
             throw new Error('Set Relay: Max Attempts to 1, 2, or 3.');
         }
         options.maxAttempts = /** @type {number} */ (raw.maxAttempts);
+    }
+    // An empty value sends no flag, so the runner keeps the value saved in the dashboard settings.
+    for (const [key, title] of /** @type {const} */ ([
+        ['failureOutput', 'Failure Output'], ['diagnoseFailures', 'Diagnose Failures'],
+    ])) {
+        const value = raw[key];
+        if (value === undefined || value === null) continue;
+        if (typeof value !== 'boolean') throw new Error(`Set Relay: ${title} to true or false, or leave it empty.`);
+        options[key] = value;
     }
     if (raw.maxCostUsd !== undefined && raw.maxCostUsd !== null) {
         if (typeof raw.maxCostUsd !== 'number' || !Number.isFinite(raw.maxCostUsd) || raw.maxCostUsd <= 0) {
@@ -443,6 +469,35 @@ function normalizeOptions(raw, taskTypes) {
         options.maxAttempts = 1;
     }
     return options;
+}
+
+/**
+ * The runner rejects a failure review with fewer attempts, or without a second provider for an independent reviewer.
+ * @param {Partial<JobOptions>} options @param {string[]} providers
+ */
+function reviewPossible(options, providers) {
+    return options.skipCheck !== true && options.maxAttempts === 3 && new Set(providers).size >= 2;
+}
+
+/**
+ * The retry lines of the plan. The runner plan has priority, because the runner also applies the dashboard settings.
+ * @param {{ failure_output?: unknown, diagnose_failures?: unknown }} plan @param {JobOptions} options @param {string[]} providers
+ * @returns {string[]}
+ */
+function planRetries(plan, options, providers) {
+    if (options.skipCheck) return [];
+    if (typeof plan.diagnose_failures !== 'boolean') {
+        return options.diagnoseFailures ? ['Failure review: off (needs Relay runner 1.14.0 or later)'] : [];
+    }
+    const output = typeof plan.failure_output === 'boolean' ? plan.failure_output : options.failureOutput;
+    const review = plan.diagnose_failures ? 'on (adds one paid run after two failed attempts)'
+        : options.diagnoseFailures && !reviewPossible(options, providers) ? 'off (needs Max attempts 3 and two providers)' : 'off';
+    return [`Check output in retries: ${choiceText(output)}`, `Failure review: ${review}`];
+}
+
+/** @param {boolean | undefined} value */
+function choiceText(value) {
+    return value === undefined ? 'runner default' : value ? 'on' : 'off';
 }
 
 /**
@@ -616,8 +671,8 @@ function taskTypeItems(catalog, current) {
 
 module.exports = {
     ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT, attentionJobs, attentionText,
-    changeCountText, changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
-    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, pollDelay,
-    statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validUsage,
+    changeCountText, changeEntries, changePath, choiceText, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
+    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, planRetries, pollDelay,
+    reviewPossible, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validUsage,
     verification, workflowFacts,
 };

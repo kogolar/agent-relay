@@ -435,3 +435,37 @@ test('worker text cannot end its block in the activity document', () => {
     assert.match(text, /\(error\)[^]*\(no output\)/);
     assert.match(model.traceDocument({ available: false, reason: 'The transcript is gone.' }, job({})), /The transcript is gone\./);
 });
+
+test('validates the failure options and shows them in the plan', () => {
+    const normalize = raw => model.normalizeOptions({ taskType: 'coding', ...raw }, ['coding']);
+    assert.deepEqual(normalize({ failureOutput: null, diagnoseFailures: undefined }), { taskType: 'coding' });
+    assert.deepEqual(normalize({ failureOutput: false, diagnoseFailures: true }),
+        { taskType: 'coding', failureOutput: false, diagnoseFailures: true });
+    assert.throws(() => normalize({ failureOutput: 'off' }), /Failure Output to true or false/);
+    assert.throws(() => normalize({ diagnoseFailures: 1 }), /Diagnose Failures to true or false/);
+
+    const two = ['claude', 'codex'];
+    const wanted = { taskType: 'coding', maxAttempts: 3, diagnoseFailures: true };
+    assert.ok(model.reviewPossible(wanted, two));
+    assert.ok(!model.reviewPossible(wanted, ['claude', 'claude']));
+    assert.ok(!model.reviewPossible({ ...wanted, maxAttempts: 2 }, two));
+    assert.ok(!model.reviewPossible({ ...wanted, skipCheck: true }, two));
+
+    // The runner plan has priority over the options, because it includes the dashboard settings.
+    assert.deepEqual(model.planRetries({ failure_output: false, diagnose_failures: true }, { taskType: 'coding' }, two),
+        ['Check output in retries: off', 'Failure review: on (adds one paid run after two failed attempts)']);
+    assert.deepEqual(model.planRetries({ diagnose_failures: false }, { ...wanted, maxAttempts: 2 }, two),
+        ['Check output in retries: runner default', 'Failure review: off (needs Max attempts 3 and two providers)']);
+    assert.deepEqual(model.planRetries({}, wanted, two), ['Failure review: off (needs Relay runner 1.14.0 or later)']);
+    assert.deepEqual(model.planRetries({ failure_output: true, diagnose_failures: false }, { ...wanted, skipCheck: true }, two), []);
+});
+
+test('shows the verdict of the failure review in the job facts', () => {
+    const facts = diagnosis => model.workflowFacts(job({ diagnosis }));
+    assert.deepEqual(facts({ status: 'completed', verdict: 'test', model: 'gpt-6.2-sol' }),
+        ['Failure review: the check is wrong for this task (gpt-6.2-sol)']);
+    assert.deepEqual(facts({ status: 'failed' }), ['Failure review: the reviewer gave no usable answer']);
+    assert.deepEqual(facts({ status: 'unavailable' }), ['Failure review: no independent reviewer was available']);
+    assert.deepEqual(facts({ status: 'completed', verdict: ['x'] }), ['Failure review: unknown verdict']);
+    for (const value of [undefined, null, 'code', {}, { status: 1 }]) assert.deepEqual(facts(value), []);
+});

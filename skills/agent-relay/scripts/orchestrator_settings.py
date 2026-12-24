@@ -33,7 +33,11 @@ DEFAULT_DISPATCH_TIMEOUT = 7200
 DEFAULT_PARALLEL_WORKERS = 2
 DEFAULT_RECORD_METRICS = True
 DEFAULT_RECORD_JOB_TEXT = True
-CHOICE_FLAGS = ("--record-metrics", "--record-job-text")
+DEFAULT_FAILURE_OUTPUT = True
+CHOICE_FLAGS = ("--record-metrics", "--record-job-text", "--failure-output", "--diagnose-failures")
+# ADR-0038: the review runs after the second failed attempt, and its provider must be independent.
+REVIEW_ATTEMPTS = 3
+REVIEW_PROVIDERS = 2
 
 # Keep the form and command defaults on the same schema.
 FIELDS = (
@@ -53,6 +57,8 @@ FIELDS = (
         (effort, "Reasoning effort", "choice", VALID_EFFORTS, ()),
     )),
     ("--max-attempts", "Dispatch attempts", "integer", (1, 3), DISPATCH),
+    ("--failure-output", "Send check output to retries", "choice", ("on", "off"), DISPATCH),
+    ("--diagnose-failures", "Review repeated failures", "choice", ("on", "off"), DISPATCH),
     ("--timeout", "Dispatch attempt timeout (seconds)", "integer", (1, None), DISPATCH),
     ("--max-job-seconds", "Total dispatch time (seconds)", "integer", (1, None), DISPATCH),
     ("--max-input-tokens", "Input token limit", "integer", (1, None), DISPATCH),
@@ -143,6 +149,8 @@ def view() -> dict[str, Any]:
         "--model": "Automatic routing",
         "--effort": "Set by routing",
         "--max-attempts": str(DEFAULT_DISPATCH_ATTEMPTS),
+        "--failure-output": "On" if DEFAULT_FAILURE_OUTPUT else "Off",
+        "--diagnose-failures": "Off",
         "--timeout": f"{DEFAULT_DISPATCH_TIMEOUT} ({DEFAULT_DISPATCH_TIMEOUT // 3600} hours)",
         "--max-job-seconds": "No limit",
         "--max-input-tokens": "No limit",
@@ -161,6 +169,8 @@ def view() -> dict[str, Any]:
         "--model": "Use this model for one Plan or Dispatch attempt. A pin takes precedence over task preferences and turns off automatic fallback for that command.",
         "--effort": "Set the reasoning level for the pinned model. Leave this empty to use the task’s routing effort.",
         "--max-attempts": "The maximum number of attempts for one dispatch. Increase this to allow a retry after a failed verification. One attempt can still use an eligible fallback if the preferred model is unavailable.",
+        "--failure-output": "Send a redacted part of the failed check output to the next attempt. Redaction cannot find every secret, so select off if your check prints private data. This also applies to Parallel, unless the jobs file sets failure_output.",
+        "--diagnose-failures": f"After two failed attempts, ask a different provider for the cause before the last attempt. This adds one paid run. It applies only to jobs with {REVIEW_ATTEMPTS} attempts, {REVIEW_PROVIDERS} allowed providers and no pinned model. A jobs file sets it for Parallel.",
         "--timeout": "The time limit in seconds for each worker attempt and each check. A long plan can need more time. Use Total dispatch time to limit all attempts together.",
         "--max-job-seconds": "The total time budget in seconds for dispatch, including worker attempts and verification.",
         "--max-input-tokens": "The cumulative input token limit for a dispatch. The runner checks reported usage before it starts a retry.",
@@ -205,6 +215,11 @@ def view() -> dict[str, Any]:
 def saved_record_job_text() -> bool:
     """For jobs that a command starts without the settings parser, such as benchmark trials."""
     return load().get("--record-job-text", "on" if DEFAULT_RECORD_JOB_TEXT else "off") == "on"
+
+
+def saved_failure_output() -> bool:
+    """For parallel, because a jobs file sits between the saved setting and the default."""
+    return load().get("--failure-output", "on" if DEFAULT_FAILURE_OUTPUT else "off") == "on"
 
 
 def saved_strict_gates() -> bool | None:
@@ -263,6 +278,11 @@ def with_defaults(command: str, explicit: dict[str, Any], defaults: dict[str, An
     return merged
 
 
+def review_possible(args: argparse.Namespace) -> bool:
+    return (args.max_attempts >= REVIEW_ATTEMPTS and len(set(args.allow_provider or [])) >= REVIEW_PROVIDERS
+            and not args.model and not args.skip_check)
+
+
 def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Namespace:
     command = argv[0] if argv else ""
     if "-h" in argv or "--help" in argv:
@@ -310,4 +330,7 @@ def parse_args(parser: argparse.ArgumentParser, argv: list[str]) -> argparse.Nam
         if name in CHOICE_FLAGS and name in resolved:
             value = value == "on"
         setattr(parsed, options[name].dest, value)
+    if "--diagnose-failures" in managed - explicit.keys() and not review_possible(parsed):
+        # The saved setting is for all jobs, so it must not stop a job that cannot have a review.
+        parsed.diagnose_failures = False
     return parsed

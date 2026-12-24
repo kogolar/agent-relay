@@ -44,3 +44,4 @@
 | [0045](0045-open-decisions.md) | Find open decisions in the runner | Accepted | 2026-12-24 |
 | [0046](0046-gemini-tool-denials.md) | Report tools that headless agy denied | Accepted | 2026-12-24 |
 | [0047](0047-results-at-the-approval-gate.md) | Show producer results while a step waits for approval | Accepted | 2026-12-24 |
+| [0049](0049-saved-failure-options.md) | Save the check output and failure review options | Accepted | 2026-12-24 |

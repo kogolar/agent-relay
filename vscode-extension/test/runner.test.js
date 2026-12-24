@@ -104,6 +104,24 @@ test('adds job options as runner flags before the prompt', () => {
     assert.ok(!dispatchArgs('plan', '/w', ['claude'], ['make'], { preferredEffort: 'max' }).includes('--preferred-effort'));
 });
 
+test('sends the failure options only when the runner and the job support them', () => {
+    const { dispatchArgs } = require('../runner');
+    const flags = (options, version = '1.20.0', providers = ['claude', 'codex']) =>
+        dispatchArgs('dispatch', '/w', providers, ['make'], { taskType: 'coding', maxAttempts: 3, ...options }, version)
+            .filter(arg => /failure/.test(arg));
+    assert.deepEqual(flags({}), []);
+    assert.deepEqual(flags({ failureOutput: true, diagnoseFailures: true }), ['--failure-output', '--diagnose-failures']);
+    assert.deepEqual(flags({ failureOutput: false, diagnoseFailures: false }), ['--no-failure-output', '--no-diagnose-failures']);
+    // Runner 1.14.0 has the options. Only 1.20.0 can turn a saved review off.
+    assert.deepEqual(flags({ failureOutput: false, diagnoseFailures: true }, '1.14.0'), ['--no-failure-output', '--diagnose-failures']);
+    assert.deepEqual(flags({ failureOutput: false, diagnoseFailures: false }, '1.19.0'), ['--no-failure-output']);
+    for (const version of ['1.13.9', null]) assert.deepEqual(flags({ failureOutput: false, diagnoseFailures: true }, version), []);
+    // The runner rejects a review without three attempts and two providers.
+    for (const maxAttempts of [undefined, 1, 2]) assert.deepEqual(flags({ maxAttempts, diagnoseFailures: true }), []);
+    assert.deepEqual(flags({ diagnoseFailures: true }, '1.20.0', ['claude']), []);
+    assert.deepEqual(flags({ failureOutput: false, diagnoseFailures: true, skipCheck: true }), []);
+});
+
 test('sends the attempt timeout to the runner in seconds', () => {
     const { dispatchArgs } = require('../runner');
     const args = dispatchArgs('dispatch', '/w', ['claude'], ['make'], { taskType: 'coding', attemptTimeoutMinutes: 180 });

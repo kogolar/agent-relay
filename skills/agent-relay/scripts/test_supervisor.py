@@ -9,6 +9,7 @@ import time
 from unittest.mock import patch
 
 import orchestrator_job as oj
+import orchestrator_settings
 import test_execution
 from job_state import Job, load_job
 from verification import check_failure, metrics_report
@@ -339,6 +340,32 @@ class SupervisorTests(test_execution.ExecutionFixture):
         args = self.args()
         args[args.index("--verify-json") + 1] = '["true"]'
         self.cli(*args, *two, "--max-attempts", "3", "--skip-check", "--diagnose-failures", "--dry-run", expected=2)
+
+    def test_saved_failure_options(self) -> None:
+        two = ("--allow-provider", "codex")
+        three = (*two, "--max-attempts", "3")
+        orchestrator_settings.save({"--failure-output": "off", "--diagnose-failures": "on"})
+
+        def planned(*extra: str, args: list[str] | None = None) -> tuple[bool, bool]:
+            plan = self.cli(*(args or self.args()), *extra, "--dry-run")
+            return plan["failure_output"], plan["diagnose_failures"]
+
+        self.assertEqual(planned(*three), (False, True))
+        self.assertEqual(planned(*three, "--failure-output", "--no-diagnose-failures"), (True, False))
+        self.assertEqual(planned(*three, "--ignore-settings"), (True, False))
+        # A saved review does not stop the jobs that cannot have one.
+        for extra in (("--max-attempts", "3"), (*two, "--max-attempts", "2"), two, (*three, "--model", "gpt-6.2-sol")):
+            with self.subTest(extra=extra):
+                self.assertEqual(planned(*extra), (False, False))
+        skipped = self.args()
+        skipped[skipped.index("--verify-json") + 1] = '["true"]'
+        self.assertEqual(planned(*three, "--skip-check", args=skipped), (False, False))
+        # An explicit flag still gives the error.
+        self.cli(*self.args(), *two, "--diagnose-failures", "--dry-run", expected=2)
+        orchestrator_settings.save({"--max-attempts": 3, "--allow-provider": ["claude", "codex"], "--diagnose-failures": "on"})
+        args = self.args()
+        del args[args.index("--allow-provider"):args.index("--allow-provider") + 2]
+        self.assertEqual(planned(args=args), (True, True))
 
     def test_job_lifecycle(self) -> None:
         args = self.args("print('verifier-marker')")

@@ -415,7 +415,7 @@ summary:hover{color:var(--accent)}
     <p class="muted" id="settings-review-defaults"></p>
    </fieldset>
    <fieldset>
-    <legend>Dispatch limits</legend>
+    <legend>Dispatch limits and retries</legend>
     <div class="command-grid" id="settings-limits"></div>
     <p class="muted">Token and cost limits are checked between attempts. A single attempt can exceed them.</p>
    </fieldset>
@@ -452,6 +452,11 @@ __GUIDE_HTML__
 </script>
 <script>
 const byId = id => document.getElementById(id);
+const RETRY_FIELDS = ['--failure-output', '--diagnose-failures'];
+const reviewVerdicts = {
+ code:'The code is wrong', test:'The check is wrong for this task', task:'The task is not clear',
+ environment:'A tool, a service or the setup is the cause'
+};
 const EXECUTION_FIELDS = ['--max-workers', '--record-metrics', '--record-job-text', '--strict-gates'];
 const jobsView = byId('jobs-view');
 const usageView = byId('usage-view');
@@ -809,7 +814,7 @@ function drawDetail(job) {
  body.append(factList([
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
   ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
-  ['Stop reason', job.stop_reason], ['Denied tools', deniedTools.length ? deniedTools : undefined],
+  ['Stop reason', job.stop_reason], ['Failure review', reviewText(job.failure_review)], ['Denied tools', deniedTools.length ? deniedTools : undefined],
   ['Attempt timeout', job.timeout_seconds === null ? 'No worker limit' :
    Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0 ? job.timeout_seconds + ' s (' + label(job.timeout_source) + ')' : 'Unknown'],
   ['Verified', job.verification_skipped === true ? 'Skipped' : job.verified], ['Workspace', job.cwd],
@@ -867,6 +872,7 @@ function drawDetail(job) {
  if (job.output_files.length) related.append(node('h3','Output files'), factList(job.output_files.map(file =>
   [label(file.stream), file.exists ? node('span', file.path, 'mono') : file.path + ' (file not found)'])));
  if (job.parent_job && jobIdPattern.test(job.parent_job)) related.append(jobButton('Open parent job', job.parent_job));
+ if (jobIdPattern.test(job.failure_review?.job_id)) related.append(jobButton('Open failure review', job.failure_review.job_id));
  if (!related.textContent) related.append(node('p','No related records.', 'muted'));
  if (job.workflow_id) body.append(disclosure('Workflow', workflowFacts(job, new Map(workflowJobs)),
   expandedFor('Workflow', true)));
@@ -1005,6 +1011,12 @@ const jobActionPrompts = {
  reject: 'Record rejection of this result? The worker stays stopped, and files stay as they are.',
  'approve-step': 'Approve this step? The runner starts it with the results of its prerequisites. Relay does not run your manual checks.',
 };
+function reviewText(review) {
+ if (!review) return undefined;
+ const result = review.status === 'completed' ? reviewVerdicts[review.verdict] || label(review.verdict || 'unknown') :
+  review.status === 'unavailable' ? 'No independent reviewer was available' : 'The reviewer gave no usable answer';
+ return result + (review.model ? ' (' + review.model + ')' : '');
+}
 function approvalResult(job, {job_id: source, saved_text: saved}) {
  const box = node('div');
  if (saved?.answer) box.append(textBlock(saved.answer, saved.answer_truncated));
@@ -1449,7 +1461,7 @@ function drawSettings(data) {
   let group = 'routing';
   if (/^--(claude|codex|gemini)-(model|effort)$/.test(field.name)) group = 'models';
   else if (EXECUTION_FIELDS.includes(field.name)) group = 'execution';
-  else if (field.name.startsWith('--max-') || field.name === '--timeout') group = 'limits';
+  else if (field.name.startsWith('--max-') || field.name === '--timeout' || RETRY_FIELDS.includes(field.name)) group = 'limits';
   groups[group].push(wrapper);
  }
  for (const [group, fields] of Object.entries(groups)) byId('settings-' + group).replaceChildren(...fields);

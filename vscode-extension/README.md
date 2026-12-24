@@ -157,6 +157,8 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Providers** | Claude, Codex | The agents that are selected first for a new job. |
 | **Task Type** | `coding` | The kind of work. The router uses it to select the model. |
 | **Max Attempts** | empty | The number of tries: 1, 2, or 3. A failed check starts the next try. Empty uses **Dispatch attempts** from the dashboard settings, or 1. |
+| **Failure Output** | empty | Sends a redacted part of the failed check output to the next try. Redaction can miss a secret, so set it to `false` if your check prints private data. Empty uses **Send check output to retries** from the dashboard settings, or on. |
+| **Diagnose Failures** | empty | After two failed tries, a different provider looks for the cause. This adds one paid run. It needs **Max Attempts** 3 and two providers. Empty uses **Review repeated failures** from the dashboard settings, or off. |
 | **Max Job Cost Usd** | empty | The cost limit for each job, in US dollars. Empty uses **Job cost limit (USD)** from the dashboard settings, or no limit. Only your user settings can set it, so a project cannot remove your limit. |
 | **Attempt Timeout Minutes** | runner default | The time limit for each try, in minutes. Empty uses the timeout saved in the dashboard settings, or 120 minutes. |
 | **Preferred Model** | empty | The model that the router tries first, for example `claude-sonnet-5-6`. Empty uses the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence. |

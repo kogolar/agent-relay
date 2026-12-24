@@ -144,6 +144,17 @@ class SavedTextRunnerTests(test_execution.ExecutionFixture):
         self.assertEqual(history[planner]["role"], "planner")
         self.assertNotIn("role", history[plain])
 
+    def test_failure_review_verdict_reaches_the_details(self) -> None:
+        record = oj.load_job(self.run_job())
+        self.assertNotIn("failure_review", dashboard_data.job_details(record))
+        record["diagnosis"] = {"status": "completed", "verdict": "test", "model": "gpt-6.2-sol", "provider": 5,
+                               "usage": {"cost_usd": 1}, "cause": "private-cause"}
+        self.assertEqual(dashboard_data.job_details(record)["failure_review"],
+                         {"status": "completed", "verdict": "test", "model": "gpt-6.2-sol"})
+        for damaged in ("code", ["code"], {"verdict": "code"}, {"status": 1}):
+            record["diagnosis"] = damaged
+            self.assertNotIn("failure_review", dashboard_data.job_details(record))
+
     def test_background_resume_rejects_a_role(self) -> None:
         self.cli("resume", "11111111-1111-4111-8111-111111111111", "--provider", "claude", "--bg",
                  "--role", "planner", "--prompt", "x", expected=2)

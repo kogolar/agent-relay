@@ -6,7 +6,7 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { promisify } = require('node:util');
-const { changePath } = require('./model');
+const { changePath, reviewPossible } = require('./model');
 
 const execute = promisify(execFile);
 const OUTPUT_LIMIT = 16 * 1024 * 1024;
@@ -303,12 +303,23 @@ function parseVerifier(input) {
     return /** @type {string[]} */ (args);
 }
 
+/** @param {Partial<JobOptions>} options @param {string[]} providers @param {string | null} version @returns {string[]} */
+function failureFlags(options, providers, version) {
+    if (options.skipCheck || !supportsFailureOptions(version)) return [];
+    const flags = [];
+    if (options.failureOutput !== undefined) flags.push(options.failureOutput ? '--failure-output' : '--no-failure-output');
+    if (options.diagnoseFailures && reviewPossible(options, providers)) flags.push('--diagnose-failures');
+    // An older runner has no saved setting for the review, so it needs no flag to turn it off.
+    if (options.diagnoseFailures === false && compareVersions(version, SAVED_REVIEW_RUNNER) >= 0) flags.push('--no-diagnose-failures');
+    return flags;
+}
+
 /**
  * @param {'plan' | 'dispatch'} command @param {string} cwd @param {string[]} providers @param {string[]} verify
- * @param {Partial<JobOptions>} options
+ * @param {Partial<JobOptions>} options @param {string | null} version The runner version, so no option goes to a runner that rejects it.
  */
-function dispatchArgs(command, cwd, providers, verify, options = {}) {
-    const flags = [];
+function dispatchArgs(command, cwd, providers, verify, options = {}, version = null) {
+    const flags = failureFlags(options, providers, version);
     if (options.worktree) flags.push('--worktree');
     if (options.skipCheck) flags.push('--skip-check', '--max-attempts', '1');
     else if (options.maxAttempts !== undefined) flags.push('--max-attempts', String(options.maxAttempts));
@@ -363,6 +374,16 @@ const USAGE_RUNNER = '1.18.0';
 /** @param {string | null} version */
 function supportsUsage(version) {
     return compareVersions(version, USAGE_RUNNER) >= 0;
+}
+
+/** Runners before 1.14.0 reject the check output and failure review flags. */
+const FAILURE_OPTIONS_RUNNER = '1.14.0';
+/** The first runner with a saved failure review setting and with --no-diagnose-failures. */
+const SAVED_REVIEW_RUNNER = '1.20.0';
+
+/** @param {string | null} version */
+function supportsFailureOptions(version) {
+    return compareVersions(version, FAILURE_OPTIONS_RUNNER) >= 0;
 }
 
 /** Runners before 1.2.0 reject the --outside-antigravity flag on dispatch and plan. */
@@ -487,5 +508,5 @@ function follow(runner, args, onRecord) {
 
 module.exports = {
     compareVersions, containsPath, inWorkspace, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
-    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsUsage,
+    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsFailureOptions, supportsUsage,
 };

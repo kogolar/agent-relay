@@ -251,6 +251,23 @@ async function checkWorkflow(extension) {
         await handlers.get('agentRelay.preview')();
 
         assert.deepEqual(errors, ['Relay cannot open this worktree.']);
+        // The failure review appears only after the job has three attempts and two providers. This plan does not run.
+        modalAnswers.push('Change Options', 'Close');
+        picks.push(items => items.filter(item => ['claude', 'codex'].includes(item.provider)),
+            items => items.find(item => item.id === 'tests_fast'),
+            items => items.find(item => item.custom),
+            items => {
+                assert.ok(!items.some(item => item.key === 'diagnoseFailures'));
+                return items.find(item => item.key === 'maxAttempts');
+            },
+            items => items.find(item => item.value === 3),
+            items => items.find(item => item.key === 'failureOutput'),
+            items => items.find(item => item.value === false),
+            items => items.find(item => item.key === 'diagnoseFailures'),
+            items => items.find(item => item.value === true),
+            items => items.find(item => item.key === 'done'));
+        await handlers.get('agentRelay.preview')();
+        assert.match(confirmDetail, /Check output in retries: off\nFailure review: on/, JSON.stringify({ errors, remainingPicks: picks.length }));
         // Start a worktree through the same options flow as a normal job.
         modalAnswers.push('Change Options', 'Run Job');
         picks.push(items => items.filter(item => item.provider === 'claude'),

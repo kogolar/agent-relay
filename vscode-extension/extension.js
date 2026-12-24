@@ -9,7 +9,7 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
     inWorkspace, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
-    resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsUsage,
+    resolveChangedFile, run, start, supportsFailureOptions, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsUsage,
 } = require('./runner');
 const model = require('./model');
 const { createUsage } = require('./usage');
@@ -50,6 +50,8 @@ function settingsOptions(catalog, runner) {
     return model.normalizeOptions({
         taskType: settings.get('taskType'),
         maxAttempts: settings.get('maxAttempts'),
+        failureOutput: settings.get('failureOutput'),
+        diagnoseFailures: settings.get('diagnoseFailures'),
         maxCostUsd: settings.get('maxJobCostUsd'),
         attemptTimeoutMinutes: settings.get('attemptTimeoutMinutes'),
         preferredModel: settings.get('preferredModel'),
@@ -242,6 +244,13 @@ async function pickTaskType(catalog, current) {
     return task?.id;
 }
 
+/** @returns {Promise<{ label: string, value: boolean | undefined } | undefined>} undefined when the user cancels the pick. */
+async function pickSwitch(title, placeHolder) {
+    return vscode.window.showQuickPick([
+        { label: 'Runner default', value: undefined }, { label: 'On', value: true }, { label: 'Off', value: false },
+    ], { title, placeHolder });
+}
+
 async function editOptions(options, catalog, runner, providers) {
     let current = { ...options };
     let models;
@@ -251,6 +260,10 @@ async function editOptions(options, catalog, runner, providers) {
             { label: 'Task type', description: label(current.taskType), key: 'taskType' },
             { label: 'Workspace', description: current.worktree ? 'New worktree' : 'Current folder', key: 'worktree' },
             ...(current.skipCheck ? [] : [{ label: 'Max attempts', description: String(current.maxAttempts ?? 'runner default'), key: 'maxAttempts' }]),
+            ...(!current.skipCheck && supportsFailureOptions(runner.version)
+                ? [{ label: 'Check output in retries', description: model.choiceText(current.failureOutput), key: 'failureOutput' }] : []),
+            ...(supportsFailureOptions(runner.version) && model.reviewPossible(current, providers)
+                ? [{ label: 'Failure review', description: model.choiceText(current.diagnoseFailures), key: 'diagnoseFailures' }] : []),
             {
                 label: 'Max job cost (USD)', key: 'maxCostUsd',
                 description: current.maxCostUsd === undefined ? 'no limit' : `$${current.maxCostUsd}`,
@@ -283,6 +296,14 @@ async function editOptions(options, catalog, runner, providers) {
                 ...[1, 2, 3].map(value => ({ label: String(value), value })),
             ], { title: 'Max attempts' });
             if (attempts) current.maxAttempts = attempts.value;
+        } else if (choice.key === 'failureOutput') {
+            const picked = await pickSwitch('Check output in retries',
+                'A retry gets a redacted part of the failed check output. Select Off if your check prints private data.');
+            if (picked) current.failureOutput = picked.value;
+        } else if (choice.key === 'diagnoseFailures') {
+            const picked = await pickSwitch('Failure review',
+                'After two failed attempts, a different provider looks for the cause. This adds one paid run.');
+            if (picked) current.diagnoseFailures = picked.value;
         } else if (choice.key === 'maxCostUsd') {
             const cost = await vscode.window.showInputBox({
                 title: 'Max job cost (USD)',
@@ -891,7 +912,7 @@ function activate(context) {
     async function dispatch(runner, cwd, providers, verify, options, prompt) {
         await refresh();
         const known = new Set(jobs.map(job => job.job_id));
-        const pending = run(runner, dispatchArgs('dispatch', cwd, providers, verify, options), { input: prompt, detached: true });
+        const pending = run(runner, dispatchArgs('dispatch', cwd, providers, verify, options, runner.version), { input: prompt, detached: true });
         pending.then(({ data }) => {
             if (typeof data?.status !== 'string') throw new Error('The job ended without a result. Check the job in the dashboard.');
         }).catch(report).finally(() => void refresh());
@@ -940,7 +961,7 @@ function activate(context) {
             if (options.skipCheck || options.worktree) requireWorktreeFeatures(runner.version);
             const { code, data } = await vscode.window.withProgress({
                 location: vscode.ProgressLocation.Notification, title: 'Planning Relay job',
-            }, () => run(runner, dispatchArgs('plan', cwd, providers, verify, options), { input: task }));
+            }, () => run(runner, dispatchArgs('plan', cwd, providers, verify, options, runner.version), { input: task }));
             if (code !== 0 || !model.validPlan(data, providers)) {
                 const reason = typeof data?.error === 'string' ? ` ${data.error}` : '';
                 throw new Error(`The runner did not return a valid plan.${reason} Check the provider setup and runner version.`);
@@ -950,6 +971,7 @@ function activate(context) {
                 cwd,
                 `Providers: ${providers.join(', ')}`,
                 ...model.describeOptions(options),
+                ...model.planRetries(data, options, providers),
                 model.planHost(data, options),
                 ...data.plan.map(([provider, name, effort], index) => {
                     const forecast = model.forecastText(data, index);

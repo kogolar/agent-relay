@@ -932,6 +932,20 @@ class WorkflowTests(test_execution.ExecutionFixture):
         report, _ = self.run_steps(gated, "--dry-run", "--strict-gates")
         self.assertEqual(report["strict_gates"], {"enabled": True, "source": "flag"})
 
+    def test_saved_failure_output_applies_to_workflows(self) -> None:
+        settings.save({"--failure-output": "off", "--diagnose-failures": "on"})
+        spec = [{"id": "a", "verify": ["true"]}]
+        for jobs in (None, {"max_attempts": {"a": 3}}):
+            with self.subTest(jobs=jobs):
+                report, _ = self.run_steps(spec, "--dry-run", jobs=jobs)
+                self.assertIs(report["failure_output"], False)
+                # The saved review is for dispatch only, because it adds a paid run to each step.
+                self.assertIs(report["diagnose_failures"], False)
+        report, _ = self.run_steps(spec, "--dry-run", jobs={"failure_output": True})
+        self.assertIs(report["failure_output"], True)
+        report, _ = self.run_steps(spec, "--dry-run", "--ignore-settings")
+        self.assertIs(report["failure_output"], True)
+
     def test_restart_reuses_verified_chain_and_preserves_original_base(self) -> None:
         calls = self.counting_worker()
         marker = self.repo.parent / "resume-pass"
@@ -3056,6 +3070,8 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--gemini-model": "gemini-4-neon",
                     "--gemini-effort": "Medium",
                     "--max-attempts": "1",
+                    "--failure-output": "On",
+                    "--diagnose-failures": "Off",
                     "--timeout": "7200 (2 hours)",
                     "--max-job-seconds": "No limit",
                     "--max-input-tokens": "No limit",

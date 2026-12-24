@@ -164,7 +164,9 @@ With `--diagnose-failures`, Relay asks a different provider for the cause after 
 | The task is not clear (`diagnosis_task_unclear`) | Stops the job. | Write a clearer task, then retry. |
 | The environment is the cause (`diagnosis_environment`) | Stops the job. | Correct the tool or the setup, then retry. |
 
-If no reviewer is available, the job continues without a diagnosis. If routing gives fewer than three attempts, for example because Relay protects the quota of your host provider, no review can run and Relay shows a warning. The result of the command shows the full text in `diagnosis`. The job record keeps only the verdict. The review counts against your token and dollar limits. Relay uses the estimated cost if the provider reports none, and one review can go past a limit. See [ADR-0038](../../docs/adr/0038-failure-diagnosis.md).
+If no reviewer is available, the job continues without a diagnosis. If routing gives fewer than three attempts, for example because Relay protects the quota of your host provider, no review can run and Relay shows a warning. The result of the command shows the full text in `diagnosis`. The job record keeps only the verdict. The job details in the dashboard and in VS Code show it. The review counts against your token and dollar limits. Relay uses the estimated cost if the provider reports none, and one review can go past a limit. See [ADR-0038](../../docs/adr/0038-failure-diagnosis.md).
+
+You can save both options (runner 1.20.0 or newer). Use **Send check output to retries** and **Review repeated failures** in the dashboard settings, or [the extension settings](#agentrelayfailureoutput). A saved review applies only to a dispatch that can have one. Other jobs run without it.
 
 If your test tool uses exit code 1 for setup errors, wrap the tool in a script, or use one attempt only.
 
@@ -693,6 +695,8 @@ These settings apply only to `run`, `bg`, and `review`. They do not apply when y
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
 | Dispatch attempts | `--max-attempts` | 1 | plan, dispatch | The maximum number of attempts, from 1 to 3. Only a failed check (exit code 1) starts the next attempt. |
+| Send check output to retries | `--failure-output` | On | plan, dispatch, parallel | Sends a redacted part of the failed check output to the next attempt. For `parallel`, `failure_output` in the jobs file comes first. |
+| Review repeated failures | `--diagnose-failures` | Off | plan, dispatch | Asks a different provider for the cause before the third attempt. Adds one paid run. It has no effect with fewer than three attempts, fewer than two allowed providers, a pinned model or a skipped check. |
 | Dispatch attempt timeout (seconds) | `--timeout` | 7200 (2 hours) | plan, dispatch | The time limit for each worker attempt and each check. |
 | Total dispatch time (seconds) | `--max-job-seconds` | No limit | plan, dispatch | The time limit for the full dispatch, with all attempts and checks. |
 | Input token limit | `--max-input-tokens` | No limit | plan, dispatch | The input token limit for all attempts together. Relay checks it before a retry. |
@@ -751,6 +755,19 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 - Type: number or empty. Default: empty. Values: 1, 2, 3.
 - The number of attempts for each job. A failed check starts the next attempt.
 - Empty: the extension sends nothing. Relay uses **Dispatch attempts** from the dashboard, or 1.
+
+#### agentRelay.failureOutput
+
+- Type: true, false or empty. Default: empty. User only. Needs runner 1.14.0 or newer.
+- Sends a redacted part of the failed check output to the next attempt. Redaction can miss a secret. Set it to `false` if your check prints private data.
+- Empty: the extension sends nothing. Relay uses **Send check output to retries** from the dashboard, or on.
+
+#### agentRelay.diagnoseFailures
+
+- Type: true, false or empty. Default: empty. User only. Needs runner 1.14.0 or newer.
+- After two failed attempts, asks a different provider for the cause. This adds one paid run.
+- The extension sends it only if **Max Attempts** is 3 and you select two or more providers. The plan shows if the review is on.
+- Empty: the extension sends nothing. Relay uses **Review repeated failures** from the dashboard, or off.
 
 #### agentRelay.maxJobCostUsd
 
@@ -859,6 +876,8 @@ This table shows the result for each value in a job that you start in VS Code:
 | Providers | `agentRelay.providers` (your selection) | Allowed providers | Always your selection in VS Code. |
 | Task type | `agentRelay.taskType` | none | Always the extension value. |
 | Attempts | `agentRelay.maxAttempts` | Dispatch attempts | The extension value. If empty: the dashboard value, or 1. |
+| Check output in retries | `agentRelay.failureOutput` | Send check output to retries | The extension value. If empty: the dashboard value, or on. |
+| Failure review | `agentRelay.diagnoseFailures` | Review repeated failures | The extension value. If empty: the dashboard value, or off. |
 | Cost limit | `agentRelay.maxJobCostUsd` | Job cost limit (USD) | The extension value. If empty: the dashboard value, or no limit. |
 | Attempt timeout | `agentRelay.attemptTimeoutMinutes` | Dispatch attempt timeout (seconds) | The extension value. If empty: the dashboard value, or 120 minutes. |
 | First model | `agentRelay.preferredModel` and `agentRelay.preferredEffort` | Task roles | A dashboard pinned model, if set. Otherwise the extension value. If empty: the task role, or the normal order. |

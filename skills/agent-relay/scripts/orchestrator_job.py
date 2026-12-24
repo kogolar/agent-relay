@@ -2437,8 +2437,9 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
             )
     if recheck_upstream or any("base_from" in item or "verify" in item for item in data):
         check_base_jobs(data, args, recheck_upstream=recheck_upstream)
+    saved_output = orchestrator_settings.DEFAULT_FAILURE_OUTPUT if args.ignore_settings else orchestrator_settings.saved_failure_output()
     if not options:
-        return JobsSpec(data, strict_gates, recheck_upstream)
+        return JobsSpec(data, strict_gates, recheck_upstream, failure_output=saved_output)
     graph = dependencies(data)
     manual = parse_manual_checks(options["manual_checks"], graph) if "manual_checks" in options else {}
     approvals = parse_approvals(options["approve_before"], graph) if "approve_before" in options else ()
@@ -2469,7 +2470,7 @@ def load_jobs_spec(args: argparse.Namespace) -> JobsSpec:
     escalation = options.get("retry_escalation", False)
     if type(escalation) is not bool:
         raise ValueError("retry_escalation must be true or false.")
-    failure_output = options.get("failure_output", True)
+    failure_output = options.get("failure_output", saved_output)
     if type(failure_output) is not bool:
         raise ValueError("failure_output must be true or false.")
     diagnose = options.get("diagnose_failures", False)
@@ -3794,7 +3795,7 @@ class DiagnosisRun(NamedTuple):
 
 DIAGNOSED_FAILURES = ("verification_failed", "repeated_failure", "upstream_check_failed")
 # The first failure gets the cheap retry. The reviewer helps the last of the three attempts.
-DIAGNOSIS_AFTER_ATTEMPT = 2
+DIAGNOSIS_AFTER_ATTEMPT = orchestrator_settings.REVIEW_ATTEMPTS - 1
 
 
 def run_diagnosis(job: Job, worker: dict[str, Any], *, changed: list[str], task_prompt: str, note: str,
@@ -3876,7 +3877,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
     if args.diagnose_failures:
         if skip_check or args.model or args.max_attempts <= DIAGNOSIS_AFTER_ATTEMPT:
             raise ValueError("--diagnose-failures needs --max-attempts 3. Do not use it with --model or --skip-check.")
-        if len(set(args.allow_provider)) < 2:
+        if len(set(args.allow_provider)) < orchestrator_settings.REVIEW_PROVIDERS:
             raise ValueError("--diagnose-failures needs two allowed providers, because the reviewer must be independent.")
     cwd = resolve_dir(args.cwd)
     require_check_command(verify, cwd, field="--verify-json")
@@ -3903,7 +3904,8 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
                    "forecast": forecast(recent_jobs(), args.task_type, plan),
                    "verification_skipped": skip_check,
                    "baseline": args.baseline, "routing_policy": args.routing_policy, "risk": args.risk,
-                   "diagnose_failures": args.diagnose_failures, "limits": limits, "max_job_seconds": args.max_job_seconds,
+                   "failure_output": args.failure_output, "diagnose_failures": args.diagnose_failures,
+                   "limits": limits, "max_job_seconds": args.max_job_seconds,
                    **policy_fields(args.host_reserve, args.allow_provider)}
     benchmark_commit = getattr(args, "benchmark_commit", None)
     job = Job(task=args.task_type, author=args.author_provider, complexity=args.complexity,
@@ -4880,9 +4882,10 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
                           help="Do not run a check. Requires [\"true\"] and limits the job to one attempt.")
     dispatch.add_argument("--max-attempts", type=int, choices=(1, 2, 3),
                           default=orchestrator_settings.DEFAULT_DISPATCH_ATTEMPTS)
-    dispatch.add_argument("--failure-output", action=argparse.BooleanOptionalAction, default=True,
+    dispatch.add_argument("--failure-output", action=argparse.BooleanOptionalAction,
+                          default=orchestrator_settings.DEFAULT_FAILURE_OUTPUT,
                           help="Send a redacted part of the failed check output to the next attempt (default: on).")
-    dispatch.add_argument("--diagnose-failures", action="store_true",
+    dispatch.add_argument("--diagnose-failures", action=argparse.BooleanOptionalAction, default=False,
                           help="After two failed attempts, ask a different provider for the cause before the last "
                                "attempt. Needs --max-attempts 3 and two allowed providers. Adds one paid run.")
     dispatch.add_argument("--timeout", type=int, default=orchestrator_settings.DEFAULT_DISPATCH_TIMEOUT,
