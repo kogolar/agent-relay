@@ -33,5 +33,9 @@
 | [0031](0031-workflow-budget.md) | Reserve a dollar budget across a workflow | Accepted | 2026-12-21 |
 | [0035](0035-windows-routing.md) | Windows routing and preflight | Accepted | 2026-12-21 |
 | [0036](0036-workflow-path-guards.md) | Enforce workflow step path rules | Accepted | 2026-12-21 |
-| [0037](0037-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Proposed | 2026-12-22 |
-| [0038](0038-workflow-restart.md) | Restart a workflow from verified snapshots | Accepted | 2026-12-22 |
+| [0037](0037-failure-output-in-retries.md) | Send redacted check output to a retry | Accepted | 2026-12-23 |
+| [0038](0038-failure-diagnosis.md) | Diagnose a repeated check failure before the last attempt | Accepted | 2026-12-23 |
+| [0039](0039-plan-critical-and-hard-jobs.md) | Plan critical and hard jobs before the coder starts | Accepted | 2026-12-23 |
+| [0040](0040-orchestrator-in-job-lists.md) | Show the orchestrator chat with its jobs | Accepted | 2026-12-24 |
+| [0041](0041-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Proposed | 2026-12-22 |
+| [0042](0042-workflow-restart.md) | Restart a workflow from verified snapshots | Accepted | 2026-12-22 |

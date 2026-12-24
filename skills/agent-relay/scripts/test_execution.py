@@ -619,14 +619,14 @@ class ExecutionTests(ExecutionFixture):
 
     def test_isolated_changes_and_resume(self) -> None:
         result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",
-                          "claude-opus-5-5", "--effort", "high", "--worktree", "my-job",
+                          "claude-opus-5-6", "--effort", "high", "--worktree", "my-job",
                           "--wrap-json", "--prompt", "edit")
         self.assertEqual((self.repo / "app.py").read_text(), "initial")
         self.assertEqual((Path(result["cwd"]) / "app.py").read_text(), "high")
         self.assertEqual(result["dirty_files"], [" M app.py"])
         resume = self.cli("resume", "local", "--provider", "claude", "--prompt", "continue", "--dry-run")
         self.assertEqual((resume["model"], resume["effort"], resume["cwd"]),
-                         ("claude-opus-5-5", "high", result["cwd"]))
+                         ("claude-opus-5-6", "high", result["cwd"]))
         self.cli("resume", "unknown", "--provider", "claude", "--prompt", "go", "--dry-run", expected=2)
 
     def test_timeout_help_describes_defaults_and_scope(self) -> None:
@@ -702,7 +702,7 @@ class ExecutionTests(ExecutionFixture):
         self.assertIsNone(result["handoff_file"])
         (self.repo / "app.py").write_text("another edit")
         self.assertIsNotNone(baseline)
-        diag = oj.extract_run_diagnostics(None, provider="claude", model="claude-opus-5-5", effort="high",
+        diag = oj.extract_run_diagnostics(None, provider="claude", model="claude-opus-5-6", effort="high",
                                           ok=False, cwd=self.repo, baseline=baseline, original_prompt="edit",
                                           stderr="Rate limit exceeded, try again in 15 minutes")
         self.assertEqual(diag["recommended_action"], "handoff_fallback")
@@ -804,9 +804,9 @@ class ExecutionTests(ExecutionFixture):
         args = ["dispatch", "--allow-provider", "claude", "--task-type", "coding",
                 "--prompt", "edit", "--dry-run", "--verify-json", '["true"]']
         self.cli(*args, "--model", "gpt-6.2-sol", expected=2)
-        self.cli(*args, "--model", "claude-opus-5-5", "--effort", "max", expected=2)
-        result = self.cli(*args, "--model", "claude-opus-5-5", "--effort", "high")
-        self.assertEqual(result["plan"], [["claude", "claude-opus-5-5", "high"]])
+        self.cli(*args, "--model", "claude-opus-5-6", "--effort", "max", expected=2)
+        result = self.cli(*args, "--model", "claude-opus-5-6", "--effort", "high")
+        self.assertEqual(result["plan"], [["claude", "claude-opus-5-6", "high"]])
         routed = self.cli(*args, "--allow-provider", "codex", "--max-attempts", "3")
         self.assertEqual(routed["plan"][-1], ["codex", "gpt-6.3-astra", "high"])
 
@@ -825,7 +825,7 @@ class ExecutionTests(ExecutionFixture):
     def test_partial_worktree_handoff_and_recovery(self) -> None:
         (self.repo / "app.py").write_text("unrelated")
         result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",
-                          "claude-opus-5-5", "--effort", "high", "--worktree", "interrupted",
+                          "claude-opus-5-6", "--effort", "high", "--worktree", "interrupted",
                           "--wrap-json", "--prompt", "partial", expected=1)
         self.assertEqual(result["recommended_action"], "wait_and_resume")
         packet = json.loads(Path(result["handoff_file"]).read_text())
@@ -839,7 +839,7 @@ class ExecutionTests(ExecutionFixture):
         oj.clear_cooldowns("claude")
         resume = self.cli("resume", "job1", "--provider", "claude", "--prompt", "finish", "--wrap-json")
         self.assertEqual((Path(packet["cwd"]) / "app.py").read_text(), "high")
-        self.assertEqual(resume["model"], "claude-opus-5-5")
+        self.assertEqual(resume["model"], "claude-opus-5-6")
 
     def test_economy_defaults_stop_after_one_real_failure(self) -> None:
         result = self.cli("dispatch", "--allow-provider", "claude", "--task-type", "coding",
@@ -898,7 +898,7 @@ class ExecutionTests(ExecutionFixture):
         results = [
             (0, {"provider": prov, "model": model, "effort": "high", "duration_sec": 1,
                  "ok": True, "resumable": True, "session_id": "local", "cwd": str(self.repo)})
-            for prov, model in [("claude", "claude-opus-5-5"), ("codex", "gpt-6.3-astra")]
+            for prov, model in [("claude", "claude-opus-5-6"), ("codex", "gpt-6.3-astra")]
         ]
         with patch.object(oj, "execute_single_run", side_effect=results) as run:
             self.cli("dispatch", "--allow-provider", "claude", "--allow-provider", "codex",
@@ -930,7 +930,7 @@ class ExecutionTests(ExecutionFixture):
         self.assertTrue(all("stdout" not in job for job in result["jobs"]))
         self.assertEqual(metrics_report()[0]["attempts"], 2)
         entries = [(0, {"provider": "claude", "ok": True, "total_cost_usd": value, "usage": None,
-                        "model": "claude-sonnet-5-5", "effort": "medium", "duration_sec": 0.1})
+                        "model": "claude-sonnet-5-6", "effort": "medium", "duration_sec": 0.1})
                    for value in (0.2, None)]
         with patch.object(oj, "execute_single_run", side_effect=entries):
             mixed = self.cli("parallel", "--jobs-json", json.dumps(jobs))
@@ -940,7 +940,7 @@ class ExecutionTests(ExecutionFixture):
     def test_invalid_provider_cost_is_unknown(self) -> None:
         for value in ("not a price", True, -1, float("inf")):
             diag = oj.extract_run_diagnostics({"total_cost_usd": value}, provider="claude",
-                                              model="claude-sonnet-5-5", effort="medium", ok=True)
+                                              model="claude-sonnet-5-6", effort="medium", ok=True)
             self.assertIsNone(diag["total_cost_usd"])
 
 

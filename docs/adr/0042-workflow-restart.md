@@ -1,4 +1,4 @@
-# ADR-0038 Restart a workflow from verified snapshots
+# ADR-0042 Restart a workflow from verified snapshots
 
 - **Date** 2026-12-22
 - **Status** Accepted. The user approved option 1 on 2026-12-22 (#40).

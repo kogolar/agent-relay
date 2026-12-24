@@ -151,26 +151,26 @@ Select **Needs review**. Open the job and check that `relay-demo.txt` contains `
 | Provider | Models |
 | --- | --- |
 | Gemini | Gemini 4 Neon, Gemini 4 Carbon, Gemini 4 Hydrogen |
-| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` |
+| Claude Code | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-fable-5-2` |
 | Codex CLI | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
 
 The table shows the starting order for `route --task-type`. Read each row from left to right. Policy, host quota, provider restrictions and local availability can change the selection. For Gemini model flags, use `gemini-4-neon`, `gemini-4-carbon` or `gemini-4-hydrogen`.
 
 | Task type | First choice | Effort | Fallback order |
 | --- | --- | --- | --- |
-| `orchestration` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.2-sol` |
-| `ui_prototype` | Gemini 4 Neon | `medium` | `claude-sonnet-5-5` → `gpt-6.1-terra` |
-| `coding` | `claude-sonnet-5-5` | `medium` | `gpt-6.2-sol` → Gemini 4 Neon |
-| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-5` → Gemini 4 Hydrogen |
+| `orchestration` | Gemini 4 Neon | `medium` | `claude-sonnet-5-6` → `gpt-6.2-sol` |
+| `ui_prototype` | Gemini 4 Neon | `medium` | `claude-sonnet-5-6` → `gpt-6.1-terra` |
+| `coding` | `claude-sonnet-5-6` | `medium` | `gpt-6.2-sol` → Gemini 4 Neon |
+| `tests_fast` | `gpt-6.2-sol` | `medium` | `claude-sonnet-5-6` → Gemini 4 Hydrogen |
 | `scan_triage` | `claude-haiku-5-5` | `medium` | `gpt-6-luna` → Gemini 4 Hydrogen |
-| `visual_budget` | `gpt-6.1-terra` | `medium` | Gemini 4 Neon → `claude-sonnet-5-5` |
-| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
-| `architecture_refactor` | `claude-opus-5-5` | `high` | `gpt-6.3-astra` → Gemini 4 Carbon |
-| `long_context` | Gemini 4 Neon | `medium` | `gpt-6.2-sol` → `claude-sonnet-5-5` |
-| `security_review` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
-| `security_long_context` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-5` |
-| `review` | `gpt-6.3-astra` | `high` | `claude-opus-5-5` → Gemini 4 Carbon |
-| `extreme_debug` | `claude-fable-5-2` | `high` | `gpt-6.3-astra` → `claude-opus-5-5` → Gemini 4 Carbon |
+| `visual_budget` | `gpt-6.1-terra` | `medium` | Gemini 4 Neon → `claude-sonnet-5-6` |
+| `migration_terminal` | `gpt-6.3-astra` | `high` | `claude-opus-5-6` → Gemini 4 Carbon |
+| `architecture_refactor` | `claude-opus-5-6` | `high` | `gpt-6.3-astra` → Gemini 4 Carbon |
+| `long_context` | Gemini 4 Neon | `medium` | `gpt-6.2-sol` → `claude-sonnet-5-6` |
+| `security_review` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-6` |
+| `security_long_context` | Gemini 4 Carbon | `high` | `gpt-6.3-astra` → `claude-opus-5-6` |
+| `review` | `gpt-6.3-astra` | `high` | `claude-opus-5-6` → Gemini 4 Carbon |
+| `extreme_debug` | `claude-fable-5-2` | `high` | `gpt-6.3-astra` → `claude-opus-5-6` → Gemini 4 Carbon |
 
 For `review` and `security_review`, supply `--author-provider`. Relay excludes that provider from the entire row. For example, use `route --task-type review --author-provider claude` for code that Claude wrote.
 
@@ -213,7 +213,7 @@ A worker must return a valid final answer. For `dispatch`, your check must also 
 | `1` | Only a successful worker followed by this code can trigger a retry. The default is one attempt. Permit more with `--max-attempts 2` or `--max-attempts 3`. |
 | Other | Relay stops for a setup failure. If your tool returns 1 for setup errors, wrap it or keep one attempt. |
 
-Retries use the same directory. With the same provider and model, Relay reuses the session when possible. It sends a short diagnostic without loading skills again. A new session starts with the original task. See [checks and retries](skills/agent-relay/GUIDE.md#how-the-check-and-the-retries-work) and [job recovery](skills/agent-relay/GUIDE.md#recover-or-retry-a-stopped-job).
+Retries use the same directory. With the same provider and model, Relay reuses the session when possible. It sends a short diagnostic and a redacted part of the check output, without loading skills again. Redaction uses patterns and can miss a secret. If your check prints private data, use `--no-failure-output` (runner 1.14.0 or newer). With `--max-attempts 3`, `--diagnose-failures` asks a different provider for the cause before the last attempt. See [ADR-0038](docs/adr/0038-failure-diagnosis.md). A new session starts with the original task. See [checks and retries](skills/agent-relay/GUIDE.md#how-the-check-and-the-retries-work) and [job recovery](skills/agent-relay/GUIDE.md#recover-or-retry-a-stopped-job).
 
 <details>
 <summary>Context, baselines, limits and recovery</summary>
@@ -264,9 +264,9 @@ Some checks need a person. List them per step in the jobs object, and add `appro
 
 Relay never runs manual checks and never marks them as passed. The summary lists them with `"run_by_relay": false`. Before `deploy` starts, the runner waits until you run `approve-step <job ID>` or `reject-step <job ID> --reason TEXT`, or use the buttons in the live dashboard or the VS Code extension. A rejection or a timeout skips the step with `approval_rejected` or `approval_timeout`. Unlike `verify`, manual checks do not gate a step by themselves.
 
-A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. A check exit code 1 from its own check or an earlier check when `recheck_upstream` is on can start another attempt, in the same tree. Setup errors stop the step. The model stays the same by default. Use `"retry_escalation": true` in the jobs object to opt in for task-routed steps with no model pin or explicit `resume`. Runners 1.10–1.12 only retry the step’s own check on non-producers. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
+A workflow step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts (runner 1.10.0 or newer). The step needs `verify`. A check exit code 1 from its own check or an earlier check when `recheck_upstream` is on can start another attempt, in the same tree. Setup errors stop the step. The retry gets a redacted part of the check output. Set `"failure_output": false` in the jobs object to turn this off, or `"diagnose_failures": true` to get a review before attempt 3 (runner 1.14.0 or newer). Retries after an earlier check, retries of result producers and `retry_escalation` need runner 1.13.0 or newer. The model stays the same by default. Use `"retry_escalation": true` in the jobs object to opt in for task-routed steps with no model pin or explicit `resume`. Runners 1.10–1.12 only retry the step’s own check on non-producers. See [Checks between steps](skills/agent-relay/GUIDE.md#checks-between-steps) and [ADR-0026](docs/adr/0026-workflow-step-retries.md).
 
-Restart a finished workflow with `parallel --resume-from <workflow_id> --jobs-file jobs.json`. Use the original jobs specification and execution settings. Relay reuses successful steps with verified Git snapshots and starts only the remaining steps in fresh worktrees. It keeps the original pinned base. If a required commit or private `results_from` answer is unavailable, the restart stops before launch. The command needs a workflow manifest from a runner that supports restart. Use `--dry-run` to check eligibility. See [ADR-0038](docs/adr/0038-workflow-restart.md).
+Restart a finished workflow with `parallel --resume-from <workflow_id> --jobs-file jobs.json`. Use the original jobs specification and execution settings. Relay reuses successful steps with verified Git snapshots and starts only the remaining steps in fresh worktrees. It keeps the original pinned base. If a required commit or private `results_from` answer is unavailable, the restart stops before launch. The command needs a workflow manifest from a runner that supports restart. Use `--dry-run` to check eligibility. See [ADR-0042](docs/adr/0042-workflow-restart.md).
 
 Use `workflow_budget_usd` in a jobs object to limit which steps the runner starts (runner 1.11.0 or newer). Each step needs its own `max_budget_usd` reservation. Actual provider spend can exceed a reservation. See the [workflow budget rules](skills/agent-relay/GUIDE.md#checks-between-steps).
 
@@ -333,7 +333,7 @@ The [sample suite](docs/benchmark-coding.json) has five Python tasks. This previ
 
 ```sh
 python3 "$RUNNER" benchmark --task-type coding --suite docs/benchmark-coding.json \
-  --models claude-sonnet-5-5,gpt-6.2-sol --efforts medium \
+  --models claude-sonnet-5-6,gpt-6.2-sol --efforts medium \
   --allow-provider claude --allow-provider codex --host-provider codex
 ```
 

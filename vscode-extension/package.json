@@ -2,7 +2,7 @@
   "name": "relay-agents",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
   "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay makes snapshot commits only under refs/relay/workflows/ and deletes the refs at the end of the run.",
-  "version": "1.9.0",
+  "version": "1.13.0",
   "private": true,
   "publisher": "kogolar",
   "icon": "icon.png",
@@ -40,7 +40,8 @@
       { "command": "agentRelay.rejectJob", "title": "Reject Job", "category": "Relay", "icon": "$(close)" },
       { "command": "agentRelay.approveStep", "title": "Approve Workflow Step", "category": "Relay", "icon": "$(check)" },
       { "command": "agentRelay.rejectStep", "title": "Reject Workflow Step", "category": "Relay", "icon": "$(close)" },
-      { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" }
+      { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" },
+      { "command": "agentRelay.orchestratorActivity", "title": "Show Orchestrator Activity", "category": "Relay", "icon": "$(comment-discussion)" }
     ],
     "viewsContainers": {
       "activitybar": [
@@ -54,6 +55,7 @@
       "commandPalette": [
         { "command": "agentRelay.openChange", "when": "false" },
         { "command": "agentRelay.openWorktree", "when": "false" },
+        { "command": "agentRelay.orchestratorActivity", "when": "false" },
         { "command": "agentRelay.runWithSelection", "when": "editorHasSelection && resourceScheme == file" },
         { "command": "agentRelay.runForFile", "when": "resourceScheme == file" }
       ],
@@ -77,7 +79,8 @@
         { "command": "agentRelay.rejectStep", "when": "view == agentRelay.jobs && viewItem == job.active.approval", "group": "job@5" },
         { "command": "agentRelay.applyWorktree", "when": "view == agentRelay.jobs && viewItem =~ /\\.worktree$/ && viewItem =~ /^job\\./", "group": "job@6" },
         { "command": "agentRelay.openWorktree", "when": "view == agentRelay.jobs && viewItem == changedFile.worktree", "group": "file@1" },
-        { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" }
+        { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" },
+        { "command": "agentRelay.orchestratorActivity", "when": "view == agentRelay.jobs && viewItem == orchestrator", "group": "inline" }
       ],
       "editor/context": [
         { "command": "agentRelay.runWithSelection", "when": "editorHasSelection && resourceScheme == file", "group": "agentRelay@1" }
@@ -157,7 +160,7 @@
         "agentRelay.preferredModel": {
           "type": "string",
           "default": "",
-          "markdownDescription": "The model that the router tries first, for example `claude-sonnet-5-5`. The router uses it only when it passes the routing and quota checks. Leave it empty to use the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence over this setting."
+          "markdownDescription": "The model that the router tries first, for example `claude-sonnet-5-6`. The router uses it only when it passes the routing and quota checks. Leave it empty to use the dashboard **Task roles**, or the router choice. A **Pinned dispatch model** in the dashboard settings takes precedence over this setting."
         },
         "agentRelay.preferredEffort": {
           "type": "string",

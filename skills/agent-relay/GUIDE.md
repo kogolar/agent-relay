@@ -2,7 +2,7 @@
 
 This guide tells you how Relay works and how to use it. It covers the VS Code extension, the terminal runner, the dashboard, and every setting. You can read the guide on GitHub or in the **Guide** tab of the dashboard. The two copies come from the same file.
 
-This guide is for runner 1.12.0 and the VS Code extension 1.9.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.12.0", "cache_format": 1}`.
+This guide is for runner 1.16.0 and the VS Code extension 1.13.0. To see your runner version, run `python3 "$RUNNER" --version`. The runner prints JSON, for example `{"runner": "1.16.0", "cache_format": 1}`.
 
 ## Contents of this guide
 
@@ -31,7 +31,7 @@ Relay sends a coding task to an AI coding agent on your computer. It can use thr
 
 | Provider name | Agent | Models |
 | --- | --- | --- |
-| `claude` | Claude Code CLI (`claude`) | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-opus-5-5`, `claude-fable-5-2` |
+| `claude` | Claude Code CLI (`claude`) | `claude-haiku-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-6`, `claude-opus-5-5`, `claude-opus-5-6`, `claude-fable-5-2` |
 | `codex` | Codex CLI (`codex`) | `gpt-6-luna`, `gpt-6.1-terra`, `gpt-6.2-sol`, `gpt-6.3-astra` |
 | `gemini` | Gemini 4. Inside Antigravity, Gemini runs natively. Outside Antigravity, Relay uses the Antigravity CLI (`agy`). | `gemini-4-neon`, `gemini-4-carbon`, `gemini-4-hydrogen` |
 
@@ -86,7 +86,7 @@ A **dispatch** is a job that runs a worker and usually a check command. The VS C
  4. Check     Relay runs your check command.               -> status: verifying
  5a. Pass     Exit code 0. The job waits for your review.  -> awaiting_acceptance
  5b. Fail     Exit code 1. If attempts remain, Relay tries
-              again with a short failure summary.          -> retry_pending -> running
+              again with the redacted check output.        -> retry_pending -> running
  5c. Stop     Another exit code, a limit, or a provider
               problem stops the job.                       -> failed, timed_out, ...
  6. Review    You record approval or rejection.            -> completed or rejected
@@ -98,19 +98,19 @@ Each task type has an order of models. Relay tries the first model. If that mode
 
 | Task type | Use it to | Model order | Effort |
 | --- | --- | --- | --- |
-| `orchestration` | Plan the work, choose specialists, and coordinate their results. | gemini-4-neon, claude-sonnet-5-5, gpt-6.2-sol | medium |
-| `ui_prototype` | Build an early version of a screen or flow. | gemini-4-neon, claude-sonnet-5-5, gpt-6.1-terra | medium |
-| `coding` | Implement a feature or fix a bug. This is the default. | claude-sonnet-5-5, gpt-6.2-sol, gemini-4-neon | medium |
-| `tests_fast` | Run or update focused tests. | gpt-6.2-sol, claude-sonnet-5-5, gemini-4-hydrogen | medium |
+| `orchestration` | Plan the work, choose specialists, and coordinate their results. | gemini-4-neon, claude-sonnet-5-6, gpt-6.2-sol | medium |
+| `ui_prototype` | Build an early version of a screen or flow. | gemini-4-neon, claude-sonnet-5-6, gpt-6.1-terra | medium |
+| `coding` | Implement a feature or fix a bug. This is the default. | claude-sonnet-5-6, gpt-6.2-sol, gemini-4-neon | medium |
+| `tests_fast` | Run or update focused tests. | gpt-6.2-sol, claude-sonnet-5-6, gemini-4-hydrogen | medium |
 | `scan_triage` | Scan a codebase or report to find and sort issues. | claude-haiku-5-5, gpt-6-luna, gemini-4-hydrogen | medium |
-| `visual_budget` | Check screenshots, layouts, or small visual changes at a lower cost. | gpt-6.1-terra, gemini-4-neon, claude-sonnet-5-5 | medium |
-| `migration_terminal` | Run migrations or tasks with many terminal commands. | gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
-| `architecture_refactor` | Change the structure of a codebase. | claude-opus-5-5, gpt-6.3-astra, gemini-4-carbon | high |
-| `long_context` | Read and analyze large files or many sources together. | gemini-4-neon, gpt-6.2-sol, claude-sonnet-5-5 | medium |
-| `security_review` | Check changes for security problems. Use a provider that did not write the changes. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-5 | high |
-| `security_long_context` | Analyze security risks across a large codebase. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-5 | high |
-| `review` | Get an independent check for defects. Use a provider that did not write the changes. | gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
-| `extreme_debug` | Find the cause of a difficult failure. | claude-fable-5-2, gpt-6.3-astra, claude-opus-5-5, gemini-4-carbon | high |
+| `visual_budget` | Check screenshots, layouts, or small visual changes at a lower cost. | gpt-6.1-terra, gemini-4-neon, claude-sonnet-5-6 | medium |
+| `migration_terminal` | Run migrations or tasks with many terminal commands. | gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
+| `architecture_refactor` | Change the structure of a codebase. | claude-opus-5-6, gpt-6.3-astra, gemini-4-carbon | high |
+| `long_context` | Read and analyze large files or many sources together. | gemini-4-neon, gpt-6.2-sol, claude-sonnet-5-6 | medium |
+| `security_review` | Check changes for security problems. Use a provider that did not write the changes. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-6 | high |
+| `security_long_context` | Analyze security risks across a large codebase. | gemini-4-carbon, gpt-6.3-astra, claude-opus-5-6 | high |
+| `review` | Get an independent check for defects. Use a provider that did not write the changes. | gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
+| `extreme_debug` | Find the cause of a difficult failure. | claude-fable-5-2, gpt-6.3-astra, claude-opus-5-6, gemini-4-carbon | high |
 
 Relay then changes the order with these rules:
 
@@ -151,13 +151,26 @@ Relay also stops the retries in these cases:
 - Two attempts fail with the same failure.
 - A token limit, a cost limit, or the total time limit is reached. Relay checks these limits between attempts. One attempt can go past a limit.
 
-On a retry, Relay reuses the same session when the provider, the model, and the folder stay the same. Then it sends only a short failure summary. A different model starts a fresh session with the original task.
+On a retry, Relay reuses the same session when the provider, the model, and the folder stay the same. Then it sends only a short failure summary and a part of the check output. A different model starts a fresh session with the original task and the same failure information.
+
+The part of the check output has at most 3000 characters. Relay first replaces values that look like secrets with `[redacted]`. This uses patterns, so it can miss a secret. If your check prints private data, turn it off with `--no-failure-output`, or with `"failure_output": false` in a jobs object. Relay does not save this text in its job records. These options need runner 1.14.0 or newer. See [ADR-0037](../../docs/adr/0037-failure-output-in-retries.md).
+
+With `--diagnose-failures`, Relay asks a different provider for the cause after two failed attempts. The reviewer cannot change files. This needs `--max-attempts 3` and two allowed providers, and it adds one paid run. In a jobs object, use `"diagnose_failures": true`. It applies to steps with `max_attempts` 3.
+
+| The reviewer says | What Relay does | What you do |
+| --- | --- | --- |
+| The code is wrong | Starts the last attempt with the diagnosis. | Wait. |
+| The check is wrong (`diagnosis_test_wrong`) | Stops the job. | Read the evidence. Correct the check, or retry if you do not agree. |
+| The task is not clear (`diagnosis_task_unclear`) | Stops the job. | Write a clearer task, then retry. |
+| The environment is the cause (`diagnosis_environment`) | Stops the job. | Correct the tool or the setup, then retry. |
+
+If no reviewer is available, the job continues without a diagnosis. If routing gives fewer than three attempts, for example because Relay protects the quota of your host provider, no review can run and Relay shows a warning. The result of the command shows the full text in `diagnosis`. The job record keeps only the verdict. The review counts against your token and dollar limits. Relay uses the estimated cost if the provider reports none, and one review can go past a limit. See [ADR-0038](../../docs/adr/0038-failure-diagnosis.md).
 
 If your test tool uses exit code 1 for setup errors, wrap the tool in a script, or use one attempt only.
 
 If no trusted check is available, select **Skip check** in VS Code. Runner 1.11.0 or newer permits one attempt without a check. A successful worker waits for your review and the job records that verification was skipped.
 
-A workflow step uses the same rules when you give it `max_attempts` in the jobs object (runner 1.10.0 or newer). A workflow step keeps its model by default. Set `"retry_escalation": true` in the jobs object to opt in to model escalation. See [Checks between steps](#checks-between-steps).
+A workflow step uses the same rules when you give it `max_attempts` in the jobs object (runner 1.10.0 or newer). A workflow step keeps its model by default. Set `"retry_escalation": true` in the jobs object to opt in to model escalation (runner 1.13.0 or newer). See [Checks between steps](#checks-between-steps).
 
 ## Install Relay
 
@@ -241,6 +254,8 @@ The view title bar has three buttons:
 | Play | **Relay: Preview and Run Job** | Starts a new job. |
 | Refresh | **Relay: Refresh Jobs** | Reads the job records again. |
 | Dashboard | **Relay: Open Dashboard** | Starts the live dashboard and opens it in your browser. |
+
+The view puts the jobs of one chat under an **Orchestrator** row. Select the button on this row to open the activity of the chat in the dashboard.
 
 ### Four ways to start a job
 
@@ -348,6 +363,8 @@ Then run it. Replace `plan` with `dispatch`. Add options as necessary:
 | Option | What it does |
 | --- | --- |
 | `--max-attempts 2` or `3` | Permits retries after a failed check. The default is 1. |
+| `--no-failure-output` | Does not send the check output to a retry. By default, a retry gets a redacted part of it. |
+| `--diagnose-failures` | Asks a different provider for the cause before the third attempt. Adds one paid run. |
 | `--skip-check --verify-json '["true"]'` | Runs one attempt without a check when you have chosen to review the result yourself. Requires runner 1.11.0 or newer. |
 | `--max-job-cost-usd 2.50` | Stops retries when the reported cost reaches the limit. |
 | `--timeout 1800` | The time limit in seconds for each worker attempt and for each check. The default is 7200, unless a saved setting overrides it. |
@@ -371,6 +388,39 @@ python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort medium \
 ```
 
 Use `resume` with a session ID to continue a session. Use `review` for a read-only review by Claude or Codex. Use `bg` to start a detached Claude background session.
+
+### Plan a critical or hard job first
+
+Relay does not plan a task before it codes. The `plan` command only previews the route. Your agent makes the plan, or it asks a read-only worker to make it.
+
+| Job | Plan first? |
+| --- | --- |
+| Critical: auth, money, security, data loss, or a data migration | Yes, and you approve the plan |
+| Hard: the cause is unclear, several designs are valid, or an earlier attempt failed | Yes |
+| Routine: the change is clear and easy to check, even if it is large | No |
+
+**Get the plan.** `--restricted` makes the worker read-only. `--role planner` shows the job as "Planner" in the dashboard and the extension. This is one more paid run.
+
+```bash
+python3 "$RUNNER" run --provider codex --model gpt-6.2-sol --effort high --restricted --role planner --compact \
+  --prompt "Plan this change. Do not edit files. Give the files, decisions, constraints, risks, acceptance checks and open questions: ..."
+```
+
+**Check the plan.** Read it, answer its open questions, and save the agreed plan in `plan.json`. You can use the fields `objective` (text) and `files`, `symbols`, `decisions`, `constraints`, `previous_attempts` and `acceptance` (lists of text). Leave out empty fields. The limit is 16,000 characters.
+
+```json
+{
+  "objective": "Expire sessions after 30 minutes without activity.",
+  "files": ["src/session.py", "tests/test_session.py"],
+  "decisions": ["Store the last activity time on the server, because a client can change its own clock."],
+  "constraints": ["Risk: existing sessions have no activity time. Treat them as active once."],
+  "acceptance": ["An idle session gives a 401 response after 30 minutes."]
+}
+```
+
+**Start the coder.** Use `dispatch` in a new session, with `--context-file plan.json` and a check. Tell it to stop and report if the code contradicts the plan. Do not resume the planner session, because it stays read-only.
+
+Do not use `approve_before` in a workflow to approve a plan. Relay does not show the result of the earlier step at that gate.
 
 ### Follow a job in the terminal
 
@@ -466,7 +516,11 @@ The four cards at the top filter the list:
 | Needs review | Finished jobs that wait for your decision. |
 | Decided | Approved or rejected jobs. |
 
-Use **Search jobs** to find a job by job ID, workflow, step, task, model, provider, status, or stop reason. Use **Status** to show one status. Use **Previous** and **Next** to change the page. `--limit` sets the number of jobs on each page.
+Jobs that one chat started are together under an **Orchestrator** row. The orchestrator is your chat in Claude Code, Codex, or Antigravity. A job has no orchestrator if you started it from the dashboard or the extension, if it has no host provider, or if it is from an older version of Relay.
+
+Select the **Orchestrator** row to see its jobs. Open **Activity** to load the latest messages and tool calls of the chat. Relay reads them from the session file of the host and does not save a copy. It does not show your own messages or the reasoning text. Select **Reload activity** to read the file again.
+
+Use **Search jobs** to find a job by job ID, workflow, step, role, task, model, provider, status, or stop reason. Use **Status** to show one status. Use **Previous** and **Next** to change the page. `--limit` sets the number of jobs on each page.
 
 Select a job to see its details on the right. The details have these sections:
 
@@ -480,7 +534,7 @@ Select a job to see its details on the right. The details have these sections:
 | Changed files | The files that the job changed, with their Git status. |
 | Activity log | Each status change, with the time, the phase, and the model. Older jobs can have only one entry. |
 | Attempts and verification | Each attempt: provider, effort, worker result, check exit code, failure, tokens, time, and cost. It also shows the baseline check, if you used `--baseline`. |
-| Work trace | Loads when you open it. The model's messages and each tool call with its input and output, from the Claude or Codex session of the last attempt. The providers hide the reasoning text, so the trace shows only the number of hidden reasoning steps. Gemini sessions cannot be read. |
+| Work trace | Loads when you open it. The model's messages and each tool call with its input and output, from the session of the last attempt. The trace shows the number of reasoning steps, but not their text. |
 | Handoff packet | Only for a job with a handoff file. Loads when you open it. The original prompt, the changed files, the diff, and the suggested fallbacks. |
 | Routing decisions | The routing policy, the risk, the complexity, the host provider and reserve, the allowed providers, the limits, the planned attempts, the candidate models, and the skipped attempts. |
 | Related records | The benchmark, the handoff file, the stdout and stderr files of `parallel --out-dir`, and the parent job. |
@@ -567,7 +621,7 @@ There is one box for each task type. Each box has **Model** and **Reasoning effo
 
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
-| Model | `--<task>-model`, for example `--coding-model` | The first model in the order of the task, for example `claude-sonnet-5-5` for `coding` | route, plan, dispatch | The model to try first for this task type. It becomes `--preferred-model`. If it fails a routing check, Relay uses the normal order. |
+| Model | `--<task>-model`, for example `--coding-model` | The first model in the order of the task, for example `claude-sonnet-5-6` for `coding` | route, plan, dispatch | The model to try first for this task type. It becomes `--preferred-model`. If it fails a routing check, Relay uses the normal order. |
 | Reasoning effort | `--<task>-effort` | The effort of the task, for example medium for `coding` | route, plan, dispatch | The effort for the preferred model of this task. |
 
 A task role does not apply when a model is pinned, or when the command gives `--preferred-model`.
@@ -576,14 +630,14 @@ A task role does not apply when a model is pinned, or when the command gives `--
 
 | Field | Option | Default | Used by | What it does |
 | --- | --- | --- | --- | --- |
-| Claude model | `--claude-model` | claude-sonnet-5-5 | run, bg, review | The model for a new Claude worker when the command gives no model. |
+| Claude model | `--claude-model` | claude-sonnet-5-6 | run, bg, review | The model for a new Claude worker when the command gives no model. |
 | Claude reasoning effort | `--claude-effort` | Medium | run, bg, review | The effort for the saved Claude model. |
 | Codex model | `--codex-model` | gpt-6.2-sol | run, review | The model for a new Codex worker when the command gives no model. |
 | Codex reasoning effort | `--codex-effort` | Medium | run, review | The effort for the saved Codex model. |
 | Gemini model | `--gemini-model` | gemini-4-neon | run | The model for a new Gemini worker when the command gives no model. |
 | Gemini reasoning effort | `--gemini-effort` | Medium | run | The effort for the saved Gemini model. |
 
-These settings apply only to `run`, `bg`, and `review`. They do not apply when you continue a session with `--resume` or `--continue`. `bg` always uses Claude. `review` uses Codex unless you give `--provider`. With empty fields, `review` uses `claude-opus-5-5` or `gpt-6.3-astra` with high effort.
+These settings apply only to `run`, `bg`, and `review`. They do not apply when you continue a session with `--resume` or `--continue`. `bg` always uses Claude. `review` uses Codex unless you give `--provider`. With empty fields, `review` uses `claude-opus-5-6` or `gpt-6.3-astra` with high effort.
 
 ### Dispatch limits
 
@@ -663,7 +717,7 @@ Some settings have the mark "User only". VS Code reads them only from your user 
 
 #### agentRelay.preferredModel
 
-- Type: text. Default: empty. Example: `claude-sonnet-5-5`.
+- Type: text. Default: empty. Example: `claude-sonnet-5-6`.
 - The model that the router tries first. The router uses it only when it passes the routing and quota checks. The model must belong to a selected provider. If the runner does not know the model, the job does not start.
 - Set: it takes precedence over the dashboard **Task roles**.
 - Empty: Relay uses the dashboard **Task roles** for the task type, or the normal model order.
@@ -792,11 +846,11 @@ Give `verify` to every step that changes files when a later step depends on it. 
 - **Version gate:** a jobs object (`{"strict_gates": ..., "recheck_upstream": ..., "jobs": [...]}`) needs runner 1.7.0 or newer. Older runners reject it with an error. Check that the `runner` field of the `--version` JSON output is 1.7.0 or newer.
 - **Manual checks:** some checks need a person, for example "open the page and see that it still shows the banner". Put them in the jobs object: `"manual_checks": {"build": ["Open /login and see the banner"]}`. Each step can have 1 to 20 one-line checks of up to 500 characters. Relay never runs these checks and never marks them as passed. The dry run, each step's record and row, and the summary list them with `"run_by_relay": false`. Do them yourself before you integrate the work. A check that a command can do belongs in `verify`, because only `verify` gates the next step.
 - **Step approval:** `"approve_before": ["deploy"]` makes the runner wait before `deploy` starts, until you approve the results of its prerequisites. The step must have `depends_on`. The step shows the status **Waits for step approval**, and the runner prints the two commands on stderr: `approve-step <job ID>` lets the step start, and `reject-step <job ID> --reason TEXT` skips it with `approval_rejected` and your reason. You can also use the **Approve step** and **Reject step** buttons in the live dashboard or the VS Code extension. The first decision wins. Without a decision, the step is skipped with `approval_timeout` after `approval_timeout_minutes` (default 60, from 1 to 1440). **Cancel** also ends the wait. The manual checks of the prerequisites show as the checklist of the approval. A waiting step uses one worker slot of `--max-workers`, but it does not hold the workspace.
-- **Retries:** a step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts. The step must have `verify`. A step whose result other steps read (`results_from`) can also retry. Its consumers get only the passing attempt’s valid result. A check exit code 1 from the step's own check (`verification_failed`) or an earlier step's check (`upstream_check_failed` with `recheck_upstream`) can start another attempt. A setup error stops the step. The note for a failed earlier check names its step and identifies the failed tests or diagnostic codes when available. By default the attempt uses the same model, and every attempt uses the same tree. Set `"retry_escalation": true` in the jobs object to use the dispatch escalation sequence for steps with `task_type` and no model pin or explicit `resume`. A different provider or model starts a fresh session. If no unused eligible route remains, the retry keeps its current route. Provider-specific options restrict escalation to the original provider and a Claude budget cap requires native cost-cap support. The runner resumes the session when it can. Then the worker gets the check note and "Correct the failure. Preserve valid edits." Else it gets the original prompt and the note. For a result producer, each attempt also gets the result schema and the instruction to give a complete result. The runner stops before another attempt on cancel, on a provider stop (`provider_stopped`), on the same output from the same check as before (`repeated_failure`), or at the step's `max_budget_usd`. Between attempts the step shows **Retry pending**. The row and the record keep all attempts in `attempts`. A `base_from` consumer starts from the snapshot of the attempt that passed. Each attempt costs like a new run. See [ADR-0026](../../docs/adr/0026-workflow-step-retries.md).
+- **Retries:** a step does not retry by default. `"max_attempts": {"build": 3}` in the jobs object gives `build` up to three attempts. The step must have `verify`. A step whose result other steps read (`results_from`) can also retry. Its consumers get only the passing attempt’s valid result. A check exit code 1 from the step's own check (`verification_failed`) or an earlier step's check (`upstream_check_failed` with `recheck_upstream`) can start another attempt. A setup error stops the step. The note for a failed earlier check names its step and identifies the failed tests or diagnostic codes when available. By default the attempt uses the same model, and every attempt uses the same tree. Set `"retry_escalation": true` in the jobs object to use the dispatch escalation sequence for steps with `task_type` and no model pin or explicit `resume`. A different provider or model starts a fresh session. If no unused eligible route remains, the retry keeps its current route. Provider-specific options restrict escalation to the original provider and a Claude budget cap requires native cost-cap support. The runner resumes the session when it can. Then the worker gets the check note, a redacted part of the check output (unless `"failure_output"` is `false` in the jobs object) and "Correct the failure. Preserve valid edits." Else it gets the original prompt and the same failure information. For a result producer, each attempt also gets the result schema and the instruction to give a complete result. The runner stops before another attempt on cancel, on a provider stop (`provider_stopped`), on the same output from the same check as before (`repeated_failure`), or at the step's `max_budget_usd`. Between attempts the step shows **Retry pending**. The row and the record keep all attempts in `attempts`. A `base_from` consumer starts from the snapshot of the attempt that passed. Each attempt costs like a new run. `"diagnose_failures": true` adds a review before attempt 3. See [ADR-0026](../../docs/adr/0026-workflow-step-retries.md).
 - **Path rules:** set `"protected_paths": {"build": ["tests/**"]}` to prevent changes to the test files and `"allowed_paths": {"build": ["src/**", "README.md"]}` to permit changes only in those paths. Each map must name existing steps and each step must have 1 to 100 patterns of up to 500 characters. Patterns are case-sensitive and use `/` from the repository root. `*`, `?` and character classes match within one component. `**` as a complete component matches zero or more components. A protected match always fails. Omit the allowed map for a step to permit other paths. Relay measures the Git-visible changes on each worker attempt, including edits, additions, deletions, both ends of a rename and commits. Existing edits that the worker leaves unchanged do not count. For a `base_from` source, Relay also checks the actual snapshot against its input commit. The check runs before verification. A violation fails the step with `path_rule_failed`; a measurement error gives `path_rule_error`. A violation does not start a retry. The rules and result appear in `path_guard` in the dry run, step record and row, and `path_guards` in the summary. Ignored untracked files and changes outside the repository are outside the scope of this check. These fields need runner 1.12.0 or newer. Earlier runners reject them. See [ADR-0036](../../docs/adr/0036-workflow-path-guards.md).
 - **Step time limits:** `timeout` in a step takes precedence over the `parallel --timeout` flag. The limit in seconds applies separately to the worker and its check on each attempt. If neither source sets a value, the worker has no time limit and each check has a limit of 7200 seconds. Earlier checks use the timeout of their own step. The runner has no total step deadline. For example, a step with `timeout: 1800` and `max_attempts: 3` can take about three hours for its workers and own checks alone. Approval waits, setup and earlier checks can add time. Set a timeout if you need a strict limit for the worker and check.
 - **Workflow budget:** set `"workflow_budget_usd": 5` in the jobs object. Give each step a positive `max_budget_usd`, for example `1.5`. The scheduler reserves this amount before it starts a step. It waits for active steps to settle if their reservations use the remaining budget. If the step still cannot reserve, it is skipped with `workflow_budget_reached`. Failed attempts also count. The runner uses reported costs or catalog estimates. If costs are unknown, it charges at least the reservation. This includes an attempted launch that gives an error before the runner can confirm that the worker started. A step skipped before an attempt costs zero. This budget controls which steps start. Actual provider spend can exceed a reservation. The summary and step details show the budget charges. This field needs runner 1.11.0 or newer. Older runners reject it. See [ADR-0031](../../docs/adr/0031-workflow-budget.md).
-- **Version gate for checks and approvals:** `manual_checks`, `approve_before` and `approval_timeout_minutes` need runner 1.9.0 or newer. `max_attempts` needs runner 1.10.0 or newer. Runners 1.10–1.12 only retry the step’s own check on non-producers. Use a runner with the retry enhancements for result producers, earlier check retries and `retry_escalation`. Older runners reject unknown jobs-object fields.
+- **Version gate for checks and approvals:** `manual_checks`, `approve_before` and `approval_timeout_minutes` need runner 1.9.0 or newer. `max_attempts` needs runner 1.10.0 or newer. Runners 1.10–1.12 only retry the step’s own check on non-producers. Retries of result producers, retries after an earlier check and `retry_escalation` need runner 1.13.0 or newer. Older runners reject unknown jobs-object fields.
 
 ### Restart a workflow
 
@@ -809,7 +863,7 @@ python3 "$RUNNER" parallel --resume-from <workflow_id> --jobs-file jobs.json
 
 Every step must use a Git worktree. Every reused step needs a verified snapshot that Git can still read. Relay rejects explicit session continuation, a changed specification, an incomplete source workflow, and a successful step without a verified snapshot. If a step that needs to run again requires a private upstream result from a reused step, the restart stops. Relay keeps those results in memory only.
 
-A restart creates a new workflow ID and job records that link to the previous run. Reused steps make no worker calls and consume no new budget. Failed and skipped steps start from the original base or their prerequisite's verified snapshot. They run their checks and wait for any configured approval again. The new run has its own workflow budget. Keep the original jobs file. A workflow from a runner without restart manifests requires a complete new run. Worktree cleanup can eventually make a snapshot unavailable. See [ADR-0038](../../docs/adr/0038-workflow-restart.md).
+A restart creates a new workflow ID and job records that link to the previous run. Reused steps make no worker calls and consume no new budget. Failed and skipped steps start from the original base or their prerequisite's verified snapshot. They run their checks and wait for any configured approval again. The new run has its own workflow budget. Keep the original jobs file. A workflow from a runner without restart manifests requires a complete new run. Worktree cleanup can eventually make a snapshot unavailable. See [ADR-0042](../../docs/adr/0042-workflow-restart.md).
 
 ### What the next step gets
 

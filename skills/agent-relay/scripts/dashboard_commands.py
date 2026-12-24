@@ -4,6 +4,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 from pathlib import Path
 import shlex
 import subprocess
@@ -12,6 +13,7 @@ import threading
 from typing import Any
 from uuid import uuid4
 
+from host_session import without_host_session
 import orchestrator_settings
 
 BROWSER_COMMANDS = {
@@ -212,6 +214,7 @@ class CommandPanel:
             child = subprocess.Popen([*self.base, *argv], stdin=subprocess.DEVNULL,
                                      stdout=subprocess.PIPE if capture else subprocess.DEVNULL,
                                      stderr=subprocess.DEVNULL, start_new_session=True,
+                                     env=without_host_session(os.environ),
                                      text=True, errors="replace")
             run = {"id": uuid4().hex, "command": command, "state": "running"}
             self.runs.insert(0, run)

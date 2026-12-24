@@ -59,13 +59,13 @@ class EffortAndCommandTests(unittest.TestCase):
             claude_bin="/usr/bin/claude",
             mode="print",
             prompt="Fix tests",
-            model="claude-sonnet-5-5",
+            model="claude-sonnet-5-6",
             effort="medium",
             output_format="json",
             lean=True,
         )
         self.assertIn("--model", cmd)
-        self.assertIn("claude-sonnet-5-5", cmd)
+        self.assertIn("claude-sonnet-5-6", cmd)
         self.assertIn("--effort", cmd)
         self.assertIn("medium", cmd)
         self.assertIn("--strict-mcp-config", cmd)
@@ -242,14 +242,14 @@ class CooldownRoutingAndHandoffTests(unittest.TestCase):
                 self.assertEqual(report["selected"]["model"], "gpt-6.2-sol")
                 self.assertEqual(report["selected"]["effort"], "medium")
 
-                # Clear cooldown -> review with author codex picks claude-opus-5-5
+                # Clear cooldown -> review with author codex picks claude-opus-5-6
                 oj.clear_cooldowns()
                 buf2 = io.StringIO()
                 with mock.patch("sys.stdout", buf2):
                     rc2 = oj.main(["route", "--task-type", "review", "--author-provider", "codex"])
                 self.assertEqual(rc2, 0)
                 report2 = json.loads(buf2.getvalue())
-                self.assertEqual(report2["selected"]["model"], "claude-opus-5-5")
+                self.assertEqual(report2["selected"]["model"], "claude-opus-5-6")
                 self.assertEqual(report2["selected"]["effort"], "high")
 
     def test_mid_task_handoff_packet_and_dry_run(self) -> None:
@@ -271,7 +271,7 @@ class CooldownRoutingAndHandoffTests(unittest.TestCase):
                 diag = oj.extract_run_diagnostics(
                     {"is_error": True, "session_id": "sess-123", "num_turns": 3, "error": "rate_limit_error"},
                     provider="claude",
-                    model="claude-sonnet-5-5",
+                    model="claude-sonnet-5-6",
                     effort="medium",
                     ok=False,
                     stderr="You've hit your usage limit. Resets in 45m.",
@@ -370,7 +370,7 @@ class ParallelPerProviderCircuitBreakerTests(unittest.TestCase):
                     return 1, {
                         "ok": False,
                         "provider": "claude",
-                        "model": "claude-sonnet-5-5",
+                        "model": "claude-sonnet-5-6",
                         "effort": "medium",
                         "returncode": 1,
                         "timed_out": False,
@@ -606,7 +606,7 @@ class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
                 self.assertEqual(rep["selected"]["execution"], "cli")
                 self.assertEqual(rep["selected"]["gemini_backend"], "agy")
 
-                # With Gemini/Antigravity on cooldown and no GEMINI_API_KEY -> falls back to claude-sonnet-5-5
+                # With Gemini/Antigravity on cooldown and no GEMINI_API_KEY -> falls back to claude-sonnet-5-6
                 future = (datetime.now(timezone.utc) + timedelta(minutes=60)).isoformat()
                 oj.record_cooldown("gemini", reason="Antigravity quota 0", reset_at=future, reset_in_minutes=60.0)
                 buf2 = io.StringIO()
@@ -614,7 +614,7 @@ class OutsideAntigravityGeminiAndGuardTests(unittest.TestCase):
                     rc2 = oj.main(["route", "--outside-antigravity", "--task-type", "ui_prototype"])
                 self.assertEqual(rc2, 0)
                 rep2 = json.loads(buf2.getvalue())
-                self.assertEqual(rep2["selected"]["model"], "claude-sonnet-5-5")
+                self.assertEqual(rep2["selected"]["model"], "claude-sonnet-5-6")
 
 
 class DispatchTimeoutDefaultTests(unittest.TestCase):

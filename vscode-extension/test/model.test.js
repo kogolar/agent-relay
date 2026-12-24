@@ -6,10 +6,10 @@ const id = 'a'.repeat(32);
 const job = (fields = {}) => ({ job_id: id, cwd: '/workspace', status: 'running', ...fields });
 
 test('accepts only plans inside the permitted providers', () => {
-    assert.ok(model.validPlan({ plan: [['claude', 'claude-sonnet-5-5', 'high']] }, ['claude']));
+    assert.ok(model.validPlan({ plan: [['claude', 'claude-sonnet-5-6', 'high']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [['codex', 'gpt-6.2-sol', 'high']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [] }, ['claude']));
-    assert.ok(!model.validPlan({ plan: [['claude', 'claude-sonnet-5-5']] }, ['claude']));
+    assert.ok(!model.validPlan({ plan: [['claude', 'claude-sonnet-5-6']] }, ['claude']));
     assert.ok(!model.validPlan({ plan: [['claude', 1, 'high']] }, ['claude']));
     assert.ok(!model.validPlan(undefined, ['claude']));
 });
@@ -43,9 +43,9 @@ test('reads renamed, deleted and untracked entries from Git porcelain', () => {
 
 test('formats activity and attempts for the log', () => {
     assert.equal(model.formatActivity({
-        status: 'retry_pending', phase: 'verification', provider: 'claude', model: 'claude-sonnet-5-5',
+        status: 'retry_pending', phase: 'verification', provider: 'claude', model: 'claude-sonnet-5-6',
         attempts: 1, at: '2026-01-01T10:00:00+00:00',
-    }), '2026-01-01 10:00:00  retry pending · verification · claude / claude-sonnet-5-5 · attempts 1');
+    }), '2026-01-01 10:00:00  retry pending · verification · claude / claude-sonnet-5-6 · attempts 1');
     assert.equal(model.formatActivity({ status: 'planned' }), 'planned');
     assert.equal(model.formatAttempt({
         model: 'gpt-6.2-sol', effort: 'high', verified: true, seconds: 61.6, cost_usd: 1.234,
@@ -71,6 +71,23 @@ test('titles start with the step id', () => {
     assert.equal(model.jobTitle(job({ step_id: 'check_API', task: 'tests_fast' })),
         'check_API · tests fast · aaaaaaaa');
     assert.equal(model.jobTitle(job({ step_id: 7, task: 'tests_fast' })), 'tests fast · aaaaaaaa');
+});
+
+test('groups the jobs of one chat and keeps other jobs single', () => {
+    const session = '11111111-2222-4333-8444-555555555555';
+    const ids = ['a', 'b', 'c', 'd'].map(letter => letter.repeat(32));
+    const chat = { host_provider: 'claude', host_session_id: session };
+    const groups = model.groupByOrchestrator([
+        job({ job_id: ids[0], ...chat }), job({ job_id: ids[1] }), job({ job_id: ids[2], ...chat }),
+        job({ job_id: ids[3], host_provider: 7, host_session_id: session }),
+    ]);
+    assert.deepEqual(groups.map(group => [group.provider, group.jobs.map(item => item.job_id)]),
+        [['claude', [ids[0], ids[2]]], ['', [ids[1]]], ['', [ids[3]]]]);
+});
+
+test('titles show the role of a job in place of its task', () => {
+    assert.equal(model.jobTitle(job({ role: 'planner', task: 'run' })), 'planner · aaaaaaaa');
+    assert.equal(model.jobTitle(job({ role: 7, task: 'run' })), 'run · aaaaaaaa');
 });
 
 test('shows the workflow facts with exact step ids and the token estimate', () => {

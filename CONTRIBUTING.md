@@ -8,7 +8,7 @@ Contributions are welcome! This project stays intentionally small, readable, and
 2. **No `low` reasoning**: Keep the reasoning floor at `medium` across all providers.
 3. **Token lean by default**: Never preload global MCP servers, plugins, or skills into worker runs without an explicit opt-in (`--full-context` or `--skill <name>`).
 4. **Native Gemini in Antigravity**: Keep Gemini routed natively inside Antigravity rather than spawning a separate `gemini` CLI subprocess.
-5. **Exact model identifiers**: Name explicit model versions (for example `claude-sonnet-5-5`, `gpt-6.2-sol`, `gemini-4-neon`) instead of ambiguous family aliases.
+5. **Exact model identifiers**: Name explicit model versions (for example `claude-sonnet-5-6`, `gpt-6.2-sol`, `gemini-4-neon`) instead of ambiguous family aliases.
 
 ## Local Setup
 

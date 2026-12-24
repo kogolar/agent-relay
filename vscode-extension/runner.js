@@ -335,7 +335,19 @@ function dispatchArgs(command, cwd, providers, verify, options = {}) {
  * @returns {import('node:child_process').ChildProcess}
  */
 function start({ python, script }, args, options) {
-    return spawn(python, [script, ...args], { cwd: os.homedir(), ...options, shell: false });
+    return spawn(python, [script, ...args], { cwd: os.homedir(), env: runnerEnv(), ...options, shell: false });
+}
+
+// The same names as SESSION_VARIABLES in host_session.py.
+const HOST_SESSION_VARIABLES = ['CLAUDE_CODE_SESSION_ID', 'CODEX_THREAD_ID',
+    'ANTIGRAVITY_ROOT_CONVERSATION_ID', 'ANTIGRAVITY_CONVERSATION_ID'];
+
+/**
+ * The user starts these jobs. An editor that a chat opened must not link them to that chat.
+ * @param {NodeJS.ProcessEnv} env
+ */
+function runnerEnv(env = process.env) {
+    return Object.fromEntries(Object.entries(env).filter(([name]) => !HOST_SESSION_VARIABLES.includes(name)));
 }
 
 /** @param {string | null} version */

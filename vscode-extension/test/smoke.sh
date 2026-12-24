@@ -87,6 +87,11 @@ record = {
 forged_id = "3" * 32
 forged = {**record, "job_id": forged_id, "step_id": "forged", "cwd": str(workspace / "forged")}
 (jobs / f"{forged_id}.json").write_text(json.dumps(forged), encoding="utf-8")
+linked_id = "4" * 32
+linked = {"version": 1, "job_id": linked_id, "task": "run", "role": "planner", "status": "completed",
+          "cwd": str(workspace), "started_at": started, "attempts": [], "host_provider": "claude",
+          "host_session_id": "11111111-2222-4333-8444-555555555555"}
+(jobs / f"{linked_id}.json").write_text(json.dumps(linked), encoding="utf-8")
 PY
 
 for phase in restricted start cancel; do

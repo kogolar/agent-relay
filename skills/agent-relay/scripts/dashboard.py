@@ -15,10 +15,14 @@ from typing import Any
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
-from dashboard_data import WORKFLOW_ID_FIELDS, fields, job_details, job_handoff, job_trace, records, upstream_checks, workflow_budget_fields
+from dashboard_data import (WORKFLOW_ID_FIELDS, fields, host_trace, job_details, job_handoff, job_trace, records,
+                            upstream_checks, workflow_budget_fields)
 import guide_page
+from host_session import host_chat_key
 from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
+
+JOB_EXTRAS = {"trace": job_trace, "handoff": job_handoff, "host-trace": host_trace}
 
 
 def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = False,
@@ -54,7 +58,8 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
             {"id": row[0], "task": row[1], "model": row[2], "effort": row[3], "status": row[4],
              "attempts": row[5], "elapsed": row[6], "reason": row[7], "provider": job.get("provider"),
              "started_at": job["started_at"], "active": job["status"] in ACTIVE,
-             **fields(job, WORKFLOW_ID_FIELDS)}
+             "host_provider": job.get("host_provider"), "host_chat": host_chat_key(job),
+             **fields(job, ("role", *WORKFLOW_ID_FIELDS))}
             for job, row in zip(jobs, rows)
         ]
         job = next((job for job in jobs if job["job_id"] == selected), None)
@@ -250,7 +255,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             is_settings = self.path == "/api/settings"
             is_command = self.path == "/api/commands" and commands is not None
             # Prompts, diffs and tool output: the browser asks for them only when the user opens a section.
-            extra = re.fullmatch(r"/api/job-extra\?job=([a-f0-9]{32})&part=(trace|handoff)", self.path)
+            extra = re.fullmatch(r"/api/job-extra\?job=([a-f0-9]{32})&part=(trace|handoff|host-trace)", self.path)
             if (self.headers.get_all("Host") != [host]
                     or self.headers.get("Origin") not in (None, f"http://{host}")
                     or ((api or extra or is_records or is_command or is_settings)
@@ -296,7 +301,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 self.respond(500, "text/plain", "Could not read this job record.")
                 return
             try:
-                body = json.dumps(job_trace(job) if part == "trace" else job_handoff(job), allow_nan=False)
+                body = json.dumps(JOB_EXTRAS[part](job), allow_nan=False)
             except (OSError, ValueError, KeyError, TypeError):
                 print(f"Dashboard could not read the {part} of a job.", file=sys.stderr)
                 self.respond(500, "text/plain", f"Could not read the {part} of this job.")

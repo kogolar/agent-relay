@@ -394,6 +394,16 @@ function buildElements(jobs) {
     });
 }
 
+function buildTree(jobs) {
+    return model.groupByOrchestrator(jobs).flatMap(group => {
+        const children = buildElements(group.jobs);
+        if (!group.provider) return children;
+        const element = { kind: 'orchestrator', id: group.id, provider: group.provider, children };
+        for (const child of children) child.parent = element;
+        return [element];
+    });
+}
+
 /** @param {{icon: string, color?: string}} appearance */
 function themeIcon({ icon, color }) {
     return new vscode.ThemeIcon(icon, color ? new vscode.ThemeColor(color) : undefined);
@@ -401,6 +411,16 @@ function themeIcon({ icon, color }) {
 
 function treeItem(element) {
     const collapsed = vscode.TreeItemCollapsibleState.Collapsed;
+    if (element.kind === 'orchestrator') {
+        const item = new vscode.TreeItem(`Orchestrator · ${element.provider}`, vscode.TreeItemCollapsibleState.Expanded);
+        const active = element.children.filter(child => ACTIVE.has(child.job.status)).length;
+        item.id = element.id;
+        item.description = `${element.children.length} job${element.children.length === 1 ? '' : 's'}${active ? ` · ${active} active` : ''}`;
+        item.tooltip = `The ${element.provider} chat that started these jobs.`;
+        item.iconPath = new vscode.ThemeIcon('comment-discussion');
+        item.contextValue = 'orchestrator';
+        return item;
+    }
     if (element.kind === 'job') {
         const { job } = element;
         const item = new vscode.TreeItem(jobTitle(job), element.children.length ? collapsed : vscode.TreeItemCollapsibleState.None);
@@ -548,7 +568,8 @@ function activate(context) {
             void show.call(vscode.window, summary, ...actions).then(async choice => {
                 if (choice === 'Show Logs') await showLogs({ job_id: job.job_id });
                 if (choice === 'Show Changes') {
-                    const element = elements.find(item => item.id === job.job_id);
+                    const element = elements.flatMap(item => item.kind === 'orchestrator' ? item.children : [item])
+                        .find(item => item.id === job.job_id);
                     if (element) await view.reveal(element, { expand: 2, focus: true, select: true });
                 }
             }).then(undefined, report);
@@ -617,7 +638,7 @@ function activate(context) {
                 lastError = error.message;
             } finally {
                 if (!disposed) {
-                    elements = buildElements(jobs);
+                    elements = buildTree(jobs);
                     changes.fire();
                     updateStatus();
                     ensureWatcher();
@@ -934,19 +955,26 @@ function activate(context) {
         async rejectStep(item) {
             await decideStep(item, 'reject-step');
         },
+        async orchestratorActivity(item) {
+            const job = item?.children?.[0]?.job;
+            if (job) await openDashboard(`orchestrator=${job.job_id}`);
+        },
         async dashboard() {
-            const runner = await runnerConfig();
-            if (!dashboard) {
-                const current = startDashboard(runner);
-                dashboard = current;
-                const reset = () => { if (dashboard === current) dashboard = undefined; };
-                current.child.once('error', reset).once('exit', reset);
-            }
-            if (!await vscode.env.openExternal(await dashboard.ready)) {
-                throw new Error('Could not open the dashboard in the browser.');
-            }
+            await openDashboard();
         },
     };
+    async function openDashboard(fragment = '') {
+        const runner = await runnerConfig();
+        if (!dashboard) {
+            const current = startDashboard(runner);
+            dashboard = current;
+            const reset = () => { if (dashboard === current) dashboard = undefined; };
+            current.child.once('error', reset).once('exit', reset);
+        }
+        if (!await vscode.env.openExternal((await dashboard.ready).with({ fragment }))) {
+            throw new Error('Could not open the dashboard in the browser.');
+        }
+    }
     async function decideJob(item, action) {
         let id = selectedJobId(item);
         if (!id) {

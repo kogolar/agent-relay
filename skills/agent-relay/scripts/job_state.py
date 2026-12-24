@@ -16,6 +16,7 @@ import time
 from typing import Any, Iterator
 from uuid import uuid4
 
+from host_session import host_session_id
 from runtime_state import RUNNER_VERSION, atomic_json, exclusive_file_lock, get_cache_dir
 
 AWAITING_STEP_APPROVAL = "awaiting_step_approval"
@@ -139,6 +140,8 @@ class Job:
         self.path = job_path(self.key)
         self.stack = ExitStack()
         self.workspace: Path | None = None
+        # A stop of the parent also stops this job. It is not a part of the record.
+        self.parent: Job | None = None
         self.start = time.monotonic()
         self.data: dict[str, Any] = {
             **metadata, "job_id": self.key, "version": 1, "attempts": [],
@@ -147,6 +150,9 @@ class Job:
             "runner_version": RUNNER_VERSION,
             "runner_path": str(Path(__file__).resolve().parent),
         }
+        session = host_session_id(metadata.get("host_provider"))
+        if session:
+            self.data["host_session_id"] = session
 
     def update(self, status: str, **fields: Any) -> None:
         self.data.update(fields, status=status, updated_at=datetime.now(timezone.utc).isoformat(),
@@ -199,7 +205,7 @@ class Job:
         limit = self.data.get("max_job_seconds")
         if limit and time.monotonic() - self.start >= limit:
             return "job_timeout"
-        return None
+        return self.parent.stop_reason() if self.parent else None
 
 
 def terminate_group(process: subprocess.Popen[str]) -> None:

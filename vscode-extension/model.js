@@ -20,13 +20,13 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  * @typedef {{ provider?: string, model?: string, effort?: string, verified?: boolean, verification_skipped?: boolean, check_exit?: number | null,
  *   seconds?: number, cost_usd?: number | null, input_tokens?: number | null, output_tokens?: number | null,
  *   failure?: string | null }} Attempt
- * @typedef {{ job_id: string, cwd: string, status: string, task?: string, model?: string, effort?: string,
+ * @typedef {{ job_id: string, cwd: string, status: string, task?: string, role?: unknown, model?: string, effort?: string,
  *   verified?: boolean, verification_skipped?: boolean, stop_reason?: string | null, attempts?: Attempt[], activity?: Activity[],
  *   changed_files?: unknown[], started_at?: string, workflow_id?: string, step_id?: string,
  *   depends_on?: string[], results_from?: string[], origin_cwd?: string,
  *   blocked_by?: string[], result_status?: string | null, upstream_sources?: string[],
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
- *   input_commit?: string, snapshot_commit?: string, upstream_checks?: unknown, manual_checks?: unknown,
+ *   input_commit?: string, snapshot_commit?: string, host_provider?: unknown, host_session_id?: unknown, upstream_checks?: unknown, manual_checks?: unknown,
  *   approval?: unknown, workflow_budget_usd?: number, workflow_budget_reservation_usd?: number,
  *   workflow_budget_charge_usd?: number }} Job
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
@@ -49,7 +49,24 @@ function label(value) {
 /** @param {Job} job */
 function jobTitle(job) {
     const step = typeof job.step_id === 'string' ? job.step_id : '';
-    return [step, label(job.task) || 'Job', job.job_id.slice(0, 8)].filter(Boolean).join(' · ');
+    return [step, label(job.role) || label(job.task) || 'Job', job.job_id.slice(0, 8)].filter(Boolean).join(' · ');
+}
+
+/**
+ * Keep the jobs of one chat together, at the place of its first job in the list.
+ * @param {Job[]} jobs
+ * @returns {{ id: string, provider: string, jobs: Job[] }[]} An empty provider means a job without a chat.
+ */
+function groupByOrchestrator(jobs) {
+    const groups = new Map();
+    for (const job of jobs) {
+        const provider = typeof job.host_provider === 'string' && PROVIDERS.includes(job.host_provider) &&
+            typeof job.host_session_id === 'string' && job.host_session_id ? job.host_provider : '';
+        const id = provider ? `orchestrator/${provider}/${job.host_session_id}` : job.job_id;
+        if (!groups.has(id)) groups.set(id, { id, provider, jobs: [] });
+        groups.get(id).jobs.push(job);
+    }
+    return [...groups.values()];
 }
 
 /** @param {{origin_cwd?: string, cwd?: string}} job @returns {string | undefined} */
@@ -474,6 +491,6 @@ function taskTypeItems(catalog, current) {
 module.exports = {
     ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
     changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
-    formatAttempt, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
+    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
     statusIcon, suggestVerifiers, taskTypeItems, validJob, validPlan, verification, workflowFacts,
 };

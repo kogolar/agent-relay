@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.13.0
+
+- The extension includes runner 1.16.0.
+- The **Relay Jobs** view puts the jobs of one chat under an **Orchestrator** row. The orchestrator is your chat in Claude Code, Codex or Antigravity. Only new jobs have this link.
+- A button on the **Orchestrator** row opens the latest activity of the chat in the dashboard. The dashboard reads it from the session file of the host and does not save a copy.
+- Planner jobs now have the name "planner" in place of "run". `run` and `resume` accept `--role planner`.
+- The dashboard now shows the work trace of Gemini (Antigravity) jobs.
+
+## 1.12.0
+
+- The extension includes runner 1.15.0.
+- Claude Opus 5.6 and Claude Sonnet 5.6 are available. They replace the 5.5 models in all default routes. You can still select Opus 5.5 and Sonnet 5.5 by name.
+- The cost estimate for Claude Opus 5.5 now uses the correct price. The earlier estimate was two times too high.
+
+## 1.11.1
+
+- The extension includes runner 1.14.1.
+- The user guide in the dashboard has a new part, "Plan a critical or hard job first". It shows how to get a read-only plan and give it to the coder. The runner works as before.
+
+## 1.11.0
+
+- The extension includes runner 1.14.0.
+- A retry gets a redacted part of the failed check output. This is on by default. To turn it off, use `--no-failure-output` on the command line, or `"failure_output": false` in the jobs object.
+- On the command line, `--diagnose-failures` asks a different provider for the cause before the third attempt. In the jobs object, use `"diagnose_failures": true`. It is off by default.
+
+## 1.10.0
+
+- The extension includes runner 1.13.0.
+- A workflow step can retry after an earlier step's check fails when `recheck_upstream` is on.
+- A step whose result other steps read (`results_from` source) can retry.
+- Set `retry_escalation` in the jobs object to opt in to model escalation for retries.
+
 ## 1.9.0
 
 - The extension includes runner 1.12.0.

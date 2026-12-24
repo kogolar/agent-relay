@@ -94,12 +94,12 @@ test('adds job options as runner flags before the prompt', () => {
         '--prompt', '-',
     ]);
     const args = dispatchArgs('dispatch', '/w', ['claude', 'gemini'], ['make'], {
-        taskType: 'review', maxAttempts: 1, maxCostUsd: 2.5, preferredModel: 'claude-opus-5-5', preferredEffort: 'max',
+        taskType: 'review', maxAttempts: 1, maxCostUsd: 2.5, preferredModel: 'claude-opus-5-6', preferredEffort: 'max',
     });
     assert.deepEqual(args, [
         'dispatch', '--task-type', 'review', '--cwd', '/w', '--allow-provider', 'claude', '--allow-provider', 'gemini',
         '--verify-json', '["make"]', '--max-attempts', '1', '--max-job-cost-usd', '2.5',
-        '--preferred-model', 'claude-opus-5-5', '--preferred-effort', 'max', '--prompt', '-',
+        '--preferred-model', 'claude-opus-5-6', '--preferred-effort', 'max', '--prompt', '-',
     ]);
     assert.ok(!dispatchArgs('plan', '/w', ['claude'], ['make'], { preferredEffort: 'max' }).includes('--preferred-effort'));
 });
