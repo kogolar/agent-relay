@@ -1,0 +1,28 @@
+/* Gives the shared usage charts the colors of the VS Code theme. */
+body{
+ --u-ink:var(--vscode-foreground);--u-muted:var(--vscode-descriptionForeground);
+ --u-line:var(--vscode-widget-border,color-mix(in srgb,var(--vscode-foreground) 16%,transparent));
+ --u-line-strong:var(--vscode-widget-border,color-mix(in srgb,var(--vscode-foreground) 30%,transparent));
+ --u-surface:var(--vscode-editorWidget-background,var(--vscode-editor-background));
+ --u-sunken:color-mix(in srgb,var(--vscode-foreground) 6%,transparent);--u-accent:var(--vscode-textLink-foreground);
+ margin:0;padding:1rem 1.25rem;font:var(--vscode-font-size)/1.5 var(--vscode-font-family);color:var(--vscode-foreground)
+}
+body[data-mode="brief"]{padding:.5rem .75rem;--u-surface:color-mix(in srgb,var(--vscode-foreground) 5%,transparent)}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+h2{font-size:1.08em;font-weight:600}
+button,select{font:inherit;color:inherit}
+button{cursor:pointer;padding:.35rem .7rem;border:1px solid var(--vscode-button-border,transparent);border-radius:4px;
+ background:var(--vscode-button-secondaryBackground);color:var(--vscode-button-secondaryForeground)}
+button:hover:not(:disabled){background:var(--vscode-button-secondaryHoverBackground)}
+button:disabled{opacity:.5;cursor:default}
+button.u-primary{background:var(--vscode-button-background);color:var(--vscode-button-foreground)}
+button.u-primary:hover{background:var(--vscode-button-hoverBackground)}
+.u .u-link{color:var(--vscode-textLink-foreground);background:none}
+.u-segmented button:hover:not(:disabled){background:var(--vscode-toolbar-hoverBackground)}
+select{border:1px solid var(--vscode-dropdown-border);border-radius:4px;background:var(--vscode-dropdown-background);color:var(--vscode-dropdown-foreground)}
+:focus-visible{outline:1px solid var(--vscode-focusBorder);outline-offset:1px}
+.u .u-tip{background:var(--vscode-editorHoverWidget-background);border-color:var(--vscode-editorHoverWidget-border);color:var(--vscode-editorHoverWidget-foreground)}
+/* The part of a heat map cell needs an opaque base. */
+.u-matrix td,.u-hour-cell{background:color-mix(in srgb,var(--u-gemini) var(--u-shade,0%),var(--vscode-editor-background))}
+#message{color:var(--vscode-descriptionForeground)}

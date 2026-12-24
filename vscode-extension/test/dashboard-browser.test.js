@@ -21,6 +21,10 @@ from dashboard import live_server
 from job_state import Job
 workflow = 'a' * 32
 base, input_commit, snapshot = ${JSON.stringify(commits)}
+waiting = Job(task='docs', provider='codex', model='gpt-6.3-astra', cwd='/none/shop')
+waiting.update('awaiting_acceptance', attempts=[{
+    'provider': 'codex', 'model': 'gpt-6.3-astra', 'effort': 'low', 'cost_usd': None, 'input_tokens': 1000000,
+    'cache_read_tokens': 900000, 'output_tokens': 10000, 'seconds': 60, 'verification_expected': True, 'verified': True}])
 producer = Job(task='coding', workflow_id=workflow, step_id='Build<A>')
 producer.update('completed')
 consumer = Job(task='coding', workflow_id=workflow, step_id='Use<A>',
@@ -47,7 +51,8 @@ transcript.write_text(json.dumps({'type': 'assistant', 'message': {'content': [
 with live_server(10, dict) as server:
     print(json.dumps({'port': server.server_port, 'producer': producer.key,
                       'consumer': consumer.key, 'skipped': skipped.key, 'rejected': rejected.key,
-                      'planner': planner.key, 'coder': coder.key}), flush=True)
+                      'planner': planner.key, 'coder': coder.key,
+                      'waiting': waiting.key}), flush=True)
     server.serve_forever()
 `;
 
@@ -161,5 +166,36 @@ test('groups jobs under their orchestrator and loads its activity on request', {
     await page.goto('about:blank');
     await page.goto(`http://127.0.0.1:${jobs.port}/#orchestrator%3D${jobs.planner}`);
     await page.locator('#detail').getByRole('heading', { name: 'Orchestrator · Claude' }).waitFor({ state: 'visible' });
+    assert.deepEqual(errors, []);
+});
+
+test('the Usage tab shows cost and tokens, filters them, and lists open decisions', { timeout: 45000 }, async t => {
+    const jobs = await startDashboard(t);
+    const browser = await chromium.launch({
+        ...(process.env.RELAY_TEST_BROWSER_CHANNEL ? { channel: process.env.RELAY_TEST_BROWSER_CHANNEL } : {}),
+    });
+    t.after(() => browser.close());
+    const page = await browser.newPage();
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('console', message => { if (message.type() === 'error') errors.push(message.text()); });
+    await page.goto(`http://127.0.0.1:${jobs.port}/#usage`);
+    const usage = page.locator('#usage-report');
+    // 0.1M new input at $8, 0.9M cached input at $0.40 and 0.01M output at $40.
+    await usage.getByText('$1.56').first().waitFor({ state: 'visible' });
+    for (const title of ['Where the money goes', 'Token mix', 'Which model does which task', 'Most expensive jobs']) {
+        await usage.getByRole('heading', { name: title }).waitFor({ state: 'visible' });
+    }
+    const filtered = page.waitForResponse(response => response.url().includes('/api/usage') && response.url().includes('task=review'));
+    await usage.locator('select').filter({ has: page.locator('option[value="review"]') }).selectOption('review');
+    assert.equal((await filtered).status(), 200);
+    await usage.getByRole('button', { name: 'Clear filters' }).click();
+    await usage.getByText('$1.56').first().waitFor({ state: 'visible' });
+
+    await page.goto('about:blank');
+    await page.goto(`http://127.0.0.1:${jobs.port}/`);
+    await page.locator('[data-group="review"]').click();
+    await page.locator('#job-rows').getByRole('button', { name: /Docs/ }).click();
+    await detailFor(page, jobs.waiting);
     assert.deepEqual(errors, []);
 });

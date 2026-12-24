@@ -28,7 +28,9 @@ const EDITOR_PROMPT_LIMIT = 100_000;
  *   upstream_chars?: number, upstream_estimated_tokens?: number, base_from?: string, base_commit?: string,
  *   input_commit?: string, snapshot_commit?: string, host_provider?: unknown, host_session_id?: unknown, upstream_checks?: unknown, manual_checks?: unknown,
  *   approval?: unknown, workflow_budget_usd?: number, workflow_budget_reservation_usd?: number,
- *   workflow_budget_charge_usd?: number }} Job
+ *   workflow_budget_charge_usd?: number, updated_at?: string, attention?: any, totals?: any }} Job
+ * @typedef {{ kind: 'approve_step' | 'review' | 'recover', order: number, since: string, expires_at?: string, waiting_steps?: string[] }} Attention
+ * @typedef {{ days?: string, provider?: string, task?: string, project?: string, host?: string }} UsageQuery
  * @typedef {{ taskType: string, maxAttempts?: number, maxCostUsd?: number, attemptTimeoutMinutes?: number,
  *   preferredModel?: string,
  *   preferredEffort?: string, hostProvider?: string, hostReservePercent?: number,
@@ -231,6 +233,12 @@ function changeEntries(job) {
     const files = Array.isArray(job.changed_files) ? job.changed_files : [];
     return files.filter(/** @returns {file is string} */ file => typeof file === 'string' && CHANGE_ENTRY.test(file))
         .map(entry => ({ entry, file: changePath(entry), code: entry.slice(0, 2).trim() }));
+}
+
+/** @param {Job} job */
+function changeCountText(job) {
+    const count = changeEntries(job).length;
+    return `${count} changed file${count === 1 ? '' : 's'}`;
 }
 
 /** @param {string | undefined} at */
@@ -473,6 +481,124 @@ function describeOptions(options) {
     ];
 }
 
+const USAGE_FILTERS = /** @type {const} */ (['provider', 'task', 'project', 'host']);
+const FILTER_LIMIT = 1024;
+
+/** @param {unknown} value @returns {value is number} */
+function isAmount(value) {
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+}
+
+/** @param {number} value */
+function money(value) {
+    return value > 0 && value < 0.01 ? '<$0.01' : `$${value.toFixed(2)}`;
+}
+
+/** @param {number} seconds */
+function duration(seconds) {
+    if (seconds < 90) return `${Math.round(seconds)} s`;
+    return seconds < 5400 ? `${Math.round(seconds / 60)} min` : `${(seconds / 3600).toFixed(1)} h`;
+}
+
+/** The cost and the worker time of a job. The runner adds them up. @param {Job} job */
+function totalsText(job) {
+    const { cost_usd: cost, seconds, tokens: count } = job.totals ?? {};
+    return {
+        short: [isAmount(cost) ? money(cost) : '', isAmount(seconds) && seconds > 0 ? duration(seconds) : ''].filter(Boolean).join(' · '),
+        tokens: isAmount(count) && count > 0 ? `${tokens(count)} tokens` : '',
+    };
+}
+
+/** @param {any} value @returns {value is Attention} */
+function validAttention(value) {
+    return Boolean(value) && ['approve_step', 'review', 'recover'].includes(value.kind) && Number.isInteger(value.order);
+}
+
+/** The jobs that need a decision, in the order of the runner. @param {Job[]} jobs */
+function attentionJobs(jobs) {
+    return jobs.filter(job => validAttention(job.attention)).sort((left, right) => left.attention.order - right.attention.order);
+}
+
+/** @param {Attention} attention @param {Date} now */
+function attentionText(attention, now) {
+    const minutes = attention.expires_at ? Math.round((new Date(attention.expires_at).getTime() - now.getTime()) / 60_000) : NaN;
+    const waiting = Array.isArray(attention.waiting_steps) ? attention.waiting_steps.length : 0;
+    return [
+        { approve_step: 'approve or reject', review: 'review', recover: 'recover or leave' }[attention.kind],
+        Number.isNaN(minutes) ? '' : minutes < 1 ? 'the wait ends now' : `${minutes < 120 ? `${minutes} min` : `${Math.round(minutes / 60)} h`} left`,
+        waiting ? `${waiting} step${waiting === 1 ? '' : 's'} wait${waiting === 1 ? 's' : ''}` : '',
+    ].filter(Boolean).join(' · ');
+}
+
+/**
+ * What earlier jobs with this model cost. The runner gives no number for a small sample.
+ * @param {any} data the plan of the runner @param {number} index
+ */
+function forecastText(data, index) {
+    const row = Array.isArray(data.forecast) ? data.forecast[index] : undefined;
+    if (!row || !['task', 'model'].includes(row.basis) || !Number.isInteger(row.jobs)) return '';
+    const cost = isAmount(row.median_cost_usd) && isAmount(row.p90_cost_usd)
+        ? `usually ${money(row.median_cost_usd)}, 90% below ${money(row.p90_cost_usd)}` : 'cost not known';
+    const time = isAmount(row.median_seconds) ? `, ${duration(row.median_seconds)}` : '';
+    return `${cost}${time} (${row.jobs} earlier ${row.basis === 'task' ? 'jobs of this type' : 'jobs with this model'})`;
+}
+
+/**
+ * Runner arguments for a usage query from a web view. The view is not trusted, so each value gets a check.
+ * @param {any} query
+ */
+function usageArgs(query) {
+    const { days = '30' } = query ?? {};
+    if (days !== 'all' && !(typeof days === 'string' && /^[1-9]\d{0,2}$/.test(days))) throw new Error('Select a valid time range.');
+    const args = ['usage', days === 'all' ? '--all' : `--days=${days}`];
+    for (const name of USAGE_FILTERS) {
+        const value = query?.[name];
+        if (value === undefined || value === '') continue;
+        if (typeof value !== 'string' || value.length > FILTER_LIMIT || value.includes('\0')) throw new Error('Select a valid filter.');
+        // One attached value, so a value that starts with "-" cannot become an option.
+        args.push(`--${name}=${value}`);
+    }
+    return args;
+}
+
+/** @param {any} report */
+function validUsage(report) {
+    return isAmount(report?.today?.cost_usd) && isAmount(report?.totals?.cost_usd) && Array.isArray(report?.series?.points) &&
+        Array.isArray(report?.quota) && Array.isArray(report?.insights) && Boolean(report?.groups && report?.attention);
+}
+
+/**
+ * The status bar text. It is empty when there is nothing to show.
+ * @param {{ active: number, waiting: number, today?: number }} state
+ */
+function statusText({ active, waiting, today }) {
+    const parts = [active ? `$(loading~spin) ${active} active` : '', waiting ? `$(bell-dot) ${waiting}` : '',
+        today === undefined ? '' : `${active || waiting ? '' : '$(graph) '}${money(today)} today`].filter(Boolean);
+    return parts.length ? `Relay ${parts.join(' · ')}` : '';
+}
+
+/** @param {any} trace @param {Job} job */
+function traceDocument(trace, job) {
+    const lines = [`# ${jobTitle(job)}`, '', [label(job.status), job.model, totalsText(job).short].filter(Boolean).join(' · '), ''];
+    if (trace?.available !== true || !Array.isArray(trace.steps)) {
+        return [...lines, typeof trace?.reason === 'string' ? trace.reason : 'No activity.', ''].join('\n');
+    }
+    if (trace.truncated) lines.push(`Only the last ${trace.steps.length} steps are shown.`, '');
+    // A fence that is longer than each fence in the text, so a worker cannot end the block early.
+    const block = /** @param {string} text */ text => {
+        const longest = Math.max(2, ...[...text.matchAll(/`+/g)].map(match => match[0].length));
+        return ['`'.repeat(longest + 1), text, '`'.repeat(longest + 1), ''];
+    };
+    for (const step of trace.steps) {
+        if (step?.kind === 'message') lines.push('## Message', '', ...block(String(step.text ?? '')));
+        else if (step) {
+            lines.push(`## ${label(step.name) || 'Tool'}${step.error ? ' (error)' : ''}`, '', ...block(String(step.input ?? '')));
+            if (typeof step.output === 'string') lines.push(...block(step.output || '(no output)'));
+        }
+    }
+    return lines.join('\n');
+}
+
 /**
  * Quick-pick items for the task types. The current type comes first because a single-select quick pick
  * highlights the first item, so Enter keeps the current type.
@@ -489,8 +615,9 @@ function taskTypeItems(catalog, current) {
 }
 
 module.exports = {
-    ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT,
-    changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, formatActivity,
-    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, normalizeOptions, passed, planHost, pollDelay,
-    statusIcon, suggestVerifiers, taskTypeItems, validJob, validPlan, verification, workflowFacts,
+    ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT, attentionJobs, attentionText,
+    changeCountText, changeEntries, changePath, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
+    formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, pollDelay,
+    statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validUsage,
+    verification, workflowFacts,
 };

@@ -9,15 +9,18 @@ const { randomUUID } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
     inWorkspace, dispatchArgs, follow, jobsDirectory, locateRunner, OUTSIDE_WORKSPACE, parseVerifier, relayWorktree,
-    resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures,
+    resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsUsage,
 } = require('./runner');
 const model = require('./model');
+const { createUsage } = require('./usage');
 
 const { ACTIVE, AWAITING_STEP_APPROVAL, JOB_ID, jobTitle, label, verification } = model;
 const SETTINGS = 'agentRelay';
 const PROVIDER_LABELS = { claude: 'Claude', codex: 'Codex', gemini: 'Gemini' };
 const VERIFIER_FILES = ['package.json', 'Makefile', 'pubspec.yaml'];
 const READ_LIMIT = 1024 * 1024;
+// Older results are most probably in a commit already, so a mark in the Explorer would only distract.
+const DECORATION_AGE = 24 * 60 * 60 * 1000;
 
 async function workspacePaths() {
     const folders = (vscode.workspace.workspaceFolders ?? []).filter(folder => folder.uri.scheme === 'file');
@@ -425,10 +428,14 @@ function treeItem(element) {
         const { job } = element;
         const item = new vscode.TreeItem(jobTitle(job), element.children.length ? collapsed : vscode.TreeItemCollapsibleState.None);
         item.id = element.id;
-        item.description = label(job.status);
+        const totals = model.totalsText(job);
+        // The icon shows the status, so a narrow side bar can cut the status text and not the cost.
+        item.description = [totals.short, element.attention ? model.attentionText(job.attention, new Date()) : label(job.status),
+            element.attention ? job.model : ''].filter(Boolean).join(' · ');
         item.tooltip = [
             `${label(job.status)} · ${verification(job)}`,
             [job.model, job.effort].filter(Boolean).join(' · '),
+            [totals.short, totals.tokens].filter(Boolean).join(' · '),
             job.status === 'skipped' ? '' : label(job.stop_reason),
             ...model.workflowFacts(job),
             job.cwd,
@@ -439,6 +446,9 @@ function treeItem(element) {
             : ACTIVE.has(job.status) ? 'job.active' : job.status === 'awaiting_acceptance' ? 'job.awaiting' : 'job.finished';
         if (isWorktreeJob(job) && job.base_commit && ['awaiting_acceptance', 'completed'].includes(job.status)) {
             item.contextValue += '.worktree';
+        }
+        if (element.attention) {
+            item.command = { command: `${SETTINGS}.details`, title: 'Show Job Details', arguments: [element] };
         }
         return item;
     }
@@ -483,9 +493,29 @@ function activate(context) {
     }), vscode.workspace.onDidCloseTextDocument(document => {
         if (document.uri.scheme === 'relay-worktree') diffDocuments.delete(document.uri.toString());
     }));
+    /** The worker activity documents: address to text and job. @type {Map<string, {text: string, id: string}>} */
+    const traces = new Map();
+    const traceChanges = new vscode.EventEmitter();
+    context.subscriptions.push(traceChanges, vscode.workspace.registerTextDocumentContentProvider('relay-activity', {
+        onDidChange: traceChanges.event,
+        provideTextDocumentContent: uri => traces.get(uri.toString())?.text ?? '',
+    }), vscode.workspace.onDidCloseTextDocument(document => {
+        if (document.uri.scheme === 'relay-activity') traces.delete(document.uri.toString());
+    }));
+    /** Files that a job changed and that wait for a review. @type {Map<string, string>} */
+    let decorated = new Map();
+    let decorationKey = '';
+    const decorationChanges = new vscode.EventEmitter();
+    context.subscriptions.push(decorationChanges, vscode.window.registerFileDecorationProvider({
+        onDidChangeFileDecorations: decorationChanges.event,
+        provideFileDecoration(uri) {
+            const title = uri.scheme === 'file' && decorated.get(uri.fsPath);
+            return title ? new vscode.FileDecoration('R', `Relay: ${title} changed this file and waits for your review`,
+                new vscode.ThemeColor('charts.yellow')) : undefined;
+        },
+    }));
     const followers = new Map();
     const status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Left, 50);
-    status.command = `${SETTINGS}.jobs.focus`;
     let jobs = [];
     let elements = [];
     let statuses;
@@ -499,7 +529,19 @@ function activate(context) {
     let lastError;
     let dashboard;
     let disposed = false;
+    /** @type {any} */
+    let usageReport;
 
+    const attentionChanges = new vscode.EventEmitter();
+    /** @type {{kind: 'job', id: string, job: any, attention: true, children: any[]}[]} */
+    let attentionElements = [];
+    const attentionView = vscode.window.createTreeView(`${SETTINGS}.attention`, {
+        treeDataProvider: {
+            onDidChangeTreeData: attentionChanges.event,
+            getChildren: element => element ? [] : attentionElements,
+            getTreeItem: treeItem,
+        },
+    });
     const view = vscode.window.createTreeView(`${SETTINGS}.jobs`, {
         treeDataProvider: {
             onDidChangeTreeData: changes.event,
@@ -547,25 +589,125 @@ function activate(context) {
 
     function updateStatus() {
         const active = jobs.filter(job => ACTIVE.has(job.status)).length;
-        if (!active) {
+        const waiting = attentionElements.length;
+        const text = model.statusText({ active, waiting, today: usageReport?.today.cost_usd });
+        if (!text || !vscode.workspace.getConfiguration(SETTINGS).get('showStatusBar', true)) {
             status.hide();
             return;
         }
-        status.text = `$(loading~spin) ${active} Relay job${active === 1 ? '' : 's'}`;
-        status.tooltip = 'Show Relay jobs';
+        status.text = text;
+        status.tooltip = [
+            `${active} active and ${waiting} waiting in this workspace`,
+            ...(usageReport ? [`All projects: ${model.money(usageReport.today.cost_usd)} today, ` +
+                `${model.money(usageReport.totals.cost_usd)} in ${usageReport.days} days`] : []),
+        ].join('\n');
+        status.command = waiting ? `${SETTINGS}.attention.focus` : active ? `${SETTINGS}.jobs.focus` : `${SETTINGS}.usage`;
         status.show();
     }
+
+    function updateAttention() {
+        attentionElements = model.attentionJobs(jobs).map(job => ({ kind: 'job', id: `attention/${job.job_id}`, job, attention: true, children: [] }));
+        attentionView.badge = attentionElements.length
+            ? { value: attentionElements.length, tooltip: `${attentionElements.length} Relay jobs need your decision` } : undefined;
+        attentionChanges.fire();
+    }
+
+    /** Warn once for each day when the spend of all projects passes the limit of the user. */
+    async function checkSpend() {
+        const limit = vscode.workspace.getConfiguration(SETTINGS).get('dailySpendAlertUsd');
+        const today = usageReport?.today.cost_usd;
+        if (typeof limit !== 'number' || !(limit > 0) || !(today >= limit)) return;
+        const mark = `${usageReport.to}/${limit}`;
+        if (context.globalState.get('spendAlert') === mark) return;
+        await context.globalState.update('spendAlert', mark);
+        const choice = await vscode.window.showWarningMessage(
+            `Relay jobs cost ${model.money(today)} today. Your alert is set to ${model.money(limit)}. Relay does not stop jobs at this limit.`, 'Show Usage');
+        if (choice) await usage.open();
+    }
+
+    async function updateDecorations(roots) {
+        const recent = !vscode.workspace.getConfiguration(SETTINGS).get('markChangedFiles', true) ? []
+            : jobs.filter(job => job.status === 'awaiting_acceptance' && !isWorktreeJob(job) &&
+                Date.now() - new Date(job.updated_at ?? 0).getTime() < DECORATION_AGE);
+        // Each path needs a Git call, so do the work only when the jobs changed.
+        const key = JSON.stringify([roots, recent.map(job => [job.job_id, job.updated_at])]);
+        if (key === decorationKey) return;
+        decorationKey = key;
+        const found = new Map();
+        for (const job of recent) {
+            for (const change of model.changeEntries(job)) {
+                try {
+                    const target = await resolveChangedFile(job.cwd, change.entry, roots);
+                    if (!found.has(target.path)) found.set(target.path, jobTitle(job));
+                } catch (error) {
+                    output.debug(`No mark for a file of ${jobTitle(job)}: ${error.message}`);
+                }
+            }
+        }
+        if (key !== decorationKey) return;
+        const changed = [...new Set([...found.keys(), ...decorated.keys()])].filter(file => found.get(file) !== decorated.get(file));
+        decorated = found;
+        if (changed.length) decorationChanges.fire(changed.map(file => vscode.Uri.file(file)));
+    }
+
+    async function updateTraces(runner) {
+        for (const [address, { id }] of traces) {
+            const job = jobs.find(item => item.job_id === id);
+            if (!job || !(ACTIVE.has(job.status) || statuses?.get(id) !== job.status)) continue;
+            try {
+                await readTrace(runner, job, address);
+            } catch (error) {
+                output.warn(`Could not update the activity of ${jobTitle(job)}: ${error.message}`);
+            }
+        }
+    }
+
+    async function readTrace(runner, job, address) {
+        const { code, data } = await run(runner, ['trace', job.job_id]);
+        if (code !== 0) throw new Error('The runner could not read the activity of this job.');
+        const text = model.traceDocument(data, job);
+        if (traces.get(address)?.text === text) return;
+        traces.set(address, { text, id: job.job_id });
+        traceChanges.fire(vscode.Uri.parse(address));
+    }
+
+    const usage = createUsage({
+        context, runnerConfig, report,
+        async openJob(id) {
+            if (jobs.some(job => job.job_id === id)) await commands.details({ job_id: id });
+            else await openDashboard(`job=${id}`);
+        },
+        async openJobs(ids, title) {
+            const wanted = new Set(ids);
+            const known = jobs.filter(job => wanted.has(job.job_id));
+            const other = ids.length - known.length;
+            const items = [
+                ...known.map(job => ({ label: jobTitle(job), description: [label(job.status), model.totalsText(job).short].filter(Boolean).join(' · '), id: job.job_id })),
+                ...(other ? [{ label: `$(dashboard) ${other} more in other projects`, description: 'Open the dashboard', id: '' }] : []),
+            ];
+            const choice = await vscode.window.showQuickPick(items, { title });
+            if (choice?.id) await commands.details({ job_id: choice.id });
+            else if (choice) await openDashboard('usage');
+        },
+        review: async () => { await vscode.commands.executeCommand(`${SETTINGS}.attention.focus`); },
+        changed(next) {
+            usageReport = next;
+            updateStatus();
+            checkSpend().catch(report);
+        },
+    });
 
     function announce(finished) {
         const notify = vscode.workspace.getConfiguration(SETTINGS).get('notifyOnFinish', true);
         for (const job of finished) {
-            const summary = `${jobTitle(job)}: ${label(job.status)} · ${verification(job)}`;
+            const summary = [`${jobTitle(job)}: ${label(job.status)}`, verification(job), model.totalsText(job).short].filter(Boolean).join(' · ');
             output.info(`Finished ${summary}`);
             if (!notify) continue;
             const good = job.status === 'completed' || (job.status === 'awaiting_acceptance' && model.passed(job));
-            const actions = ['Show Logs', ...(model.changeEntries(job).length ? ['Show Changes'] : [])];
+            const actions = [...(good && job.status === 'awaiting_acceptance' ? ['Accept'] : []), 'Show Logs', ...(model.changeEntries(job).length ? ['Show Changes'] : [])];
             const show = good ? vscode.window.showInformationMessage : vscode.window.showWarningMessage;
             void show.call(vscode.window, summary, ...actions).then(async choice => {
+                if (choice === 'Accept') await decideJob({ job_id: job.job_id }, 'accept');
                 if (choice === 'Show Logs') await showLogs({ job_id: job.job_id });
                 if (choice === 'Show Changes') {
                     const element = elements.flatMap(item => item.kind === 'orchestrator' ? item.children : [item])
@@ -606,7 +748,7 @@ function activate(context) {
         clearTimeout(pollTimer);
         if (disposed) return;
         const active = jobs.some(job => ACTIVE.has(job.status));
-        pollTimer = setTimeout(() => void refresh(), model.pollDelay(active, view.visible));
+        pollTimer = setTimeout(() => void refresh(), model.pollDelay(active, view.visible || attentionView.visible));
     }
 
     function refresh() {
@@ -618,9 +760,13 @@ function activate(context) {
             try {
                 const roots = await workspacePaths();
                 if (roots.length) {
-                    const { code, data } = await run(await runnerConfig(), ['jobs']);
+                    const runner = await runnerConfig();
+                    const { code, data } = await run(runner, ['jobs']);
                     if (code !== 0 || !Array.isArray(data)) throw new Error('The runner returned an invalid job list.');
                     jobs = data.filter(job => model.validJob(job) && inWorkspace(job, roots));
+                    attentionView.message = supportsUsage(runner.version) ? undefined : 'This view needs Relay runner 1.18.0 or later.';
+                    await updateTraces(runner);
+                    updateDecorations(roots).catch(report);
                     view.message = jobs.length ? undefined : 'No jobs in this workspace.';
                     const finished = model.finishedSince(statuses, jobs);
                     statuses = new Map(jobs.map(job => [job.job_id, job.status]));
@@ -640,7 +786,9 @@ function activate(context) {
                 if (!disposed) {
                     elements = buildTree(jobs);
                     changes.fire();
+                    updateAttention();
                     updateStatus();
+                    void usage.refresh();
                     ensureWatcher();
                 }
                 refreshing = undefined;
@@ -803,7 +951,10 @@ function activate(context) {
                 `Providers: ${providers.join(', ')}`,
                 ...model.describeOptions(options),
                 model.planHost(data, options),
-                ...data.plan.map(([provider, name, effort]) => `${provider} / ${name} / ${effort}`),
+                ...data.plan.map(([provider, name, effort], index) => {
+                    const forecast = model.forecastText(data, index);
+                    return `${provider} / ${name} / ${effort}${forecast ? `: ${forecast}` : ''}`;
+                }),
                 skipCheck ? 'Check: skipped. Review the result yourself.' : `Check: ${JSON.stringify(verify)}`,
                 `Task: ${preview}`,
                 'Live quota may change the model. The selected providers can receive the task and work on this folder.',
@@ -893,6 +1044,18 @@ function activate(context) {
             if (id) await showDetails(await readJob(await runnerConfig(), id), openWorktreeDiff);
         },
         logs: showLogs,
+        usage: () => usage.open(),
+        async activity(item) {
+            const id = await selectJob(jobs, item);
+            if (!id) return;
+            const runner = await runnerConfig();
+            if (!supportsUsage(runner.version)) throw new Error('Worker activity needs Relay runner 1.18.0 or later.');
+            const job = await readJob(runner, id);
+            const uri = vscode.Uri.from({ scheme: 'relay-activity', path: `/${id}/Relay ${id.slice(0, 8)}.md` });
+            await readTrace(runner, jobs.find(row => row.job_id === id) ?? job, uri.toString());
+            await vscode.window.showTextDocument(uri, { preview: true });
+        },
+        reviewJobs,
         async openChange(element) {
             await openChange(element?.job, element?.change, openWorktreeDiff);
         },
@@ -975,6 +1138,44 @@ function activate(context) {
             throw new Error('Could not open the dashboard in the browser.');
         }
     }
+    /** Accept or reject several finished jobs together. */
+    async function reviewJobs() {
+        await refresh();
+        const waiting = jobs.filter(job => job.status === 'awaiting_acceptance');
+        if (!waiting.length) {
+            await vscode.window.showInformationMessage('No job waits for acceptance.');
+            return;
+        }
+        const selected = await vscode.window.showQuickPick(waiting.map(job => ({
+            label: jobTitle(job), description: [verification(job), model.totalsText(job).short].filter(Boolean).join(' · '),
+            detail: [job.model, model.changeCountText(job)].filter(Boolean).join(' · '), job,
+        })), { canPickMany: true, title: 'Jobs that wait for your review', placeHolder: 'Select the jobs to accept or to reject', matchOnDetail: true });
+        if (!selected?.length) return;
+        const unchecked = selected.filter(item => !model.passed(item.job)).length;
+        const choice = await vscode.window.showWarningMessage(`Decide on ${selected.length} job${selected.length === 1 ? '' : 's'}?`, {
+            modal: true, detail: [unchecked ? `${unchecked} of them did not pass a local check.` : 'All of them passed their local check.',
+                'This records your decision. It does not change files.'].join('\n'),
+        }, 'Accept All', 'Reject All');
+        if (!choice) return;
+        const [action, expected] = choice === 'Accept All' ? ['accept', 'completed'] : ['reject', 'rejected'];
+        const runner = await runnerConfig();
+        const failed = [];
+        for (const { job } of selected) {
+            try {
+                await readJob(runner, job.job_id);
+                const { data } = await run(runner, [action, job.job_id]);
+                if (data?.status !== expected) throw new Error('Check the current job status.');
+            } catch (error) {
+                failed.push(jobTitle(job));
+                output.warn(`Could not ${action} ${jobTitle(job)}: ${error.message}`);
+            }
+        }
+        await refresh();
+        const done = selected.length - failed.length;
+        if (failed.length) throw new Error(`${done} of ${selected.length} decisions recorded. Not recorded: ${failed.join(', ')}.`);
+        void vscode.window.showInformationMessage(`${label(expected)}: ${done} job${done === 1 ? '' : 's'}.`);
+    }
+
     async function decideJob(item, action) {
         let id = selectedJobId(item);
         if (!id) {
@@ -1058,17 +1259,17 @@ function activate(context) {
         }));
     }
     context.subscriptions.push(
-        output, changes, view, status,
+        output, changes, view, status, attentionChanges, attentionView, usage,
         view.onDidChangeVisibility(({ visible }) => { if (visible) void refresh(); }),
+        attentionView.onDidChangeVisibility(({ visible }) => { if (visible) void refresh(); }),
         vscode.workspace.onDidChangeWorkspaceFolders(() => {
             // Jobs from a newly added folder are not new results.
             statuses = undefined;
             void refresh();
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
-            if (event.affectsConfiguration(`${SETTINGS}.runnerPath`) || event.affectsConfiguration(`${SETTINGS}.pythonPath`)) {
-                void refresh();
-            }
+            if (['runnerPath', 'pythonPath', 'showStatusBar', 'markChangedFiles', 'dailySpendAlertUsd']
+                .some(name => event.affectsConfiguration(`${SETTINGS}.${name}`))) void refresh();
         }),
         {
             dispose() {

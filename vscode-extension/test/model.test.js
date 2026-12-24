@@ -370,3 +370,68 @@ test('shows workflow budget fields and ignores bad values', () => {
     assert.deepEqual(model.workflowFacts(job({ workflow_budget_usd: '10', workflow_budget_reservation_usd: -1,
         workflow_budget_charge_usd: Infinity })), []);
 });
+
+test('orders open decisions as the runner does and ignores bad ones', () => {
+    const rows = [
+        { job_id: 'a', attention: { kind: 'review', since: '2026-05-20T10:00:00Z', order: 2 } },
+        { job_id: 'b', attention: { kind: 'approve_step', since: '2026-05-20T11:00:00Z', order: 0 } },
+        { job_id: 'c' }, { job_id: 'd', attention: { kind: 'delete_all', since: '2026-05-20T10:00:00Z', order: 1 } },
+    ];
+    assert.deepEqual(model.attentionJobs(rows).map(row => row.job_id), ['b', 'a']);
+});
+
+test('says what an open decision needs and how much time is left', () => {
+    const now = new Date('2026-05-20T10:00:00Z');
+    const text = fields => model.attentionText({ since: now.toISOString(), order: 0, ...fields }, now);
+    assert.equal(text({ kind: 'review' }), 'review');
+    assert.equal(text({ kind: 'recover' }), 'recover or leave');
+    assert.equal(text({ kind: 'approve_step', expires_at: '2026-05-20T10:45:00Z', waiting_steps: ['test'] }),
+        'approve or reject · 45 min left · 1 step waits');
+    assert.equal(text({ kind: 'approve_step', expires_at: '2026-05-20T15:00:00Z', waiting_steps: ['a', 'b'] }),
+        'approve or reject · 5 h left · 2 steps wait');
+    assert.equal(text({ kind: 'approve_step', expires_at: '2026-05-20T09:00:00Z' }), 'approve or reject · the wait ends now');
+});
+
+test('the status bar shows only what is known', () => {
+    assert.equal(model.statusText({ active: 0, waiting: 0, today: undefined }), '');
+    assert.equal(model.statusText({ active: 0, waiting: 0, today: 0 }), 'Relay $(graph) $0.00 today');
+    assert.equal(model.statusText({ active: 2, waiting: 1, today: 3.456 }), 'Relay $(loading~spin) 2 active · $(bell-dot) 1 · $3.46 today');
+    assert.equal(model.money(0.001), '<$0.01');
+});
+
+test('unknown job totals stay empty', () => {
+    assert.deepEqual(model.totalsText(job({})), { short: '', tokens: '' });
+    assert.deepEqual(model.totalsText(job({ totals: { cost_usd: null, seconds: 0, tokens: null } })), { short: '', tokens: '' });
+    assert.deepEqual(model.totalsText(job({ totals: { cost_usd: '9', seconds: NaN, tokens: -1 } })), { short: '', tokens: '' });
+    assert.match(model.totalsText(job({ totals: { cost_usd: 0.42, seconds: 75, tokens: 1200 } })).short, /^\$0\.42 · /);
+});
+
+test('counts changed files with the correct word', () => {
+    assert.equal(model.changeCountText(job({})), '0 changed files');
+    assert.equal(model.changeCountText(job({ changed_files: [' M a.txt'] })), '1 changed file');
+});
+
+test('the plan forecast names its basis and never guesses a cost', () => {
+    const row = { basis: 'task', jobs: 12, median_cost_usd: 0.4, p90_cost_usd: 1.2, median_seconds: 90 };
+    assert.match(model.forecastText({ forecast: [row] }, 0), /^usually \$0\.40, 90% below \$1\.20, .+ \(12 earlier jobs of this type\)$/);
+    assert.match(model.forecastText({ forecast: [{ ...row, basis: 'model', median_cost_usd: null }] }, 0), /^cost not known.*jobs with this model\)$/);
+    assert.equal(model.forecastText({ forecast: [{ ...row, basis: null }] }, 0), '');
+    assert.equal(model.forecastText({}, 0), '');
+});
+
+test('usage filters stay one argument each and bad filters fail', () => {
+    assert.deepEqual(model.usageArgs({}), ['usage', '--days=30']);
+    assert.deepEqual(model.usageArgs({ days: 'all', provider: '', task: '--help' }), ['usage', '--all', '--task=--help']);
+    for (const bad of [{ days: '0' }, { days: '7 --all' }, { days: 7 }, { task: ['a'] }, { project: 'x\0y' }, { task: 'x'.repeat(100_000) }]) {
+        assert.throws(() => model.usageArgs(bad), /Select a valid/);
+    }
+});
+
+test('worker text cannot end its block in the activity document', () => {
+    const text = model.traceDocument({ available: true, steps: [
+        { kind: 'message', text: '````\n# Not a heading' }, { kind: 'tool', name: 'read_file', input: 'a.txt', output: '', error: true },
+    ] }, job({}));
+    assert.ok(text.includes('`````\n````\n# Not a heading\n`````'));
+    assert.match(text, /\(error\)[^]*\(no output\)/);
+    assert.match(model.traceDocument({ available: false, reason: 'The transcript is gone.' }, job({})), /The transcript is gone\./);
+});

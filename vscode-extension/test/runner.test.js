@@ -374,3 +374,22 @@ test('new worktree and skip-check options require a compatible runner', () => {
     assert.doesNotThrow(() => requireWorktreeFeatures('1.11.0'));
     assert.ok(dispatchArgs('dispatch', '/project', ['claude'], ['true'], { worktree: true }).includes('--worktree'));
 });
+
+test('a failed command reports the reason of the runner', async () => {
+    const { run } = require('../runner');
+    const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'orchestrator-test-'));
+    try {
+        const script = path.join(folder, 'runner.py');
+        await fs.writeFile(script, 'import sys\nprint("Warning: old", file=sys.stderr)\nprint("Error: The model is not in the catalog.", file=sys.stderr)\nsys.exit(2)\n');
+        await assert.rejects(run({ python: 'python3', script }, ['usage']), /The model is not in the catalog\./);
+    } finally {
+        await fs.rm(folder, { recursive: true, force: true });
+    }
+});
+
+test('usage needs runner 1.18.0', () => {
+    const { supportsUsage } = require('../runner');
+    assert.equal(supportsUsage('1.17.9'), false);
+    assert.equal(supportsUsage('1.18.0'), true);
+    assert.equal(supportsUsage('2.0.0'), true);
+});

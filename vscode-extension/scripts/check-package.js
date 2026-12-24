@@ -10,8 +10,8 @@ const { bundle, runnerFiles } = require('./bundle-runner');
 
 const ROOT = path.resolve(__dirname, '..');
 const EXTENSION_FILES = [
-    'CHANGELOG.md', 'LICENSE', 'README.md', 'activity-bar.svg', 'extension.js', 'icon.png', 'model.js',
-    'package.json', 'runner.js',
+    'CHANGELOG.md', 'LICENSE', 'README.md', 'activity-bar.svg', 'extension.js', 'icon.png',
+    'media/usage-light.svg', 'media/usage-page.css', 'media/usage-page.js', 'model.js', 'package.json', 'runner.js', 'usage.js',
 ];
 
 function expectedFiles() {

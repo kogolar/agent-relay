@@ -2,7 +2,7 @@
   "name": "relay-agents",
   "displayName": "Relay: Route Coding Tasks to Claude, Codex & Gemini",
   "description": "Send a coding task to Claude Code, Codex or Gemini. Preview the model, watch quota, run your tests, and review every change as a diff. Relay makes snapshot commits only under refs/relay/workflows/ and deletes the refs at the end of the run.",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "private": true,
   "publisher": "kogolar",
   "icon": "icon.png",
@@ -40,6 +40,9 @@
       { "command": "agentRelay.rejectJob", "title": "Reject Job", "category": "Relay", "icon": "$(close)" },
       { "command": "agentRelay.approveStep", "title": "Approve Workflow Step", "category": "Relay", "icon": "$(check)" },
       { "command": "agentRelay.rejectStep", "title": "Reject Workflow Step", "category": "Relay", "icon": "$(close)" },
+      { "command": "agentRelay.activity", "title": "Show Worker Activity", "category": "Relay", "icon": "$(list-tree)" },
+      { "command": "agentRelay.reviewJobs", "title": "Review Waiting Jobs", "category": "Relay", "icon": "$(checklist)" },
+      { "command": "agentRelay.usage", "title": "Show Usage Insights", "category": "Relay", "icon": "$(graph)" },
       { "command": "agentRelay.dashboard", "title": "Open Dashboard", "category": "Relay", "icon": "$(dashboard)" },
       { "command": "agentRelay.orchestratorActivity", "title": "Show Orchestrator Activity", "category": "Relay", "icon": "$(comment-discussion)" }
     ],
@@ -49,8 +52,15 @@
       ]
     },
     "views": {
-      "agentRelay": [{ "id": "agentRelay.jobs", "name": "Relay Jobs" }]
+      "agentRelay": [
+        { "id": "agentRelay.overview", "name": "Overview", "type": "webview" },
+        { "id": "agentRelay.attention", "name": "Needs Action" },
+        { "id": "agentRelay.jobs", "name": "Relay Jobs" }
+      ]
     },
+    "viewsWelcome": [
+      { "view": "agentRelay.attention", "contents": "No job needs your decision." }
+    ],
     "menus": {
       "commandPalette": [
         { "command": "agentRelay.openChange", "when": "false" },
@@ -62,22 +72,26 @@
       "view/title": [
         { "command": "agentRelay.preview", "when": "view == agentRelay.jobs", "group": "navigation@1" },
         { "command": "agentRelay.refresh", "when": "view == agentRelay.jobs", "group": "navigation@2" },
-        { "command": "agentRelay.dashboard", "when": "view == agentRelay.jobs", "group": "navigation@3" }
+        { "command": "agentRelay.dashboard", "when": "view == agentRelay.jobs", "group": "navigation@3" },
+        { "command": "agentRelay.usage", "when": "view == agentRelay.overview", "group": "navigation@1" },
+        { "command": "agentRelay.dashboard", "when": "view == agentRelay.overview", "group": "navigation@2" },
+        { "command": "agentRelay.reviewJobs", "when": "view == agentRelay.attention", "group": "navigation@1" }
       ],
       "view/item/context": [
-        { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "inline@1" },
-        { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.active/", "group": "inline@2" },
-        { "command": "agentRelay.acceptJob", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.awaiting/", "group": "inline@3" },
-        { "command": "agentRelay.rejectJob", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.awaiting/", "group": "inline@4" },
-        { "command": "agentRelay.acceptJob", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.awaiting/", "group": "job@4" },
-        { "command": "agentRelay.rejectJob", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.awaiting/", "group": "job@5" },
-        { "command": "agentRelay.approveStep", "when": "view == agentRelay.jobs && viewItem == job.active.approval", "group": "inline@3" },
-        { "command": "agentRelay.logs", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@1" },
-        { "command": "agentRelay.details", "when": "view == agentRelay.jobs && viewItem =~ /^job\\./", "group": "job@2" },
-        { "command": "agentRelay.cancel", "when": "view == agentRelay.jobs && viewItem =~ /^job\\.active/", "group": "job@3" },
-        { "command": "agentRelay.approveStep", "when": "view == agentRelay.jobs && viewItem == job.active.approval", "group": "job@4" },
-        { "command": "agentRelay.rejectStep", "when": "view == agentRelay.jobs && viewItem == job.active.approval", "group": "job@5" },
-        { "command": "agentRelay.applyWorktree", "when": "view == agentRelay.jobs && viewItem =~ /\\.worktree$/ && viewItem =~ /^job\\./", "group": "job@6" },
+        { "command": "agentRelay.logs", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\./", "group": "inline@1" },
+        { "command": "agentRelay.cancel", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.active/", "group": "inline@2" },
+        { "command": "agentRelay.acceptJob", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.awaiting/", "group": "inline@3" },
+        { "command": "agentRelay.rejectJob", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.awaiting/", "group": "inline@4" },
+        { "command": "agentRelay.acceptJob", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.awaiting/", "group": "job@4" },
+        { "command": "agentRelay.rejectJob", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.awaiting/", "group": "job@5" },
+        { "command": "agentRelay.approveStep", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem == job.active.approval", "group": "inline@3" },
+        { "command": "agentRelay.logs", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\./", "group": "job@1" },
+        { "command": "agentRelay.details", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\./", "group": "job@2" },
+        { "command": "agentRelay.cancel", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\.active/", "group": "job@3" },
+        { "command": "agentRelay.approveStep", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem == job.active.approval", "group": "job@4" },
+        { "command": "agentRelay.rejectStep", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem == job.active.approval", "group": "job@5" },
+        { "command": "agentRelay.applyWorktree", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /\\.worktree$/ && viewItem =~ /^job\\./", "group": "job@6" },
+        { "command": "agentRelay.activity", "when": "view =~ /^agentRelay\\.(jobs|attention)$/ && viewItem =~ /^job\\./", "group": "job@1" },
         { "command": "agentRelay.openWorktree", "when": "view == agentRelay.jobs && viewItem == changedFile.worktree", "group": "file@1" },
         { "command": "agentRelay.showChanges", "when": "view == agentRelay.jobs && viewItem == changes", "group": "inline" },
         { "command": "agentRelay.orchestratorActivity", "when": "view == agentRelay.jobs && viewItem == orchestrator", "group": "inline" }
@@ -199,13 +213,30 @@
           "type": "boolean",
           "default": true,
           "markdownDescription": "Show a notification when a job in this workspace finishes. This includes jobs that you started in a terminal."
+        },
+        "agentRelay.showStatusBar": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Show the active jobs, the jobs that need your decision, and the cost of today in the status bar. The cost includes all projects."
+        },
+        "agentRelay.markChangedFiles": {
+          "type": "boolean",
+          "default": true,
+          "markdownDescription": "Mark a file with **R** in the Explorer when a job changed it in the last 24 hours and the result still waits for your review."
+        },
+        "agentRelay.dailySpendAlertUsd": {
+          "type": ["number", "null"],
+          "default": null,
+          "exclusiveMinimum": 0,
+          "scope": "application",
+          "markdownDescription": "Show one warning each day when the jobs of all projects cost this amount, in US dollars. Relay does not stop jobs at this amount. Use **Max Job Cost Usd** for a limit. Leave it empty for no warning."
         }
       }
     }
   },
   "scripts": {
-    "check": "node --check extension.js && node --check runner.js && node --check model.js && node --check scripts/bundle-runner.js && node --check scripts/check-package.js",
-    "typecheck": "tsc --allowJs --checkJs --noEmit --target es2022 --module node16 extension.js model.js runner.js scripts/*.js",
+    "check": "node --check extension.js && node --check runner.js && node --check model.js && node --check usage.js && node --check media/usage-page.js && node --check scripts/bundle-runner.js && node --check scripts/check-package.js",
+    "typecheck": "tsc --allowJs --checkJs --noEmit --target es2022 --module node16 extension.js model.js runner.js usage.js scripts/*.js",
     "test": "node --test test/model.test.js test/runner.test.js test/catalog.test.js test/package.test.js",
     "test:dashboard-browser": "node --test test/dashboard-browser.test.js",
     "vscode:prepublish": "node scripts/bundle-runner.js",

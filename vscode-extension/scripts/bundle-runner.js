@@ -15,7 +15,8 @@ const GUIDE = path.resolve(SOURCE, '../GUIDE.md');
 /** @param {string} name */
 function isRunnerFile(name) {
     if (name.startsWith('test_')) return false;
-    return name.endsWith('.py') || name.endsWith('.json') || name.endsWith('.html');
+    return name.endsWith('.py') || name.endsWith('.json') || name.endsWith('.html') ||
+        name.endsWith('.js') || name.endsWith('.css');
 }
 
 function runnerFiles() {

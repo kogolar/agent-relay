@@ -9,7 +9,8 @@ const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
-    'openChange', 'openWorktree', 'showChanges', 'applyWorktree', 'cancel', 'acceptJob', 'rejectJob', 'dashboard', 'orchestratorActivity'];
+    'openChange', 'openWorktree', 'showChanges', 'applyWorktree', 'cancel', 'acceptJob', 'rejectJob', 'dashboard', 'orchestratorActivity',
+    'activity', 'reviewJobs', 'usage'];
 
 async function checkWorkflow(extension) {
     const subscriptions = [];
@@ -23,7 +24,11 @@ async function checkWorkflow(extension) {
     const modalAnswers = [];
     const diffs = [];
     const links = [];
-    let diffProvider;
+    const documents = new Map();
+    let overview;
+    let marks;
+    let attention;
+    const shown = [];
     let answer;
     let details;
     // Scripted answers for the Play flow: each quick pick takes the next function, then the stub records the items.
@@ -45,7 +50,21 @@ async function checkWorkflow(extension) {
     const api = override(vscode, {
         window: override(vscode.window, {
             createOutputChannel: () => output,
-            createTreeView(_id, { treeDataProvider }) {
+            registerWebviewViewProvider(id, provider) {
+                assert.equal(id, 'agentRelay.overview');
+                overview = provider;
+                return new vscode.Disposable(() => {});
+            },
+            registerFileDecorationProvider(provider) {
+                marks = provider;
+                return new vscode.Disposable(() => {});
+            },
+            async showTextDocument(uri) { shown.push(uri); },
+            createTreeView(id, { treeDataProvider }) {
+                if (id === 'agentRelay.attention') {
+                    attention = { provider: treeDataProvider, view: { onDidChangeVisibility: () => new vscode.Disposable(() => {}), dispose() {} } };
+                    return attention.view;
+                }
                 tree = treeDataProvider;
                 const subscription = tree.onDidChangeTreeData(treeChanged);
                 return {
@@ -76,8 +95,7 @@ async function checkWorkflow(extension) {
         env: override(vscode.env, { async openExternal(uri) { links.push(uri.toString()); return true; } }),
         workspace: override(vscode.workspace, {
             registerTextDocumentContentProvider(scheme, provider) {
-                assert.equal(scheme, 'relay-worktree');
-                diffProvider = provider;
+                documents.set(scheme, provider);
                 return new vscode.Disposable(() => {});
             },
         }),
@@ -100,13 +118,18 @@ async function checkWorkflow(extension) {
     });
     const filename = path.join(extension.extensionPath, 'extension.js');
     const load = createRequire(filename);
-    const entry = { exports: {} };
-    compileFunction(await fs.readFile(filename, 'utf8'), ['require', 'module'], { filename })(
-        name => name === 'vscode' ? api : load(name), entry);
+    const evaluate = async (file, modules) => {
+        const entry = { exports: {} };
+        compileFunction(await fs.readFile(file, 'utf8'), ['require', 'module'], { filename: file })(
+            name => modules[name] ?? load(name), entry);
+        return entry;
+    };
+    const usage = await evaluate(path.join(extension.extensionPath, 'usage.js'), { vscode: api });
+    const entry = await evaluate(filename, { vscode: api, './usage': usage.exports });
     try {
         const stored = new Map();
         const workspaceState = { get: key => stored.get(key), update: async (key, value) => { stored.set(key, value); } };
-        entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions, workspaceState });
+        entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions, workspaceState, globalState: workspaceState });
         await ready;
         const chat = tree.getChildren().find(item => item.kind === 'orchestrator');
         const chatItem = tree.getTreeItem(chat);
@@ -156,6 +179,7 @@ async function checkWorkflow(extension) {
         const runner = { python: vscode.workspace.getConfiguration('agentRelay').get('pythonPath'),
             script: vscode.workspace.getConfiguration('agentRelay').get('runnerPath') };
         const cwd = await fs.realpath(vscode.workspace.workspaceFolders[0].uri.fsPath);
+        await checkOverview(overview, links, refused);
         for (const [command, expected] of [['acceptJob', 'completed'], ['rejectJob', 'rejected']]) {
             const result = await invoke(runner, dispatchArgs('dispatch', cwd, ['claude'], ['true']), { input: 'finish' });
             assert.equal(result.data.status, 'awaiting_acceptance');
@@ -168,6 +192,16 @@ async function checkWorkflow(extension) {
             if (command === 'acceptJob') {
                 assert.ok(changes, 'The first job writes a new file.');
                 assert.ok(tree.getChildren(changes).some(row => row.change.file === 'changed.txt'));
+                const [waiting] = attention.provider.getChildren();
+                assert.equal(waiting.job.job_id, result.data.job_id);
+                assert.match(attention.provider.getTreeItem(waiting).description, /(^| · )review( · |$)/);
+                assert.equal(attention.view.badge.value, attention.provider.getChildren().length);
+                const changed = vscode.Uri.file(path.join(cwd, 'changed.txt'));
+                const mark = await until(() => marks.provideFileDecoration(changed));
+                assert.equal(mark.badge, 'R');
+                await handlers.get('agentRelay.activity')(awaiting);
+                assert.equal(shown.length, 1);
+                assert.match(documents.get('relay-activity').provideTextDocumentContent(shown[0]), /^# coding · [^]*transcript is not on this computer/);
             }
 
             answer = 'Reject Job';
@@ -177,6 +211,15 @@ async function checkWorkflow(extension) {
             assert.equal(tree.getTreeItem(finished).contextValue, 'job.finished');
         }
         assert.deepEqual(errors, ['Relay cannot open this worktree.']);
+        const several = [];
+        for (let index = 0; index < 2; index++) {
+            several.push((await invoke(runner, dispatchArgs('dispatch', cwd, ['claude'], ['true']), { input: 'finish' })).data.job_id);
+        }
+        picks.push(items => items.filter(item => several.includes(item.job.job_id)));
+        answer = 'Accept All';
+        await handlers.get('agentRelay.reviewJobs')();
+        for (const id of several) assert.equal((await invoke(runner, ['status', id])).data.status, 'completed');
+        pickTitles.length = 0;
         await checkTaskTypePick(handlers, picks, pickTitles, () => confirmDetail, value => { answer = value; }, refused);
         const { data: before } = await invoke(runner, ['jobs']);
         const existing = new Set(before.map(job => job.job_id));
@@ -228,8 +271,8 @@ async function checkWorkflow(extension) {
         const file = tree.getChildren(changedFiles).find(row => row.change.file === 'changed.txt');
         await handlers.get('agentRelay.openChange')(file);
         assert.equal(diffs.length, 1);
-        assert.equal(diffProvider.provideTextDocumentContent(diffs[0][0]), '');
-        assert.equal(diffProvider.provideTextDocumentContent(diffs[0][1]), 'verified');
+        assert.equal(documents.get('relay-worktree').provideTextDocumentContent(diffs[0][0]), '');
+        assert.equal(documents.get('relay-worktree').provideTextDocumentContent(diffs[0][1]), 'verified');
         answer = 'Apply Changes';
         await handlers.get('agentRelay.applyWorktree')(worktreeRow);
         assert.match(errors.at(-1), /Cannot apply the worktree changes/);
@@ -241,6 +284,41 @@ async function checkWorkflow(extension) {
     } finally {
         for (const subscription of subscriptions.reverse()) subscription.dispose();
     }
+}
+
+async function until(read) {
+    for (let attempt = 0; attempt < 100; attempt++) {
+        const value = read();
+        if (value) return value;
+        await delay(50);
+    }
+    throw new Error('The expected value did not appear.');
+}
+
+// The page gets a strict policy, and each message from it gets a check.
+async function checkOverview(overview, links, refused) {
+    const received = [];
+    let send;
+    const webview = {
+        cspSource: 'https://webview.example', options: {}, html: '',
+        asWebviewUri: uri => uri,
+        onDidReceiveMessage(handler) { send = handler; return new vscode.Disposable(() => {}); },
+        async postMessage(message) { received.push(message); return true; },
+    };
+    await overview.resolveWebviewView({ webview, onDidDispose: () => new vscode.Disposable(() => {}) });
+    assert.match(webview.html, /default-src 'none'; style-src https:\/\/webview\.example; script-src 'nonce-[\w+/=]+'/);
+    assert.doesNotMatch(webview.html, /unsafe-|<script(?! nonce)/);
+    assert.match(webview.html, /usage_view\.js/);
+    await send({ type: 'ready' });
+    const report = received.find(message => message.type === 'report')?.report;
+    assert.equal(report.days, 30);
+    assert.ok(report.attention && report.groups.model);
+    const [opened, errors] = [links.length, refused.length];
+    for (const message of [{ type: 'openJob', id: '../x' }, { type: 'openJobs', ids: ['--help'] }, { type: 'saveCsv', content: 'x', name: '../x.csv' },
+        { type: 'unknown' }, null]) await send(message);
+    assert.deepEqual([links.length, refused.length], [opened, errors], 'Ignore messages that are not valid.');
+    await send({ type: 'openJob', id: 'f'.repeat(32) });
+    assert.match(links.at(-1), /#job(=|%3D)f{32}$/, 'Open a job of another project in the dashboard.');
 }
 
 // The Play button asks for the task type, Enter keeps the setting, and the plan uses the chosen type.

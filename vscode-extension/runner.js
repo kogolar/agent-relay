@@ -10,6 +10,7 @@ const { changePath } = require('./model');
 
 const execute = promisify(execFile);
 const OUTPUT_LIMIT = 16 * 1024 * 1024;
+const ERROR_LIMIT = 4096;
 
 /**
  * @typedef {{ python: string, script: string }} Runner
@@ -357,6 +358,13 @@ function requireWorktreeFeatures(version) {
     }
 }
 
+const USAGE_RUNNER = '1.18.0';
+
+/** @param {string | null} version */
+function supportsUsage(version) {
+    return compareVersions(version, USAGE_RUNNER) >= 0;
+}
+
 /** Runners before 1.2.0 reject the --outside-antigravity flag on dispatch and plan. */
 const OUTSIDE_ANTIGRAVITY_RUNNER = '1.2.0';
 
@@ -375,13 +383,16 @@ function run(runner, args, { input, detached = false, timeoutMs = 15_000 } = {})
     return new Promise((resolve, reject) => {
         const child = start(runner, args, {
             detached,
-            stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'ignore'],
+            // A detached job can outlive this process, and then a write to a closed pipe would stop it.
+            stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', detached ? 'ignore' : 'pipe'],
         });
         // Keep dispatch independent of the extension host. Job records hold its final state.
         if (detached) child.unref();
         /** @type {Buffer[]} */
         const chunks = [];
         let size = 0;
+        let problems = '';
+        child.stderr?.setEncoding('utf8').on('data', chunk => { problems = (problems + chunk).slice(-ERROR_LIMIT); });
         const timer = detached || timeoutMs === 0 ? undefined : setTimeout(() => {
             child.kill();
             reject(new Error('The runner timed out. Check the Python path and retry.'));
@@ -407,6 +418,12 @@ function run(runner, args, { input, detached = false, timeoutMs = 15_000 } = {})
                 } catch (error) {
                     reject(new Error('The runner returned invalid JSON. Check the installed runner version.', { cause: error }));
                 }
+                return;
+            }
+            // The runner explains a rejected command in its last "Error:" line.
+            const reason = problems.split('\n').filter(line => line.startsWith('Error: ')).at(-1);
+            if (reason) {
+                reject(new Error(reason.slice('Error: '.length)));
                 return;
             }
             const result = signal ? `signal ${signal}` : `exit code ${code}`;
@@ -470,5 +487,5 @@ function follow(runner, args, onRecord) {
 
 module.exports = {
     compareVersions, containsPath, inWorkspace, dispatchArgs, follow, installedRunnerPaths, jobsDirectory, locateRunner,
-    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures,
+    OUTSIDE_WORKSPACE, parseVerifier, relayWorktree, resolveChangedFile, run, start, supportsOutsideAntigravity, worktreeDestination, requireWorktreeFeatures, supportsUsage,
 };

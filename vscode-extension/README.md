@@ -12,6 +12,10 @@ For the full documentation, read the [Relay user guide](https://github.com/kogol
 
 - **Start a job from where you work**: from the Relay view, from selected code, from a file, or from a long task that you wrote in an editor.
 - **Preview the route**: see the folder, the agents, the models, the check command, and the task before you approve the job.
+- **See where the money goes**: the **Overview** view and **Relay: Show Usage Insights** show the cost, tokens, and results of each model, task, and project, with advice to pay less.
+- **Decide in one place**: the **Needs Action** view lists the jobs that need your decision, with the most urgent job first. **Relay: Review Waiting Jobs** records your decision for several jobs together.
+- **Read what the worker does**: **Show Worker Activity** opens its messages and tool calls while the job runs.
+- **Know the usual cost first**: the plan shows the usual cost and time of your earlier jobs with each model.
 - **Watch jobs live**: the **Relay Jobs** view, the status bar, and a notification when a job finishes. Jobs that you start in a terminal show too.
 - **Review each change**: select a changed file to open its diff. Select **Open Worktree** to open a Relay worktree in a new window.
 - **Control the cost**: set a cost limit for each job, the number of attempts, and a preferred model.
@@ -106,7 +110,17 @@ The buttons on a job:
 
 ![The Relay output channel that follows a running job](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/logs.png)
 
-The status bar shows the number of active jobs. A notification shows the result when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
+The status bar shows the active jobs, the jobs that need your decision, and the cost of today for all projects. A notification shows the result and the cost when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
+
+A file with an **R** mark in the Explorer was changed by a job in the last 24 hours, and the result waits for your review.
+
+## See your usage
+
+The **Overview** view shows the cost of today and of the last 30 days, a chart, the last known quota, and one piece of advice. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
+
+The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
+
+To get one warning each day when your jobs cost more than an amount, set **Relay: Daily Spend Alert Usd**.
 
 A job continues when you close VS Code. Open the same folder again to see its current state.
 
@@ -149,6 +163,9 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Host Reserve Percent** | empty | The part of each host quota window that Relay does not use. Empty uses the reserve saved in the dashboard settings, or 20%. Only your user settings can set it. |
 | **Allow Unknown Host Quota** | off | Let Relay use the host provider when it cannot read the host's quota. Only your user settings can set it. |
 | **Notify On Finish** | on | Show a notification when a job finishes. |
+| **Show Status Bar** | on | Show the active jobs, the jobs that need your decision, and the cost of today. |
+| **Mark Changed Files** | on | Mark files in the Explorer when a job changed them and the result waits for your review. |
+| **Daily Spend Alert Usd** | empty | Show one warning each day at this cost. It does not stop jobs. |
 | **Python Path** | `python3` | The Python 3.10+ program that runs Relay. |
 | **Runner Path** | empty | Leave it empty. Set it only to use a runner from a source checkout. |
 

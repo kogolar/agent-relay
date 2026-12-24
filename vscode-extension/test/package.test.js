@@ -7,6 +7,7 @@ test('the bundled runner leaves out tests and caches but keeps its data files', 
     for (const name of [
         'orchestrator_job.py', 'runtime_state.py', 'workflow_results.py', 'models.json',
         'dashboard_live.html', 'dashboard_snapshot.html', 'guide_page.py', 'GUIDE.md',
+        'usage_view.js', 'usage_view.css',
     ]) {
         assert.ok(files.includes(name), `${name} is missing`);
     }
