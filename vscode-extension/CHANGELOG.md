@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.13.0
+
+- The extension includes runner 1.16.0.
+- The **Relay Jobs** view puts the jobs of one chat under an **Orchestrator** row. The orchestrator is your chat in Claude Code, Codex or Antigravity. Only new jobs have this link.
+- A button on the **Orchestrator** row opens the latest activity of the chat in the dashboard. The dashboard reads it from the session file of the host and does not save a copy.
+- Planner jobs now have the name "planner" in place of "run". `run` and `resume` accept `--role planner`.
+- The dashboard now shows the work trace of Gemini (Antigravity) jobs.
+
 ## 1.12.0
 
 - The extension includes runner 1.15.0.
