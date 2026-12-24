@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.16.0
+
+- The extension includes runner 1.19.0.
+- When a workflow step waits for your approval, the dashboard shows the results of the steps before it, next to **Approve step** and **Reject step**.
+- Relay saves such a result only when an approval needs it, and only if "Save prompts and answers" is on. If a result is not available, the dashboard gives the reason.
+
 ## 1.15.2
 
 - The extension includes runner 1.18.2.
