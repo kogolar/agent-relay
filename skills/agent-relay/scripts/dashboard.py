@@ -11,16 +11,20 @@ from pathlib import Path
 import re
 import secrets
 import sys
+import threading
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import orchestrator_settings
 from dashboard_commands import CommandPanel, JOB_ACTIONS
 from dashboard_data import (WORKFLOW_ID_FIELDS, fields, host_trace, job_details, job_handoff, job_trace, records,
                             upstream_checks, workflow_budget_fields)
 import guide_page
+from attention import attention_by_job
 from host_session import host_chat_key
 from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
+from usage_stats import FILTERS, usage_report
 
 JOB_EXTRAS = {"trace": job_trace, "handoff": job_handoff, "host-trace": host_trace}
 
@@ -54,11 +58,13 @@ def snapshot(limit: int, cooldowns: dict[str, dict[str, Any]], *, live: bool = F
             "skipped_records": skipped_records}
     if live:
         view["page_size"] = limit
+        attention = attention_by_job(jobs, now)
         view["history"] = [
             {"id": row[0], "task": row[1], "model": row[2], "effort": row[3], "status": row[4],
              "attempts": row[5], "elapsed": row[6], "reason": row[7], "provider": job.get("provider"),
              "started_at": job["started_at"], "active": job["status"] in ACTIVE,
              "host_provider": job.get("host_provider"), "host_chat": host_chat_key(job),
+             "attention": attention.get(job["job_id"]),
              **fields(job, ("role", *WORKFLOW_ID_FIELDS))}
             for job, row in zip(jobs, rows)
         ]
@@ -216,13 +222,37 @@ def html_report(view: dict[str, Any]) -> str:
     return re.sub(r"__([A-Z]+)__", lambda match: values[match[1]], template)
 
 
+def usage_query(path: str) -> dict[str, Any] | None:
+    """The arguments of a usage request, or None when the path asks for something else."""
+    url = urlsplit(path)
+    if url.path != "/api/usage" or url.scheme or url.netloc or len(url.query) > 4096:
+        return None
+    try:
+        values = parse_qs(url.query, keep_blank_values=True, strict_parsing=bool(url.query), max_num_fields=8)
+    except ValueError:
+        return None
+    if set(values) - {"days", *FILTERS} or any(len(items) != 1 or "\0" in items[0] for items in values.values()):
+        return None
+    days = values.pop("days", ["30"])[0]
+    if days != "all" and not re.fullmatch(r"[1-9][0-9]{0,2}", days):
+        return None
+    return {"days": None if days == "all" else int(days), "filters": {name: items[0] for name, items in values.items()}}
+
+
 def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]],
-                commands: CommandPanel | None = None) -> ThreadingHTTPServer:
+                commands: CommandPanel | None = None,
+                refresh_quota: Callable[[], dict[str, Any]] | None = None) -> ThreadingHTTPServer:
     token = secrets.token_hex(32)
-    page = Path(__file__).with_name("dashboard_live.html").read_text(encoding="utf-8")
+    folder = Path(__file__).parent
+    page = (folder / "dashboard_live.html").read_text(encoding="utf-8")
+    # The VS Code extension shows the same charts from the same two files.
+    page = page.replace("/*__USAGE_CSS__*/", (folder / "usage_view.css").read_text(encoding="utf-8"))
+    page = page.replace("/*__USAGE_JS__*/", (folder / "usage_view.js").read_text(encoding="utf-8"))
     page = page.replace("__DASHBOARD_REQUEST_TOKEN__", token)
     # After the token, so guide text that looks like a placeholder stays as text.
-    page = page.replace("__GUIDE_HTML__", guide_page.page_html(Path(__file__).parent))
+    page = page.replace("__GUIDE_HTML__", guide_page.page_html(folder))
+
+    quota_lock = threading.Lock()
 
     class DashboardHandler(BaseHTTPRequestHandler):
         def setup(self) -> None:
@@ -254,15 +284,16 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
             is_records = self.path == "/api/records"
             is_settings = self.path == "/api/settings"
             is_command = self.path == "/api/commands" and commands is not None
+            usage = usage_query(self.path)
             # Prompts, diffs and tool output: the browser asks for them only when the user opens a section.
             extra = re.fullmatch(r"/api/job-extra\?job=([a-f0-9]{32})&part=(trace|handoff|host-trace)", self.path)
             if (self.headers.get_all("Host") != [host]
                     or self.headers.get("Origin") not in (None, f"http://{host}")
-                    or ((api or extra or is_records or is_command or is_settings)
+                    or ((api or extra or usage or is_records or is_command or is_settings)
                         and self.headers.get("Sec-Fetch-Site") not in (None, "same-origin"))):
                 self.respond(403, "text/plain", "Open the dashboard from the URL printed in your terminal.")
                 return
-            if self.path != "/" and not api and not extra and not is_records and not is_command and not is_settings:
+            if self.path != "/" and not (api or extra or usage or is_records or is_command or is_settings):
                 self.respond(404, "text/plain", "Dashboard page not found.")
                 return
             if extra:
@@ -282,6 +313,8 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                     view = orchestrator_settings.view()
                 elif is_records:
                     view = records(load_cooldowns)
+                elif usage:
+                    view = usage_report(recent_jobs(), **usage)
                 else:
                     view = snapshot(limit, load_cooldowns(), live=True, selected=api[1] if api else None)
                 body = json.dumps(view, allow_nan=False)
@@ -320,7 +353,7 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                     or not submitted.isascii() or not secrets.compare_digest(submitted, token)):
                 self.json_response(403, {"error": "Open the dashboard from the URL printed in your terminal."})
                 return
-            if self.path not in ("/api/job-action", "/api/commands", "/api/settings"):
+            if self.path not in ("/api/job-action", "/api/commands", "/api/settings", "/api/quota"):
                 self.json_response(404, {"error": "Unknown dashboard action."})
                 return
             lengths = self.headers.get_all("Content-Length", [])
@@ -339,6 +372,8 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 return
             if self.path == "/api/job-action":
                 self.change_job(payload)
+            elif self.path == "/api/quota":
+                self.read_quota()
             elif self.path == "/api/settings":
                 try:
                     orchestrator_settings.save(payload)
@@ -350,6 +385,19 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                     self.json_response(200, orchestrator_settings.view())
             else:
                 self.command_request(payload)
+
+        def read_quota(self) -> None:
+            if refresh_quota is None or not quota_lock.acquire(blocking=False):
+                self.json_response(409, {"error": "The quota check is not available now. Try again in a moment."})
+                return
+            try:
+                report = refresh_quota()
+            except (OSError, ValueError, RuntimeError):
+                self.json_response(500, {"error": "Could not read the provider quota."})
+            else:
+                self.json_response(200, report)
+            finally:
+                quota_lock.release()
 
         def change_job(self, payload: dict[str, Any]) -> None:
             job_id, action = payload.get("job_id"), payload.get("action")
@@ -407,8 +455,9 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
     return ThreadingHTTPServer(("127.0.0.1", 0), DashboardHandler)
 
 
-def serve(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]], commands: CommandPanel) -> None:
-    with live_server(limit, load_cooldowns, commands) as server:
+def serve(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any]]], commands: CommandPanel,
+          refresh_quota: Callable[[], dict[str, Any]]) -> None:
+    with live_server(limit, load_cooldowns, commands, refresh_quota) as server:
         print(f"Live dashboard: http://127.0.0.1:{server.server_port}/  (Ctrl+C to stop)", flush=True)
         try:
             server.serve_forever()

@@ -39,3 +39,6 @@
 | [0040](0040-orchestrator-in-job-lists.md) | Show the orchestrator chat with its jobs | Accepted | 2026-12-24 |
 | [0041](0041-worktree-cleanup.md) | Remove selected worktrees of finished jobs | Accepted | 2026-12-22 |
 | [0042](0042-workflow-restart.md) | Restart a workflow from verified snapshots | Accepted | 2026-12-22 |
+| [0043](0043-cached-input-estimates.md) | Use the cached input price in cost estimates | Accepted | 2026-12-24 |
+| [0044](0044-usage-report.md) | Calculate one usage report in the runner | Accepted | 2026-12-24 |
+| [0045](0045-open-decisions.md) | Find open decisions in the runner | Accepted | 2026-12-24 |

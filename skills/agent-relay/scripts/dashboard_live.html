@@ -258,6 +258,13 @@ summary:hover{color:var(--accent)}
  .optional{display:none}th,td{padding:.55rem .7rem}
  .top-link span{display:none}
 }
+
+/* Usage: the shared charts take their colors from the tokens of this page. */
+#usage-view{--u-ink:var(--ink);--u-muted:var(--muted);--u-line:var(--line);--u-line-strong:var(--line-strong);
+ --u-surface:var(--paper);--u-sunken:var(--sunken);--u-accent:var(--accent)}
+/*__USAGE_CSS__*/
+.job-selection{display:flex;align-items:center;gap:.75rem;flex-wrap:wrap;padding:.6rem 1.1rem;font-size:.88rem;background:var(--accent-bg);border-bottom:1px solid var(--accent-line)}
+.job-selection button{padding:.25rem .65rem;font-size:.83rem}
 </style>
 </head>
 <body>
@@ -276,6 +283,7 @@ summary:hover{color:var(--accent)}
   <circle cx="392" cy="256" r="36" fill="#3EE6B5"/>
  </symbol>
  <symbol id="i-jobs" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 9h18M8 13h8M8 16h5"/></symbol>
+ <symbol id="i-usage" viewBox="0 0 24 24"><path d="M4 20h16M7 16v-5M12 16V5M17 16V9"/></symbol>
  <symbol id="i-records" viewBox="0 0 24 24"><ellipse cx="12" cy="6" rx="8" ry="3"/><path d="M4 6v6c0 1.7 3.6 3 8 3s8-1.3 8-3V6M4 12v6c0 1.7 3.6 3 8 3s8-1.3 8-3v-6"/></symbol>
  <symbol id="i-commands" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="m7 10 3 2-3 2M12 15h5"/></symbol>
  <symbol id="i-settings" viewBox="0 0 24 24"><path d="M4 7h10M18 7h2M4 17h4M12 17h8"/><circle cx="16" cy="7" r="2"/><circle cx="10" cy="17" r="2"/></symbol>
@@ -293,6 +301,7 @@ summary:hover{color:var(--accent)}
   </div>
   <nav class="nav" aria-label="Dashboard views">
    <button id="show-jobs" type="button" aria-pressed="true"><svg class="icon" aria-hidden="true"><use href="#i-jobs"/></svg>Jobs</button>
+   <button id="show-usage" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-usage"/></svg>Usage</button>
    <button id="show-records" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-records"/></svg>Stored records</button>
    <button id="show-commands" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-commands"/></svg>Commands</button>
    <button id="show-settings" type="button" aria-pressed="false"><svg class="icon" aria-hidden="true"><use href="#i-settings"/></svg>Settings</button>
@@ -318,7 +327,7 @@ summary:hover{color:var(--accent)}
   <div class="totals" aria-label="Filter jobs by status">
    <button class="total" type="button" data-group="all" aria-pressed="true"><span class="total-label">All jobs</span><strong>–</strong><span class="total-hint">Every job in this cache</span></button>
    <button class="total" type="button" data-group="active" aria-pressed="false"><span class="total-label">Active</span><strong>–</strong><span class="total-hint">Planned, running, or verifying</span></button>
-   <button class="total" type="button" data-group="review" aria-pressed="false"><span class="total-label">Needs review</span><strong>–</strong><span class="total-hint">Finished and waiting for your decision</span></button>
+   <button class="total" type="button" data-group="review" aria-pressed="false"><span class="total-label">Needs action</span><strong>–</strong><span class="total-hint">Approve a step, review a result, or recover a job</span></button>
    <button class="total" type="button" data-group="decisions" aria-pressed="false"><span class="total-label">Decided</span><strong>–</strong><span class="total-hint">Approved or rejected</span></button>
   </div>
   <div class="workspace">
@@ -329,6 +338,7 @@ summary:hover{color:var(--accent)}
      </label>
      <label class="control">Status <select id="status"><option value="">All statuses</option></select></label>
     </div>
+    <p class="job-selection" id="job-selection" hidden><span></span><button type="button">Show all jobs</button></p>
     <div class="table-wrap">
      <table>
       <thead><tr><th scope="col">Job</th><th scope="col">Status</th><th scope="col" class="optional">Started</th><th scope="col">Elapsed</th></tr></thead>
@@ -347,6 +357,10 @@ summary:hover{color:var(--accent)}
    </section>
   </div>
  </div>
+ <section id="usage-view" aria-label="Usage" hidden>
+  <p class="empty" id="usage-message" role="status">Loading usage…</p>
+  <div id="usage-report"></div>
+ </section>
  <section class="panel records-wrap" id="records-view" aria-label="Stored records" hidden>
   <div class="section-head">
    <div><h2>Local cache</h2><p class="mono muted" id="record-cache"></p></div>
@@ -434,9 +448,13 @@ __GUIDE_HTML__
  </div>
 </footer>
 <script>
+/*__USAGE_JS__*/
+</script>
+<script>
 const byId = id => document.getElementById(id);
 const EXECUTION_FIELDS = ['--max-workers', '--record-metrics', '--record-job-text', '--strict-gates'];
 const jobsView = byId('jobs-view');
+const usageView = byId('usage-view');
 const recordsView = byId('records-view');
 const commandsView = byId('commands-view');
 const settingsView = byId('settings-view');
@@ -465,6 +483,8 @@ const fieldNames = {
 };
 const dollars = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:8});
 // `selected` is always a job ID. With `chatOpen`, the detail panel shows the chat that started this job.
+// `onlyJobs` holds the jobs of one advice from the Usage tab.
+let onlyJobs = null, usageTimer, usageRequest, usageSeen = '', usageQuery = {days:'30'};
 let dashboard, page = 0, group = 'all', selected = '', chatOpen = false;
 let pollTimer, pollRequest, renderedDetail = '', renderedJobs = '';
 let pendingJob = false, commandsTimer, catalogue = [], prepared = null, renderedRuns = '', formRevision = 0;
@@ -526,7 +546,7 @@ function decideStatus(job) {
 }
 function groupMatches(job) {
  if (group === 'active') return job.active;
- if (group === 'review') return job.status === 'awaiting_acceptance';
+ if (group === 'review') return Boolean(job.attention);
  if (group === 'decisions') return decideStatus(job);
  return true;
 }
@@ -536,6 +556,13 @@ function jobButton(title, id) {
  button.addEventListener('click', () => selectJob(id));
  return button;
 }
+function attentionText(attention) {
+ const waiting = attention.waiting_steps?.length;
+ return {approve_step:'Approve or reject this step', review:'Accept or reject this result',
+  recover:'Recover, retry, or leave this job'}[attention.kind] +
+  (attention.expires_at ? ' before ' + time(attention.expires_at) : '') +
+  (waiting ? ' · ' + waiting + (waiting === 1 ? ' step waits' : ' steps wait') : '');
+}
 function jobRow(job) {
  const row = node('tr');
  row.dataset.selected = String(!chatOpen && job.id === selected);
@@ -544,6 +571,7 @@ function jobRow(job) {
  title.setAttribute('aria-label', jobName(job) + ' job ' + job.id);
  const name = node('td');
  name.append(title, node('span', [job.step_id, job.model, job.id.slice(0,8)].filter(Boolean).join(' · '), 'sub'));
+ if (group === 'review' && job.attention) name.append(node('span', attentionText(job.attention), 'sub'));
  const status = node('td');
  status.append(pill(job.status, job.active));
  row.append(name, status, node('td', time(job.started_at), 'optional'), node('td', job.elapsed, 'mono'));
@@ -593,22 +621,26 @@ function drawJobs() {
   if (statuses.includes(oldStatus)) statusFilter.value = oldStatus;
  }
  const queries = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
- const matches = groupByChat(jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
+ byId('job-selection').hidden = !onlyJobs;
+ if (onlyJobs) byId('job-selection').firstChild.textContent = onlyJobs.title;
+ const found = jobs.filter(job => (!onlyJobs || onlyJobs.ids.has(job.id)) && groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
   && queries.every(query => [job.id,job.workflow_id,job.step_id,job.role,job.task,label(job.task),job.model,job.provider,
    job.status,label(job.status),job.reason,job.host_chat && 'orchestrator ' + job.host_provider]
-   .join(' ').toLowerCase().includes(query))));
+   .join(' ').toLowerCase().includes(query)));
+ // The runner puts the most urgent decision first, so this list does not follow the chats.
+ const matches = group === 'review' ? found.sort((left, right) => left.attention.order - right.attention.order) : groupByChat(found);
  const lastPage = Math.max(0, Math.ceil(matches.length / size) - 1);
  page = Math.min(page, lastPage);
  const visible = matches.slice(page * size, (page + 1) * size);
- const fingerprint = JSON.stringify([visible, selected, chatOpen, visible.map(job => chatSummary(chatJobs(job.host_chat)))]);
+ const fingerprint = JSON.stringify([visible, group, selected, chatOpen, visible.map(job => chatSummary(chatJobs(job.host_chat)))]);
  if (fingerprint !== renderedJobs) {
   const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
   list.replaceChildren(...visible.flatMap((job, index) =>
-   job.host_chat && job.host_chat !== visible[index - 1]?.host_chat ? [chatRow(job), jobRow(job)] : [jobRow(job)]));
+   group !== 'review' && job.host_chat && job.host_chat !== visible[index - 1]?.host_chat ? [chatRow(job), jobRow(job)] : [jobRow(job)]));
   if (focused) [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused)?.focus();
   renderedJobs = fingerprint;
  }
- const totals = [jobs.length, dashboard.counts.Active, dashboard.counts['For review'], jobs.filter(decideStatus).length];
+ const totals = [jobs.length, dashboard.counts.Active, jobs.filter(job => job.attention).length, jobs.filter(decideStatus).length];
  groupButtons.forEach((button,index) => {
   button.setAttribute('aria-pressed', String(button.dataset.group === group));
   button.querySelector('strong').textContent = totals[index];
@@ -1065,6 +1097,7 @@ for (const button of groupButtons) button.addEventListener('click', () => {
  statusFilter.value = '';
  resetPage();
 });
+byId('job-selection').lastChild.addEventListener('click', () => { onlyJobs = null; resetPage(); });
 search.addEventListener('input', resetPage);
 statusFilter.addEventListener('change', resetPage);
 byId('previous').addEventListener('click', () => { page -= 1; drawJobs(); });
@@ -1152,21 +1185,80 @@ async function refreshRecords() {
 }
 function switchView(view) {
  jobsView.hidden = view !== 'jobs';
+ usageView.hidden = view !== 'usage';
  recordsView.hidden = view !== 'records';
  commandsView.hidden = view !== 'commands';
  settingsView.hidden = view !== 'settings';
  guideView.hidden = view !== 'guide';
- for (const name of ['jobs','records','commands','settings','guide']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
- byId('page-title').textContent = {jobs:'Job explorer',records:'Stored records',commands:'Commands',settings:'Settings',guide:'User guide'}[view];
+ for (const name of ['jobs','usage','records','commands','settings','guide']) byId('show-' + name).setAttribute('aria-pressed', String(view === name));
+ byId('page-title').textContent = {jobs:'Job explorer',usage:'Usage',records:'Stored records',commands:'Commands',settings:'Settings',guide:'User guide'}[view];
  byId('page-subtitle').textContent = {
   jobs:'Follow active work, review finished results, and inspect each attempt.',
+  usage:'What your jobs cost, which models did the work, and where you can spend less.',
   records:'Usage, performance, benchmarks, and cooldowns saved in the local cache.',
   commands:'Prepare a runner command, check it, then run it here or copy it to a terminal.',
   settings:'Defaults for routing, models, and limits. The dashboard and the CLI share them.',
   guide:'How Relay works, how to start jobs, and what each tab and setting does.'
  }[view];
  if (view !== 'commands') clearTimeout(commandsTimer);
+ if (view !== 'usage') clearTimeout(usageTimer);
 }
+function saveFile(content, name) {
+ const link = node('a');
+ link.href = URL.createObjectURL(new Blob([content], {type:'text/csv'}));
+ link.download = name;
+ link.click();
+ setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+}
+const usageReport = RelayUsage.full(byId('usage-report'), {
+ query:change => { usageQuery = {...usageQuery, ...change}; refreshUsage(); },
+ openJob:selectJob,
+ openJobs:(ids, title) => {
+  onlyJobs = {ids:new Set(ids), title};
+  group = 'all';
+  search.value = statusFilter.value = '';
+  page = 0;
+  switchView('jobs');
+  drawJobs();
+ },
+ saveCsv:saveFile,
+ checkQuota:async () => {
+  usageReport.set({checking:true, problems:{}});
+  let problems;
+  try {
+   ({problems} = await post('/api/quota', {}));
+  } catch (error) {
+   problems = {relay:error.message};
+  }
+  usageReport.set({checking:false, problems});
+  refreshUsage();
+ }
+});
+async function refreshUsage() {
+ clearTimeout(usageTimer);
+ usageRequest?.abort();
+ const requestState = new AbortController();
+ usageRequest = requestState;
+ const message = byId('usage-message');
+ try {
+  const values = Object.entries(usageQuery).filter(([, value]) => value);
+  const report = await request('/api/usage?' + new URLSearchParams(values), requestState.signal);
+  if (usageRequest !== requestState) return;
+  message.hidden = true;
+  // Draw only new data, so an open menu or tooltip stays in place.
+  const seen = JSON.stringify({...report, generated_at:null});
+  if (seen !== usageSeen) usageReport.update(report);
+  usageSeen = seen;
+ } catch (error) {
+  if (error.name === 'AbortError') return;
+  message.hidden = false;
+  message.textContent = 'Could not load the usage report. The dashboard will try again.';
+ } finally {
+  if (usageRequest === requestState && !usageView.hidden) usageTimer = setTimeout(refreshUsage, 15000);
+ }
+}
+function openUsage() { switchView('usage'); refreshUsage(); }
+byId('show-usage').addEventListener('click', openUsage);
 byId('show-jobs').addEventListener('click', () => switchView('jobs'));
 byId('show-records').addEventListener('click', () => {
  switchView('records');
@@ -1575,6 +1667,7 @@ byId('copy-command').addEventListener('click', async () => {
 // VS Code writes the "=" of the link as "%3D".
 const linkedJob = /^#(job|orchestrator)(?:=|%3D)([a-f0-9]{32})$/i.exec(location.hash);
 if (linkedJob) [chatOpen, selected] = [linkedJob[1] === 'orchestrator', linkedJob[2]];
+if (location.hash === '#usage') openUsage();
 refreshJobs();
 </script>
 </body>

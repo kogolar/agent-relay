@@ -187,8 +187,8 @@ def job_handoff(job: dict[str, Any]) -> dict[str, Any]:
                                     for item in packet.get("suggested_fallbacks") or [] if isinstance(item, dict)]}
 
 
-def job_trace(job: dict[str, Any]) -> dict[str, Any]:
-    return read_trace(job.get("provider"), job.get("session_id"))
+def job_trace(job: dict[str, Any], *, latest: bool = False) -> dict[str, Any]:
+    return read_trace(job.get("provider"), job.get("session_id"), latest=latest)
 
 
 def host_trace(job: dict[str, Any]) -> dict[str, Any]:

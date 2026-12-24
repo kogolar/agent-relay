@@ -20,7 +20,7 @@ BROWSER_COMMANDS = {
     "preflight", "route", "plan", "dispatch", "recover", "retry", "capabilities",
     "run", "resume", "review", "skills list", "skills search", "cooldowns list",
     "cooldowns clear", "bg", "unblock", "list", "stop", "accept", "reject", "cancel",
-    "approve-step", "reject-step",
+    "approve-step", "reject-step", "quota",
 }
 TERMINAL_OPTIONS = {
     "--add-dir", "--agents", "--context-file", "--extra-arg", "--full-context",
@@ -29,7 +29,7 @@ TERMINAL_OPTIONS = {
     "--skip-git-repo-check",
 }
 JSON_REPORTS = {"preflight", "route", "plan", "capabilities", "skills list", "skills search",
-                "cooldowns list", "cooldowns clear", "list"}
+                "cooldowns list", "cooldowns clear", "list", "quota"}
 # ADR-0025: the dashboard can approve or reject a waiting workflow step. It still cannot start parallel.
 JOB_ACTIONS = {"accept", "reject", "cancel", "approve-step", "reject-step"}
 MAX_ACTIVE_COMMANDS = 4
@@ -102,6 +102,10 @@ def report_summary(command: str, data: Any) -> Any:
     if command == "list" and isinstance(data, list):
         return [{key: entry.get(key) for key in ("id", "state", "status", "kind", "model")}
                 for entry in data if isinstance(entry, dict)]
+    if command == "quota" and isinstance(data, dict):
+        return {"problems": data.get("problems"),
+                "quota": [{key: entry.get(key) for key in ("provider", "at", "status", "windows")}
+                          for entry in (data.get("quota") or []) if isinstance(entry, dict)]}
     if command == "cooldowns clear" and isinstance(data, dict):
         return {"cleared": data.get("cleared"), "remaining": sorted(data.get("remaining") or {})}
     if command == "cooldowns list" and isinstance(data, dict):

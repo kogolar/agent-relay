@@ -20,6 +20,7 @@ import argparse
 from uuid import uuid4
 
 import dashboard
+from dashboard_data import job_trace
 import orchestrator_settings
 from benchmark import compare
 from costs import cost_estimate, cost_totals
@@ -32,6 +33,7 @@ from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
 from job_state import (ACTIVE, AWAITING_STEP_APPROVAL, SKIPPED, STEP_DECISIONS, Job, control, load_job,
                        run_process, workspace_root)
+from attention import attention_by_job
 from job_text import PRODUCER_ANSWER, save_job_text
 from diagnosis import (DIAGNOSIS_SCHEMA, STOP_REASONS, Diagnosis, diagnosis_prompt, parse_diagnosis,
                        render_diagnosis)
@@ -54,6 +56,7 @@ from typing import Any, Callable, NamedTuple
 from provider_quota import (
     HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
 )
+from quota_history import QUOTA_PROVIDERS, record_quota
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
@@ -65,8 +68,10 @@ from worktree_changes import apply_worktree, worktree_file
 from worktree_lifecycle import cache_tree, list_worktrees, protect_background, remove_worktrees
 from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard_head, path_guard_result, read_changes,
                             render_facts, unmentioned_files)
-from verification import attempt_record, metrics_report, save_metrics, verification_arguments, verification_command
+from verification import (attempt_record, metrics_report, require_check_command, save_metrics,
+                          verification_arguments, verification_command)
 from performance import evidence, performance, rank, recent_jobs
+from usage_stats import FILTERS, compact_usage, forecast, job_totals, quota_report, usage_report
 from routing import (
     CAPABILITIES, POLICIES, REVIEWS, RISKS, capabilities, require_features,
     DEFAULT_EFFORT, DEFAULT_MODEL_BY_PROVIDER, DEFAULT_REVIEW_EFFORT,
@@ -1325,6 +1330,7 @@ def extract_run_diagnostics(
         "provider": provider, "model": model, "models_used": models_used, "cost_usd": total_cost_usd,
         "input_tokens": token_usage.get("total_input_tokens", token_usage.get("input_tokens")),
         "output_tokens": token_usage.get("output_tokens"),
+        "cache_read_tokens": token_usage.get("cache_read_input_tokens"),
     })
     return {
         "effective_ok": effective_ok,
@@ -1410,6 +1416,13 @@ def execution_settings(provider: str, model: str | None, effort: str | None,
     return selected, level, cwd
 
 
+def read_quota(provider: str, binary: str, cwd: Path, *, lean: bool = True) -> ProviderQuota:
+    """Read the provider quota and keep the reading for the usage report."""
+    quota = read_provider_quota(provider, binary, cwd, lean=lean)
+    record_quota(provider, quota)
+    return quota
+
+
 @contextmanager
 def worker_quota_guard(
     reserve: HostReserve, provider: str, binary: str | None, cwd: Path, *,
@@ -1423,13 +1436,13 @@ def worker_quota_guard(
                 raise HostQuotaBlocked(f"A worker already uses the {provider} host quota pool.")
             if provider in load_active_cooldowns():
                 raise QuotaExhausted(f"{provider} is on cooldown.")
-            quota = read_provider_quota(provider, binary, cwd, lean=lean) if binary else ProviderQuota()
+            quota = read_quota(provider, binary, cwd, lean=lean) if binary else ProviderQuota()
             require_quota(provider, quota)
             reserve.require(provider, quota)
             yield
     else:
         if binary:
-            quota = route_quota if route_quota is not None else read_provider_quota(provider, binary, cwd, lean=lean)
+            quota = route_quota if route_quota is not None else read_quota(provider, binary, cwd, lean=lean)
             require_quota(provider, quota)
         yield
 
@@ -2603,6 +2616,8 @@ class WorkflowRun:
                                       "allowed_paths": jobs_spec.allowed_paths.get(plan["step"], []),
                                       "status": "pending"}
             if plan["worktree"] is None:
+                if plan["verify"]:
+                    require_check_command(plan["verify"], plan["cwd"], field=f"verify of {keys[plan['index']]}")
                 if plan["verify"] and plan["read_only"]:
                     raise ValueError(f"Job {keys[plan['index']]} is read-only and has no worktree, so its check "
                                      "cannot hold the workspace. Add a worktree label or remove verify.")
@@ -3549,7 +3564,7 @@ def route_report(task: str, complexity: str = "standard", author: str | None = N
                     raise ValueError("Gemini CLI cannot enforce the requested reasoning effort. Use agy.")
             if runner_bin and check_quota:
                 if provider not in quota_reads:
-                    quota_reads[provider] = read_provider_quota(provider, runner_bin, cwd or Path.cwd())
+                    quota_reads[provider] = read_quota(provider, runner_bin, cwd or Path.cwd())
                 quota = quota_reads[provider]
                 require_quota(provider, quota)
             if check_quota:
@@ -3826,6 +3841,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
         if len(set(args.allow_provider)) < 2:
             raise ValueError("--diagnose-failures needs two allowed providers, because the reviewer must be independent.")
     cwd = resolve_dir(args.cwd)
+    require_check_command(verify, cwd, field="--verify-json")
     prompt = read_prompt(args.prompt, args.prompt_file)
     if args.context_file:
         prompt = with_context(prompt, read_manifest(args.context_file))
@@ -3846,6 +3862,7 @@ def dispatch_result(args: argparse.Namespace) -> tuple[int, dict[str, Any]]:
             resolve_codex_bin()
     if args.dry_run:
         return 0, {"dry_run": True, "plan": plan, "verify": verify, "selection": args.selection,
+                   "forecast": forecast(recent_jobs(), args.task_type, plan),
                    "verification_skipped": skip_check,
                    "baseline": args.baseline, "routing_policy": args.routing_policy, "risk": args.risk,
                    "diagnose_failures": args.diagnose_failures, "limits": limits, "max_job_seconds": args.max_job_seconds,
@@ -4011,7 +4028,11 @@ def cmd_jobs(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
     if args.subcommand == "jobs":
         jobs = recent_jobs()
-        print(json.dumps(jobs, indent=2))
+        attention = attention_by_job(jobs)
+        print(json.dumps([{**job, "attention": attention.get(job["job_id"]), "totals": job_totals(job)} for job in jobs], indent=2))
+        return 0
+    if args.subcommand == "trace":
+        print(json.dumps(job_trace(load_job(args.job_id), latest=not args.first)))
         return 0
     if args.subcommand in ("worktree-file", "apply-worktree"):
         job = load_job(args.job_id)
@@ -4091,7 +4112,7 @@ def cmd_dashboard(args: argparse.Namespace) -> int:
     validate_positive(args.watch, "--watch")
     if args.live:
         from dashboard_commands import CommandPanel, FormParser
-        dashboard.serve(args.limit, load_active_cooldowns, CommandPanel(build_parser(FormParser)))
+        dashboard.serve(args.limit, load_active_cooldowns, CommandPanel(build_parser(FormParser)), refresh_quota)
         return 0
     while True:
         view = dashboard.snapshot(args.limit, load_active_cooldowns())
@@ -4119,6 +4140,39 @@ def cmd_performance(args: argparse.Namespace) -> int:
     print(json.dumps(performance([j for j in recent_jobs() if j.get("record_metrics", True)
                                   and not j.get("benchmark_commit")]), indent=2))
     return 0
+
+
+def cmd_usage(args: argparse.Namespace) -> int:
+    enforce_not_nested_worker()
+    report = usage_report(recent_jobs(), days=None if args.all else args.days,
+                          filters={name: getattr(args, name) for name in FILTERS})
+    print(json.dumps(compact_usage(report)) if args.compact else json.dumps(report, indent=2))
+    return 0
+
+
+def refresh_quota() -> dict[str, Any]:
+    """Ask each provider for its quota. This costs no tokens."""
+    problems = {}
+    for provider in QUOTA_PROVIDERS:
+        try:
+            if provider == "codex":
+                binary = resolve_codex_bin()
+            else:
+                backend, binary = select_gemini_backend()
+                if backend != "agy":
+                    raise ValueError("Only agy reports the Gemini quota.")
+            if read_quota(provider, binary, Path.cwd()).status == "unknown":
+                problems[provider] = "The provider did not report its quota."
+        except (OSError, ValueError, RuntimeError) as exc:
+            problems[provider] = str(exc)
+    return {"quota": quota_report(), "problems": problems}
+
+
+def cmd_quota(_args: argparse.Namespace) -> int:
+    enforce_not_nested_worker()
+    report = refresh_quota()
+    print(json.dumps(report, indent=2))
+    return 0 if report["quota"] else 1
 
 
 def cmd_metrics(args: argparse.Namespace) -> int:
@@ -4750,14 +4804,18 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_route.add_argument("--allow-provider", action="append", choices=VALID_PROVIDERS)
     p_route.set_defaults(func=cmd_route)
 
-    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain", "worktree-file", "apply-worktree",
+    for action in ("jobs", "status", "watch", "cancel", "accept", "reject", "recover", "retry", "explain", "trace",
+                   "worktree-file", "apply-worktree",
                    *STEP_DECISIONS):
-        help_text = {"approve-step": "Let a workflow step that awaits approval start.",
+        help_text = {"trace": "Show the latest messages and tool calls of a worker.",
+                     "approve-step": "Let a workflow step that awaits approval start.",
                      "reject-step": "Skip a workflow step that awaits approval, with a reason."}
         command = sub.add_parser(action, help=help_text.get(action, f"{action.capitalize()} local foreground jobs."))
         command.set_defaults(func=cmd_jobs)
         if action != "jobs":
             command.add_argument("job_id")
+        if action == "trace":
+            command.add_argument("--first", action="store_true", help="Show the first steps in place of the latest.")
         if action == "worktree-file":
             command.add_argument("--file", required=True)
         if action == "apply-worktree":
@@ -4911,6 +4969,19 @@ def build_parser(parser_class: type[argparse.ArgumentParser] = argparse.Argument
     p_par.add_argument("--strict-gates", action=argparse.BooleanOptionalAction, default=None,
                        help="Stop before launch when a step that changes files and has dependents has no verify.")
     p_par.set_defaults(func=cmd_parallel)
+
+    # usage and quota
+    p_use = sub.add_parser("usage", help="Report the cost, tokens, results and advice from local job records.")
+    p_use.add_argument("--days", type=int, default=30, help="Number of days, with today (default 30).")
+    p_use.add_argument("--all", action="store_true", help="Use all job records. This replaces --days.")
+    p_use.add_argument("--provider", choices=VALID_PROVIDERS)
+    p_use.add_argument("--task", help="Task type or role, for example coding or planner.")
+    p_use.add_argument("--project", help="Path of the repository, as the report shows it.")
+    p_use.add_argument("--host", help="Provider of the host, or none.")
+    p_use.add_argument("--compact", action="store_true", help="Return only the totals, the models, the quota and the advice.")
+    p_use.set_defaults(func=cmd_usage)
+    p_quota = sub.add_parser("quota", help="Read the Codex and Gemini quota now, without tokens.")
+    p_quota.set_defaults(func=cmd_quota)
 
     # skills
     p_sk = sub.add_parser("skills", help="List or search shared skills across local skill roots.")

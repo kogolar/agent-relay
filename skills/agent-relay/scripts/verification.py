@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+import shutil
 import sys
 from typing import Any
 from uuid import uuid4
@@ -83,6 +84,26 @@ def verification_arguments(argv: object, *, field: str) -> list[str]:
     ):
         raise ValueError(f"{field} requires a non-empty JSON array of command arguments.")
     return argv
+
+
+# The file that each tool needs in the working folder or above it.
+CHECK_MANIFESTS = {"npm": "package.json", "pnpm": "package.json", "yarn": "package.json",
+                   "cargo": "Cargo.toml", "go": "go.mod"}
+# These options select another folder, so the working folder says nothing.
+FOLDER_OPTIONS = ("-C", "--prefix", "--dir", "--cwd", "--manifest-path")
+
+
+def require_check_command(argv: list[str], cwd: Path, *, field: str) -> None:
+    """Find a check that cannot start before a worker costs money."""
+    program = argv[0]
+    # A worker can create a script in the workspace, but it cannot install a program on PATH.
+    if "/" not in program and shutil.which(program) is None:
+        raise ValueError(f"{field} cannot start: {program} is not on PATH. No worker started.")
+    manifest = CHECK_MANIFESTS.get(program)
+    if (manifest and not any(arg.startswith(FOLDER_OPTIONS) for arg in argv[1:])
+            and not any((folder / manifest).is_file() for folder in (cwd, *cwd.parents))):
+        print(f"Warning: {field} uses {program}, but {cwd} has no {manifest}. "
+              "The check will fail if the worker does not create it.", file=sys.stderr)
 
 
 def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict[str, Any]:
