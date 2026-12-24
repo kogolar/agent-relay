@@ -34,7 +34,8 @@ consumer.update('completed')
 skipped = Job(task='coding', workflow_id=workflow, step_id='Skipped')
 skipped.update('skipped', stop_reason='prerequisite_failed')
 rejected = Job(task='coding', workflow_id=workflow, step_id='Rejected')
-rejected.update('rejected')
+rejected.update('rejected', attempts=[{'provider': 'gemini', 'model': 'gemini-4-neon', 'effort': 'medium',
+    'worker_ok': False, 'denied_tools': ['Bash (command)', 'Read<File>']}] * 2)
 bad = producer.path.parent / 'bad<record>.json'
 bad.write_text('fixture-private-damaged-data')
 os.environ['CLAUDE_CODE_SESSION_ID'] = '11111111-2222-4333-8444-555555555555'
@@ -122,12 +123,15 @@ test('workflow links, complete commit IDs, and recovery controls in the live das
     await select(jobs.skipped);
     const skipped = await detailFor(page, jobs.skipped);
     assert.equal(await skipped.getByRole('button', { name: 'Recover job', exact: true }).count(), 0);
+    assert.equal(await skipped.locator('dt').filter({ hasText: /^Denied tools$/ }).count(), 0);
     assert.equal(await skipped.getByRole('button', { name: 'Retry job', exact: true }).count(), 0);
 
     await select(jobs.rejected);
     const rejected = await detailFor(page, jobs.rejected);
     await rejected.getByRole('button', { name: 'Recover job', exact: true }).waitFor({ state: 'visible' });
     await rejected.getByRole('button', { name: 'Retry job', exact: true }).waitFor({ state: 'visible' });
+    const denied = rejected.locator('dt').filter({ hasText: /^Denied tools$/ }).locator('+ dd');
+    assert.equal(await denied.textContent(), 'Bash (command), Read<File>');
     assert.deepEqual(errors, []);
 });
 

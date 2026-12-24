@@ -38,7 +38,7 @@ from job_text import PRODUCER_ANSWER, save_job_text
 from diagnosis import (DIAGNOSIS_SCHEMA, STOP_REASONS, Diagnosis, diagnosis_prompt, parse_diagnosis,
                        render_diagnosis)
 from failure_report import check_excerpt
-from verification import budget_stop, check_failure, job_status, outcome, worker_failure
+from verification import budget_stop, check_failure, denied_tools, job_status, outcome, worker_failure
 from datetime import datetime, timedelta, timezone
 import json
 import math
@@ -132,6 +132,9 @@ CODEX_APPROVAL_BLOCK_PATTERNS: tuple[re.Pattern[str], ...] = (
     re.compile(r"\bcommand\s+(?:rejected|denied)\s+by\s+(?:approval|policy|reviewer)\b", re.IGNORECASE),
     re.compile(r"\brequires\s+user\s+approval\b", re.IGNORECASE),
 )
+
+# agy adds this advice to each denial. Relay must not pass on a hint to turn off all permission checks.
+AGY_BYPASS_HINT = re.compile(r"\s*Alternatively, re-run with --dangerously-skip-permissions[^\n]*")
 
 def get_cooldowns_path() -> Path:
     return get_cache_dir() / "cooldowns.json"
@@ -1237,6 +1240,10 @@ def extract_run_diagnostics(
                     denials = [{"reason": block_hit}]
 
     blocked = len(denials) > 0
+    if provider == "gemini" and response.get("permission_denials"):
+        denials = response["permission_denials"]
+        # agy continues after a denial. Its answer stays usable, and a limit or sign-in error is the real cause.
+        blocked = not (valid or rate_info["rate_limited"] or auth_info["auth_error"] or budget_exceeded)
     dirty_files: list[str] | None = None
     if blocked or timed_out:
         effective_ok = False
@@ -1841,6 +1848,9 @@ def execute_single_run(
         if parsed is not None:
             payload["parsed"] = parsed
         payload.update(diag)
+        if prov == "gemini" and (tools := denied_tools(diag.get("permission_denials") or [])):
+            note = agy_permission_note(tools, answered=effective_ok)
+            payload["stderr"] = "\n".join(filter(None, (AGY_BYPASS_HINT.sub("", payload["stderr"]).rstrip(), note)))
         payload["resumed"] = bool(resume or continue_last)
         payload["job_id"] = job.key
         if result_schema:
@@ -1866,6 +1876,15 @@ def execute_single_run(
                 save_metrics(record_as, [record])
         rc = 0 if effective_ok else int(result["returncode"] or 1)
         return rc, payload
+
+
+def agy_permission_note(tools: list[str], *, answered: bool) -> str:
+    return (
+        f"No permission rule allows these Gemini tools, so agy denied them: {', '.join(tools)}. "
+        + ("The answer can be incomplete. " if answered else "")
+        + "Add a narrow rule to permissions.allow in the agy settings.json file, "
+        "or put the necessary text in the prompt."
+    )
 
 
 def compact_result(payload: dict[str, Any]) -> dict[str, Any]:

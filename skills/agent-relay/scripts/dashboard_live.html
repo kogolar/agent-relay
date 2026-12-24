@@ -794,10 +794,12 @@ function drawDetail(job) {
  }
  if (actions.childElementCount) header.append(actions);
  const body = node('div', undefined, 'detail-body');
+ const deniedTools = [...new Set(job.attempts.flatMap(attempt => attempt.denied_tools || []))];
  body.append(factList([
   ['Worker', [job.model, job.effort].filter(Boolean).join(' / ')], ['Phase', job.phase],
   ['Started', time(job.started_at)], ['Last updated', time(job.updated_at)],
-  ['Stop reason', job.stop_reason], ['Attempt timeout', job.timeout_seconds === null ? 'No worker limit' :
+  ['Stop reason', job.stop_reason], ['Denied tools', deniedTools.length ? deniedTools : undefined],
+  ['Attempt timeout', job.timeout_seconds === null ? 'No worker limit' :
    Number.isInteger(job.timeout_seconds) && job.timeout_seconds > 0 ? job.timeout_seconds + ' s (' + label(job.timeout_source) + ')' : 'Unknown'],
   ['Verified', job.verification_skipped === true ? 'Skipped' : job.verified], ['Workspace', job.cwd],
   ['Cost across attempts', job.attempts.length ? displayField('cost_total_usd', job.cost_total_usd) +

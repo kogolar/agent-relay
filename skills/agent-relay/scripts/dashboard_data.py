@@ -123,6 +123,8 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
                 **fields(comparison, ("exit_code", "diagnostic_changed")),
                 **{name: len(comparison.get(name, [])) for name in ("added", "resolved", "remaining")},
             }
+        if tools := text_list(attempt.get("denied_tools")):
+            details["denied_tools"] = tools
         attempts.append(details)
     baseline = job.get("baseline") or {}
     checks = upstream_checks(job)

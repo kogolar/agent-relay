@@ -64,6 +64,19 @@ BUDGET_ERROR_SUBTYPES = {
     "max_budget_usd",
 }
 
+def agy_denials(value: object) -> list[dict[str, str]]:
+    """Return the tools that headless agy denied, without entries of an unexpected shape."""
+    denials = []
+    for item in value if isinstance(value, list) else []:
+        if not isinstance(item, dict):
+            continue
+        names = {key: item[key].strip() for key in ("action", "display_name")
+                 if isinstance(item.get(key), str) and item[key].strip()}
+        if names:
+            denials.append(names)
+    return denials
+
+
 def parse_agy_json(stdout: str) -> dict[str, Any] | None:
     """Normalize `agy --output-format json` payload into unified orchestrator diagnostics."""
     parsed = maybe_parse_json(stdout)
@@ -102,6 +115,8 @@ def parse_agy_json(stdout: str) -> dict[str, Any] | None:
     }
     if parsed.get("structured_output") is not None:
         normalized["structured_output"] = parsed["structured_output"]
+    if denials := agy_denials(parsed.get("denied_actions")):
+        normalized["permission_denials"] = denials
     return normalized
 
 

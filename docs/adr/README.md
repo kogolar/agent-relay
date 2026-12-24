@@ -42,3 +42,4 @@
 | [0043](0043-cached-input-estimates.md) | Use the cached input price in cost estimates | Accepted | 2026-12-24 |
 | [0044](0044-usage-report.md) | Calculate one usage report in the runner | Accepted | 2026-12-24 |
 | [0045](0045-open-decisions.md) | Find open decisions in the runner | Accepted | 2026-12-24 |
+| [0046](0046-gemini-tool-denials.md) | Report tools that headless agy denied | Accepted | 2026-12-24 |

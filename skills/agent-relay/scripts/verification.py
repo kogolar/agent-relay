@@ -106,6 +106,16 @@ def require_check_command(argv: list[str], cwd: Path, *, field: str) -> None:
               "The check will fail if the worker does not create it.", file=sys.stderr)
 
 
+def denied_tools(denials: list[Any]) -> list[str]:
+    """Name each tool that agy denied once. An allow rule needs the action name, so show it too."""
+    names = []
+    for item in denials:
+        tool, action = item.get("display_name"), item.get("action")
+        if tool or action:
+            names.append(f"{tool} ({action})" if tool and action else tool or action)
+    return list(dict.fromkeys(names))
+
+
 def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict[str, Any]:
     usage = worker.get("usage") or {}
     record = {
@@ -120,6 +130,8 @@ def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict
         "resumed": bool(worker.get("resumed")),
         "verification_expected": False,
     }
+    if worker["provider"] == "gemini" and (tools := denied_tools(worker.get("permission_denials") or [])):
+        record["denied_tools"] = tools
     return {**record, **cost_estimate({**worker, **record})}
 
 

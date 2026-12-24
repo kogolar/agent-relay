@@ -15,6 +15,7 @@ import time
 import unittest
 from unittest.mock import patch
 
+from dashboard_data import job_details
 import orchestrator_job as oj
 from provider_quota import parse_codex_quota
 from runtime_state import (SnapshotRejected, delete_workflow_refs, snapshot, snapshot_worktree,
@@ -318,6 +319,57 @@ class ExecutionTests(ExecutionFixture):
         self.assertEqual(result["result"], answer)
         self.assertFalse(result["invalid_response"])
         self.assertIsNone(result.get("result_status"))
+
+    AGY_DENIAL = ('jetski: no output produced — a tool required the "command" permission that headless mode cannot prompt '
+                  "for, so it was auto-denied. Add an allow-rule under permissions.allow in settings.json (e.g. "
+                  "command(<target>)). Alternatively, re-run with --dangerously-skip-permissions to auto-approve all tools.")
+
+    def run_agy(self, *args: str, expected: int = 0, stderr: str = "", **fields: object) -> dict:
+        fake = self.repo.parent / "agy-denied"
+        reply = json.dumps({"status": "SUCCESS", "conversation_id": "c1", "num_turns": 1, **fields})
+        fake.write_text(f"#!{sys.executable}\nimport sys\nprint({reply!r})\nprint({stderr!r}, file=sys.stderr)\n",
+                        encoding="utf-8")
+        fake.chmod(0o700)
+        with patch.dict(os.environ, {"AGY_BIN": str(fake)}):
+            return self.cli("run", "--provider", "gemini", "--outside-antigravity", "--cwd", str(self.repo),
+                            "--prompt", "edit", *(args or ("--compact",)), expected=expected)
+
+    def test_agy_denial_without_an_answer_is_blocked(self) -> None:
+        denied = [{"action": "command", "display_name": "Bash"}]
+        for args in (("--wrap-json",), ("--compact",)):
+            with self.subTest(args=args):
+                result = self.run_agy(*args, expected=1, stderr=self.AGY_DENIAL, response="", denied_actions=denied)
+                self.assertEqual((result["status"], result["blocked"]), ("waiting_for_approval", True))
+                self.assertEqual(result["permission_denials"], denied)
+                self.assertIn("agy denied them: Bash (command). Add a narrow rule", result["stderr"])
+                self.assertIn('required the "command" permission', result["stderr"])
+                for unsafe in ("--dangerously-skip-permissions", "unblock"):
+                    self.assertNotIn(unsafe, json.dumps(result))
+                job = oj.load_job(result["job_id"])
+                self.assertEqual(job["stop_reason"], "blocked")
+                self.assertEqual(job_details(job)["attempts"][0]["denied_tools"], ["Bash (command)"])
+
+    def test_agy_denial_with_an_answer_is_a_warning(self) -> None:
+        result = self.run_agy(response="done", denied_actions=[{"action": "read_file", "display_name": "ReadFile"}] * 2)
+        self.assertEqual((result["ok"], result["blocked"], result["status"]), (True, False, "awaiting_acceptance"))
+        self.assertIn("agy denied them: ReadFile (read_file). The answer can be incomplete.", result["stderr"])
+        self.assertEqual(oj.load_job(result["job_id"])["attempts"][0]["denied_tools"], ["ReadFile (read_file)"])
+
+    def test_agy_empty_answer_without_a_usable_denial_is_invalid(self) -> None:
+        for denied in (None, [], "command", {"action": "command"}, [None, 3, "command", {}, {"action": 5}, {"action": " "}]):
+            with self.subTest(denied=denied):
+                result = self.run_agy(expected=1, response="", denied_actions=denied)
+                self.assertEqual((result["status"], result["blocked"]), ("failed", False))
+                self.assertEqual(oj.load_job(result["job_id"])["stop_reason"], "invalid_response")
+                self.assertEqual(result["permission_denials"], [])
+                self.assertNotIn("agy denied", result["stderr"])
+        result = self.run_agy(expected=1, response="")
+        self.assertEqual(oj.load_job(result["job_id"])["stop_reason"], "invalid_response")
+
+    def test_agy_denial_does_not_hide_a_usage_limit(self) -> None:
+        result = self.run_agy(expected=1, response="", status="ERROR", error="RESOURCE_EXHAUSTED: rate limit exceeded",
+                              denied_actions=[{"action": "command"}])
+        self.assertEqual(oj.load_job(result["job_id"])["stop_reason"], "rate_limited")
 
     def test_codex_cost_estimate_reaches_job_and_usage_reports(self) -> None:
         self.install_codex_fixture(10)

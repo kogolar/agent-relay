@@ -486,7 +486,7 @@ python3 "$RUNNER" reject-step JOB_ID --reason "TEXT"  # Skip a waiting workflow 
 | `budget_blocked` | Budget blocked | The job reached a token or cost limit. | Raise the limit, or make the task smaller. |
 | `timed_out` | Timed out | The attempt or the job ran too long. | Make the task smaller. Make sure that the check ends on its own. |
 | `authentication_required` | Sign-in required | The agent CLI is not signed in. | Sign in to that CLI in a terminal. |
-| `waiting_for_approval` | Waiting for approval | A Claude session waits for a permission. | Approve it with `unblock`. |
+| `waiting_for_approval` | Waiting for approval | The worker needs a permission. | For Claude, approve it with `unblock`. For Gemini, the details show the denied tools. Add a narrow rule to `permissions.allow` in the `agy` settings, or put the necessary text in the prompt. Then start the job again. |
 | `skipped` | Skipped | A workflow step did not start, because a step before it failed, you rejected it (`approval_rejected`), or nobody decided in time (`approval_timeout`). | Restart an eligible workflow or run it again. The individual recovery commands cannot start a skipped step. |
 
 ### Review the changes
