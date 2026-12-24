@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.17.1
+
+- The extension includes runner 1.20.1.
+- The cost of a job that resumes a session no longer includes the earlier jobs of that session. The usage report also corrects older jobs, so your totals can become lower.
+
 ## 1.17.0
 
 - The extension includes runner 1.20.0.
