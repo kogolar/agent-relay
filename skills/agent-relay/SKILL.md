@@ -54,7 +54,7 @@ python3 "$RUNNER" dispatch --host-provider "$HOST_PROVIDER" --task-type coding -
   --prompt "Implement the plan in the task context. If the code contradicts the plan, stop and report it."
 ```
 
-Do not use `approve_before` to approve a plan. The runner keeps a producer's result private, so the user cannot read the plan at that gate.
+In a workflow, `approve_before` can also gate a plan (runner 1.19.0 or newer). Tell the user to open the live dashboard, which shows the producer's result while the step waits. It needs saved job text. With an older runner or `--no-record-job-text`, the user cannot read the plan, so use the steps above. The result stays private to you: do not read it from the cache.
 
 ## Execute and verify
 

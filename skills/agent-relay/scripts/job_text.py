@@ -15,6 +15,7 @@ from runtime_state import atomic_json, get_cache_dir
 
 TEXT_LIMIT = 20_000
 # A workflow producer's answer is its result, and ADR-0019 keeps that content out of every record.
+# ADR-0047: the runner saves it here only when a step waits for the user's approval of that result.
 PRODUCER_ANSWER = "workflow_result"
 
 
@@ -51,6 +52,7 @@ def save_job_text(key: str, *, prompt: str | None = None, answer: object = None,
     if text is not None:
         data["answer"], data["answer_truncated"] = capped(text)
         data["answer_attempt"] = attempt
+        data.pop("answer_withheld", None)
     if withheld is not None:
         data["answer_withheld"] = withheld
     data["saved_at"] = datetime.now(timezone.utc).isoformat()

@@ -63,7 +63,7 @@ from worker_output import (
     extract_claude_usage, extract_result, maybe_parse_json, parse_agy_json, parse_codex_jsonl,
 )
 from workflow_results import (PRODUCER_INSTRUCTION, RESULT_SCHEMA, UPSTREAM_LIMIT, ResultError,
-                              estimate_tokens, render_upstream, validate_result)
+                              estimate_tokens, readable_result, render_upstream, validate_result)
 from worktree_changes import apply_worktree, worktree_file
 from worktree_lifecycle import cache_tree, list_worktrees, protect_background, remove_worktrees
 from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard_head, path_guard_result, read_changes,
@@ -2867,6 +2867,22 @@ class WorkflowRun:
         with plan.get("queue", nullcontext()):
             return self.run_queued(plan, results)
 
+    def results_for_approval(self, step: str) -> list[dict[str, str]]:
+        """Save the results that the user must approve, and say which job holds each text (ADR-0047)."""
+        shown = []
+        for dep in self.graph[step]:
+            source = self.plans_by_step[dep]
+            job = source["job"]
+            result = source.get("result_sink", {}).get("result")
+            if result is not None and self.args.record_job_text:
+                try:
+                    save_job_text(job.key, answer=readable_result(result), attempt=job.data["attempt"])
+                except (OSError, ValueError) as exc:
+                    # The user can still decide. The dashboard says that the result is not available.
+                    print(f"Warning: cannot save the result of step {dep}: {exc}", file=sys.stderr)
+            shown.append({"step": dep, "job_id": job.data.get("reused_from_job") or job.key})
+        return shown
+
     def await_approval(self, plan: dict[str, Any]) -> str | None:
         """Wait until the user approves the results of the step's prerequisites. A stop reason ends the wait."""
         job = plan["job"]
@@ -2875,10 +2891,13 @@ class WorkflowRun:
         approval: dict[str, Any] = {
             "for": self.graph[step], "requested_at": datetime.now(timezone.utc).isoformat(), "timeout_minutes": minutes,
             "checklist": [{"step": dep, "manual_checks": self.plans_by_step[dep]["manual_checks"]} for dep in self.graph[step]],
+            "results": self.results_for_approval(step),
         }
         job.update(AWAITING_STEP_APPROVAL, approval=approval)
         script = Path(__file__).resolve()
-        print(f"Step {step} waits for your approval of {', '.join(self.graph[step])} ({minutes} min). Approve: "
+        results = ("Read their results in the dashboard." if self.args.record_job_text else
+                   "Relay does not save their results, because saving prompts and answers is off.")
+        print(f"Step {step} waits for your approval of {', '.join(self.graph[step])} ({minutes} min). {results} Approve: "
               f"python3 {script} approve-step {job.key}. Reject: python3 {script} reject-step {job.key} "
               "--reason TEXT.", file=sys.stderr, flush=True)
         deadline = time.monotonic() + minutes * SECONDS_PER_MINUTE

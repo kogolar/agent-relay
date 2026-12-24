@@ -1239,7 +1239,7 @@ function activate(context) {
         } else {
             const checks = model.workflowFacts(job).filter(fact => fact.startsWith('Check before approval'));
             const detail = checks.length ? `Relay does not run these checks:\n${checks.join('\n')}`
-                : 'The runner starts the step with the results of its prerequisites.';
+                : 'The runner starts the step with the results of its prerequisites. To read them first, open the dashboard.';
             const approve = 'Approve Step';
             if (await vscode.window.showWarningMessage(`Approve ${jobTitle(job)}?`, { modal: true, detail }, approve) !== approve) return;
         }

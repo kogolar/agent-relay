@@ -36,6 +36,13 @@ skipped.update('skipped', stop_reason='prerequisite_failed')
 rejected = Job(task='coding', workflow_id=workflow, step_id='Rejected')
 rejected.update('rejected', attempts=[{'provider': 'gemini', 'model': 'gemini-4-neon', 'effort': 'medium',
     'worker_ok': False, 'denied_tools': ['Bash (command)', 'Read<File>']}] * 2)
+from job_text import save_job_text
+save_job_text(producer.key, answer='Decisions\\n- Keep <b>one</b> table')
+gate = Job(task='coding', workflow_id=workflow, step_id='Gate', depends_on=['Build<A>', 'Skipped'], record_job_text=False)
+gate_lock = gate.track()
+gate_lock.__enter__()
+gate.update('awaiting_step_approval', approval={'for': ['Build<A>', 'Skipped'], 'results': [
+    {'step': 'Build<A>', 'job_id': producer.key}, {'step': 'Skipped', 'job_id': skipped.key}]})
 bad = producer.path.parent / 'bad<record>.json'
 bad.write_text('fixture-private-damaged-data')
 os.environ['CLAUDE_CODE_SESSION_ID'] = '11111111-2222-4333-8444-555555555555'
@@ -53,7 +60,7 @@ with live_server(10, dict) as server:
     print(json.dumps({'port': server.server_port, 'producer': producer.key,
                       'consumer': consumer.key, 'skipped': skipped.key, 'rejected': rejected.key,
                       'planner': planner.key, 'coder': coder.key,
-                      'waiting': waiting.key}), flush=True)
+                      'waiting': waiting.key, 'gate': gate.key}), flush=True)
     server.serve_forever()
 `;
 
@@ -132,6 +139,17 @@ test('workflow links, complete commit IDs, and recovery controls in the live das
     await rejected.getByRole('button', { name: 'Retry job', exact: true }).waitFor({ state: 'visible' });
     const denied = rejected.locator('dt').filter({ hasText: /^Denied tools$/ }).locator('+ dd');
     assert.equal(await denied.textContent(), 'Bash (command), Read<File>');
+
+    await select(jobs.gate);
+    const gate = await detailFor(page, jobs.gate);
+    const result = step => gate.locator('.detail-top details').filter({ has: page.locator('summary', { hasText: `Result of ${step}` }) });
+    assert.equal(await result('Build<A>').locator('pre').textContent(), 'Decisions\n- Keep <b>one</b> table');
+    assert.match(String(await result('Skipped').textContent()), /did not save this result, because "Save prompts and answers" was off/);
+    assert.match(String(await gate.locator('.detail-top').textContent()), /Read the results below/);
+    await gate.getByRole('button', { name: 'Approve step', exact: true }).waitFor({ state: 'visible' });
+    if (process.env.RELAY_TEST_SCREENSHOT) await page.screenshot({ path: process.env.RELAY_TEST_SCREENSHOT });
+    await result('Build<A>').getByRole('link', { name: 'Open this step' }).click();
+    await detailFor(page, jobs.producer);
     assert.deepEqual(errors, []);
 });
 
@@ -151,8 +169,9 @@ test('groups jobs under their orchestrator and loads its activity on request', {
     await chat.waitFor({ state: 'visible' });
     assert.equal(await chat.count(), 1);
     // The review job started between the two jobs of the chat, and it must not split the group.
-    const rows = await page.locator('#job-rows tr').evaluateAll(list => list.slice(0, 4).map(row => row.querySelector('button').textContent));
-    assert.deepEqual(rows, ['Orchestrator · Claude', 'Coding', 'Planner', 'Review']);
+    const rows = await page.locator('#job-rows tr').evaluateAll(list => list.slice(0, 5).map(row => row.querySelector('button').textContent));
+    // The first row is the workflow step that waits for approval.
+    assert.deepEqual(rows, ['Coding', 'Orchestrator · Claude', 'Coding', 'Planner', 'Review']);
 
     await chat.click();
     const detail = page.locator('#detail[data-job^="chat-"]');

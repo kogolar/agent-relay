@@ -67,6 +67,13 @@ def validate_result(value: object) -> dict[str, list[str]]:
     return result
 
 
+def readable_result(result: dict[str, list[str]]) -> str:
+    """Write a valid result as plain text for a person."""
+    parts = [f"{name.replace('_', ' ').capitalize()}\n" + "\n".join(f"- {item}" for item in result[name])
+             for name in ALL_RESULT_FIELDS if result.get(name)]
+    return "\n\n".join(parts) or "The result has no entries."
+
+
 def _validate_items(name: str, items: object) -> list[str]:
     if not isinstance(items, list) or len(items) > MAX_ITEMS:
         raise ResultError("invalid", f"{name} must be a list of at most {MAX_ITEMS} strings.")

@@ -1,7 +1,7 @@
 # ADR-0019 Pass structured upstream results between workflow jobs
 
 - **Date** 2026-12-16
-- **Status** Accepted
+- **Status** Accepted. [ADR-0047](0047-results-at-the-approval-gate.md) changes §8 for results that an approval needs.
 - **Decider** The user approved this design after a review by Claude and GPT-6.3 Astra (Codex).
 
 This ADR extends [ADR-0007](0007-job-lifecycle.md) and [ADR-0009](0009-local-workflows.md). [ADR-0020](0020-verified-code-inheritance.md) adds code inheritance on top of it. [ADR-0024](0024-runner-checked-facts.md) adds two optional result fields to §3 and a runner-checked facts block next to the §4 upstream block.

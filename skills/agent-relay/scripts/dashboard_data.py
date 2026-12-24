@@ -81,6 +81,19 @@ def step_approval(job: dict[str, Any]) -> dict[str, Any] | None:
     return shown
 
 
+def approval_results(job: dict[str, Any]) -> list[dict[str, Any]] | None:
+    """The saved answers of the steps that the user must approve, only while the step waits."""
+    approval = job.get("approval")
+    if job["status"] != "awaiting_step_approval" or not isinstance(approval, dict):
+        return None
+    listed = approval.get("results")
+    # A runner before 1.19.0 does not list the jobs.
+    return [{"step": item["step"], "job_id": item["job_id"], "saved_text": saved_text(item["job_id"])}
+            for item in listed if isinstance(item, dict)
+            and all(isinstance(item.get(key), str) and item[key] for key in ("step", "job_id"))
+            ] if isinstance(listed, list) else None
+
+
 def upstream_checks(job: dict[str, Any]) -> list[dict[str, Any]] | None:
     """The earlier checks of a recheck_upstream step, without entries of the wrong type, or None."""
     listed = job.get("upstream_checks")
@@ -130,12 +143,14 @@ def job_details(job: dict[str, Any]) -> dict[str, Any]:
     checks = upstream_checks(job)
     manual = text_list(job.get("manual_checks"))
     approval = step_approval(job)
+    results = approval_results(job)
     return {
         **fields(job, JOB_FIELDS),
         **workflow_budget_fields(job),
         **({"upstream_checks": checks} if checks is not None else {}),
         **({"manual_checks": manual} if manual else {}),
         **({"approval": approval} if approval is not None else {}),
+        **({"approval_results": results} if results is not None else {}),
         "cancel_requested": job["status"] in ACTIVE and job_path(job["job_id"]).with_suffix(".cancel").exists(),
         "attempts": attempts,
         **cost_totals(attempts),

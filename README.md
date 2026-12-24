@@ -232,7 +232,7 @@ An approved three-attempt coding job can use Sonnet medium, Sonnet high and Astr
 
 `--max-input-tokens`, `--max-output-tokens` and `--max-job-cost-usd` check cumulative reported usage before retries. Missing usage stops the next attempt. One attempt can exceed a limit. Claude also gets the remaining dollar budget. The verifier can still run after a worker reaches a usage limit.
 
-Use the returned job ID with `status ID` for a snapshot or `watch ID` for JSON lines. A workflow step in `approve_before` waits until you run `approve-step ID` or `reject-step ID --reason TEXT`. After `cancel ID`, confirm that the worker or verifier stopped. Check the directory and previous spend. Preview `recover ID` or `retry ID` with `--dry-run`, a new prompt and a trusted verifier. Both keep the original restrictions, including review exclusions. Each linked dispatch has a new usage allowance. Recovery can reuse a session. Retry starts fresh.
+Use the returned job ID with `status ID` for a snapshot or `watch ID` for JSON lines. A workflow step in `approve_before` waits until you run `approve-step ID` or `reject-step ID --reason TEXT`. The live dashboard shows the results that you approve. After `cancel ID`, confirm that the worker or verifier stopped. Check the directory and previous spend. Preview `recover ID` or `retry ID` with `--dry-run`, a new prompt and a trusted verifier. Both keep the original restrictions, including review exclusions. Each linked dispatch has a new usage allowance. Recovery can reuse a session. Retry starts fresh.
 
 </details>
 
@@ -281,7 +281,7 @@ From runner 1.8.0, a result can also have `rejected` and `commands_run`. A step 
 
 `parallel` and its dry run show `runner_version`. Relay rejects duplicate IDs, missing prerequisites and cycles before launch. Use a shared checkout for sequential steps that inspect the same files. Producers, result consumers and steps that pass or receive code start fresh sessions.
 
-Missing, invalid or oversized results skip the consumer. Relay omits producer results from job records and normal output. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema, size limits and token estimate](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
+Missing, invalid or oversized results skip the consumer. Relay omits producer results from job records and normal output. It saves a result in the local job text only when you must approve it. Raw `--out-dir` streams can retain them. Consumer answers can repeat them. See the [result schema, size limits and token estimate](skills/agent-relay/SKILL.md#pass-results-to-a-later-step).
 
 ```json
 [
@@ -362,7 +362,7 @@ Benchmark reports stay separate. Pass `--benchmark-id ID` to `route`, `plan` or 
 
 **Local data.** Relay uses `~/.cache/agy-orchestrator/` unless you set `AGY_ORCHESTRATOR_CACHE_DIR`. Start the dashboard with the same cache. Keep active worktrees during cleanup. The [job records](skills/agent-relay/GUIDE.md#where-relay-keeps-data) in `jobs/` contain paths, session IDs, routing, usage and check status. They omit prompts, verifier commands and transcripts.
 
-Relay saves prompts and final answers separately in `job-text/` by default. It withholds result producers’ answers. Use `--no-record-job-text` to stop saving job text. Existing provider traces and handoffs can still be visible in the dashboard. See [ADR-0022](docs/adr/0022-dashboard-job-text.md). Usage records exclude prompts, paths, session IDs and transcripts. `--no-record-metrics` affects only metrics.
+Relay saves prompts and final answers separately in `job-text/` by default. It withholds result producers’ answers, except when a step in `approve_before` waits for your approval of them. Use `--no-record-job-text` to stop saving job text. Existing provider traces and handoffs can still be visible in the dashboard. See [ADR-0022](docs/adr/0022-dashboard-job-text.md). Usage records exclude prompts, paths, session IDs and transcripts. `--no-record-metrics` affects only metrics.
 
 ## Working outside Antigravity
 

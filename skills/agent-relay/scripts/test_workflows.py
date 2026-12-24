@@ -14,6 +14,7 @@ from unittest.mock import patch
 
 import dashboard
 from dashboard_commands import CommandPanel, FormParser
+from job_text import load_job_text
 import orchestrator_job as oj
 import orchestrator_settings as settings
 import runtime_state
@@ -1809,6 +1810,74 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertIn("awaiting_step_approval", [event["status"] for event in record["activity"]])
         self.assertFalse(job_path(b["job_id"]).with_suffix(".approval").exists())
 
+    def gate_details(self, *args: str, specs: list[dict] | None = None) -> tuple[dict, dict, str]:
+        """Run a workflow, and read the dashboard details of step b while it waits for approval."""
+        result = dict(test_execution.ProducerResultTests.RESULT, decisions=["plan-marker-71c3"], warnings=[])
+        self.install_workflow_worker({"a": {"structured_output": result}})
+        details = {}
+        control = oj.control
+
+        def decide(job_id: str, *rest: object, **options: object) -> object:
+            details.update(dashboard.snapshot(5, {}, live=True, selected=job_id)["detail"])
+            return control(job_id, *rest, **options)
+
+        with patch.object(oj, "APPROVAL_POLL_SECONDS", 0.01), patch.object(oj, "control", decide):
+            thread = self.decide_when_waiting("b", "approve-step")
+            report, err = self.run_steps(
+                specs or [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]}],
+                "--compact", *args, jobs={"approve_before": ["b"]})
+            thread.join()
+        self.assertNotIn("plan-marker", json.dumps(report) + err + json.dumps(self.cli("jobs")))
+        for path in (self.cache / "jobs").glob("*.json"):
+            self.assertNotIn("plan-marker", path.read_text())
+        return report, details, err
+
+    def test_user_can_read_a_producer_result_at_the_gate(self) -> None:
+        report, details, err = self.gate_details()
+        [shown] = details["approval_results"]
+        self.assertEqual((shown["step"], shown["job_id"]), ("a", report["jobs"][0]["job_id"]))
+        self.assertIn("Decisions\n- plan-marker-71c3", shown["saved_text"]["answer"])
+        self.assertNotIn("Warnings", shown["saved_text"]["answer"])
+        self.assertNotIn("answer_withheld", shown["saved_text"])
+        self.assertIn("Read their results in the dashboard.", err)
+        # After the decision, the text stays in the details of the producer only.
+        for job, visible in zip(report["jobs"], (True, False)):
+            detail = dashboard.snapshot(5, {}, live=True, selected=job["job_id"])["detail"]
+            self.assertEqual("plan-marker" in json.dumps(detail), visible)
+            self.assertNotIn("approval_results", detail)
+
+    def test_gate_does_not_save_a_result_when_saving_is_off(self) -> None:
+        _, details, err = self.gate_details("--no-record-job-text")
+        self.assertIsNone(details["approval_results"][0]["saved_text"])
+        self.assertIs(details["record_job_text"], False)
+        self.assertFalse(list((self.cache / "job-text").glob("*.json")))
+        self.assertIn("Relay does not save their results, because saving prompts and answers is off.", err)
+
+    def test_gate_saves_only_the_results_that_it_needs(self) -> None:
+        specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"], "results_from": ["a"]},
+                 {"id": "other"}, {"id": "last", "depends_on": ["other"], "results_from": ["other"]}]
+        result = dict(test_execution.ProducerResultTests.RESULT, decisions=["other-marker"])
+        install = self.install_workflow_worker
+        with patch.object(self, "install_workflow_worker",
+                          lambda replies: install({**replies, "other": {"structured_output": result}})):
+            report, _, _ = self.gate_details(specs=specs)
+        saved = load_job_text(report["jobs"][2]["job_id"])
+        self.assertEqual(saved["answer_withheld"], "workflow_result")
+        self.assertNotIn("answer", saved)
+
+    def test_gate_opens_when_a_result_cannot_be_saved(self) -> None:
+        save = oj.save_job_text
+
+        def fail_for_the_result(key: str, **parts: object) -> None:
+            if "plan-marker" in str(parts.get("answer")):
+                raise OSError("disk full")
+            save(key, **parts)
+
+        with patch.object(oj, "save_job_text", fail_for_the_result):
+            _, details, err = self.gate_details()
+        self.assertEqual(details["approval_results"][0]["saved_text"]["answer_withheld"], "workflow_result")
+        self.assertIn("cannot save the result of step a", err)
+
     def test_rejected_step_is_skipped_with_the_reason(self) -> None:
         self.install_workflow_worker({})
         specs = [{"id": "a"}, {"id": "b", "depends_on": ["a"]}, {"id": "c", "depends_on": ["b"]}]
@@ -2719,6 +2788,12 @@ class WorkflowTests(test_execution.ExecutionFixture):
         self.assertEqual(detail["manual_checks"], ["Open the page"])
         self.assertEqual(detail["approval"], {"for": ["a"], "decision": "rejected", "source": "cli",
                                               "reason": "Wrong file", "checklist": [{"step": "a", "manual_checks": []}]})
+        odd = Job(task="parallel", step_id="c", approval={"results": ["x", {"step": "a"}, {"step": "a", "job_id": "../x"}]})
+        with odd.track():
+            odd.update("awaiting_step_approval")
+            detail = dashboard.snapshot(5, {}, live=True, selected=odd.key)["detail"]
+            self.assertEqual([list(item["saved_text"]) for item in detail["approval_results"]], [["error"]])
+            odd.update("skipped")
         broken = Job(task="parallel", step_id="c", approval="yes", manual_checks="Open")
         broken.update("skipped")
         detail = dashboard.snapshot(5, {}, live=True, selected=broken.key)["detail"]

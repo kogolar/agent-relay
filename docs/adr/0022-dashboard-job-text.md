@@ -3,7 +3,7 @@
 - **Date** 2026-12-18
 - **Status** Accepted
 - **Decider** User
-- **Changed by** ADR-0040: Gemini sessions are now readable.
+- **Changed by** ADR-0040: Gemini sessions are now readable. [ADR-0047](0047-results-at-the-approval-gate.md): Relay saves a producer result that an approval needs.
 - **Changes** ADR-0007 (prompts out of job history) and ADR-0003 (handoff content out of the dashboard). ADR-0019 point 8 stays as it is.
 
 ## Context

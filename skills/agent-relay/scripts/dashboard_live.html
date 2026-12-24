@@ -662,16 +662,19 @@ function workflowStepLinks(steps, jobsByStep) {
    links.append(step);
    continue;
   }
-  const link = node('a', step, 'job-button');
-  link.href = '#job=' + id;
-  link.addEventListener('click', event => {
-   if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-   event.preventDefault();
-   selectJob(id);
-  });
-  links.append(link);
+  links.append(jobLink(step, id));
  }
  return links;
+}
+function jobLink(title, id) {
+ const link = node('a', title, 'job-button');
+ link.href = '#job=' + id;
+ link.addEventListener('click', event => {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  event.preventDefault();
+  selectJob(id);
+ });
+ return link;
 }
 function shortCommit(value) {
  if (typeof value !== 'string' || !value) return value;
@@ -762,6 +765,7 @@ function drawDetail(job) {
   detailPanel.replaceChildren(node('p', selected ? 'This job record is unavailable.' : 'Select a job to inspect its activity, attempts, and decisions.', 'empty'));
   return;
  }
+ const expandedFor = (title, expanded) => sameJob ? (open.get(title) ?? expanded) : expanded;
  const active = activeStatuses.includes(job.status);
  const header = node('div', undefined, 'detail-top');
  header.append(pill(job.status, active), node('h2', jobName(job)),
@@ -771,8 +775,15 @@ function drawDetail(job) {
   header.append(node('p', 'The worker has finished. These buttons only record your review.', 'muted'));
   actions.append(actionButton('Record approval', 'accept', job, 'primary'), actionButton('Record rejection', 'reject', job));
  } else if (job.status === 'awaiting_step_approval' && !job.cancel_requested) {
-  header.append(node('p', 'This step waits for your decision. Look at the results of ' +
-   (job.approval?.for?.join(', ') || 'its prerequisites') + ' and do the checks below before you approve.', 'muted'));
+  const results = job.approval_results || [];
+  const steps = job.approval?.for?.join(', ') || 'its prerequisites';
+  header.append(node('p', 'This step waits for your decision. ' + (results.some(item => item.saved_text?.answer) ?
+   'Read the results below' : 'Relay cannot show the results of ' + steps + ' here') +
+   '. Review the changed files and do the manual checks before you approve.', 'muted'));
+  for (const item of results) {
+   const title = 'Result of ' + item.step;
+   header.append(disclosure(title, approvalResult(job, item), expandedFor(title, true)));
+  }
   if (job.approval?.checklist?.some(item => item.manual_checks.length)) header.append(approvalChecklist(job.approval.checklist));
   actions.append(actionButton('Approve step', 'approve-step', job, 'primary'), actionButton('Reject step', 'reject-step', job),
    actionButton('Request cancellation', 'cancel', job));
@@ -857,7 +868,6 @@ function drawDetail(job) {
   [label(file.stream), file.exists ? node('span', file.path, 'mono') : file.path + ' (file not found)'])));
  if (job.parent_job && jobIdPattern.test(job.parent_job)) related.append(jobButton('Open parent job', job.parent_job));
  if (!related.textContent) related.append(node('p','No related records.', 'muted'));
- const expandedFor = (title, expanded) => sameJob ? (open.get(title) ?? expanded) : expanded;
  if (job.workflow_id) body.append(disclosure('Workflow', workflowFacts(job, new Map(workflowJobs)),
   expandedFor('Workflow', true)));
  const files = job.changed_files?.length ? changedFiles(job.changed_files) : node('p', 'No changed files recorded.', 'muted');
@@ -893,7 +903,7 @@ function savedTextSection(job, part) {
  if (saved?.error) box.append(node('p', saved.error, 'muted'));
  else if (part === 'prompt' && saved?.prompt) box.append(textBlock(saved.prompt, saved.prompt_truncated));
  else if (part === 'answer' && saved?.answer_withheld === 'workflow_result')
-  box.append(node('p', 'This job gives its result to other workflow steps. Relay does not save that result. Result status: ' +
+  box.append(node('p', 'This job gives its result to other workflow steps. Relay saves that result only when a step waits for your approval of it. Result status: ' +
    (job.result_status ? label(job.result_status) : 'unknown') + '.', 'muted'));
  else if (part === 'answer' && saved?.answer) {
   if (job.attempts.length > 1 && saved.answer_attempt) box.append(node('p', 'From attempt ' + saved.answer_attempt + '.', 'muted'));
@@ -995,6 +1005,15 @@ const jobActionPrompts = {
  reject: 'Record rejection of this result? The worker stays stopped, and files stay as they are.',
  'approve-step': 'Approve this step? The runner starts it with the results of its prerequisites. Relay does not run your manual checks.',
 };
+function approvalResult(job, {job_id: source, saved_text: saved}) {
+ const box = node('div');
+ if (saved?.answer) box.append(textBlock(saved.answer, saved.answer_truncated));
+ else box.append(node('p', saved?.error ||
+  (job.record_job_text === false ? 'Relay did not save this result, because "Save prompts and answers" was off for this workflow.' :
+   saved?.answer_withheld ? 'Relay could not save this result.' : 'This step has no saved answer.'), 'muted'));
+ if (jobIdPattern.test(source)) box.append(jobLink('Open this step', source));
+ return box;
+}
 function approvalChecklist(checklist) {
  const box = node('div');
  for (const item of checklist) {
