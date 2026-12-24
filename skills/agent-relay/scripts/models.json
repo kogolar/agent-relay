@@ -1,5 +1,5 @@
 {
-  "_comment": "Routing data for routing.py. Edit this file when models change; prices are estimates only.",
+  "_comment": "Routing data for routing.py. Edit this file when models change; prices are estimates only. cached_input_per_1m is the standard short-context rate for cached input. Without it, cached input uses the input rate.",
   "models": {
     "gemini-4-hydrogen": {
       "provider": "gemini",
@@ -8,6 +8,7 @@
       "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"},
       "display_name": "Gemini 4 Hydrogen",
       "input_per_1m": 1.5,
+      "cached_input_per_1m": 0.075,
       "output_per_1m": 7.5
     },
     "gemini-4-neon": {
@@ -17,6 +18,7 @@
       "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "xhigh", "max": "xhigh"},
       "display_name": "Gemini 4 Neon",
       "input_per_1m": 3.0,
+      "cached_input_per_1m": 0.15,
       "output_per_1m": 15.0
     },
     "gemini-4-carbon": {
@@ -26,6 +28,7 @@
       "agy_efforts": {"medium": "medium", "high": "high", "xhigh": "high", "max": "high"},
       "display_name": "Gemini 4 Carbon",
       "input_per_1m": 4.0,
+      "cached_input_per_1m": 0.2,
       "output_per_1m": 20.0
     },
     "claude-haiku-5-5": {
@@ -75,6 +78,7 @@
       "execution": "cli",
       "display_name": "GPT-6 Luna",
       "input_per_1m": 0.1,
+      "cached_input_per_1m": 0.01,
       "output_per_1m": 0.5
     },
     "gpt-6.1-terra": {
@@ -82,6 +86,7 @@
       "execution": "cli",
       "display_name": "GPT-6.1 Terra",
       "input_per_1m": 1.0,
+      "cached_input_per_1m": 0.05,
       "output_per_1m": 5.0
     },
     "gpt-6.2-sol": {
@@ -89,6 +94,7 @@
       "execution": "cli",
       "display_name": "GPT-6.2 Sol",
       "input_per_1m": 2.0,
+      "cached_input_per_1m": 0.1,
       "output_per_1m": 10.0
     },
     "gpt-6.3-astra": {
@@ -96,6 +102,7 @@
       "execution": "cli",
       "display_name": "GPT-6.3 Astra",
       "input_per_1m": 8.0,
+      "cached_input_per_1m": 0.4,
       "output_per_1m": 40.0
     }
   },

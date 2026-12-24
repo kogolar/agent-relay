@@ -1,7 +1,7 @@
 # ADR-0011 Estimate model costs from recorded tokens
 
 - **Date** 2026-12-14
-- **Status** Accepted
+- **Status** Accepted. [ADR-0043](0043-cached-input-estimates.md) replaces the rule for cached input.
 - **Decider** Codex
 
 ## Context

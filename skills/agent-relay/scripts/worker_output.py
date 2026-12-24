@@ -85,7 +85,8 @@ def parse_agy_json(stdout: str) -> dict[str, Any] | None:
             "input_tokens": inp,
             "cache_creation_input_tokens": cache_create,
             "cache_read_input_tokens": cache_read,
-            "total_input_tokens": max(inp, cache_read + cache_create),
+            # agy reports more cached than input tokens, so its input count excludes the cached part.
+            "total_input_tokens": inp + cache_read + cache_create,
             "output_tokens": _as_int(raw_usage.get("output_tokens")),
             "thinking_tokens": _as_int(raw_usage.get("thinking_tokens")),
         }
