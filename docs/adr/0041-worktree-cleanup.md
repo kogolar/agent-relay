@@ -1,7 +1,7 @@
 # ADR-0041 Remove selected worktrees of finished jobs
 
 - **Date** 2026-12-22
-- **Status** Proposed
+- **Status** Accepted. The user approved it on 2026-12-24 (#39).
 
 ## Context
 
