@@ -314,7 +314,7 @@ Set `PACKET` to the reported file path first. Remove `--dry-run` to continue. Fo
 
 ### Dashboards
 
-Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` for a searchable offline copy. Choose a new filename each time. Counts cover all foreground jobs in the cache. `--limit 20` shows 20 recent jobs or sets the live page size. Dashboard views read local records. Only **Check quota now** makes a live quota request.
+Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` for a searchable offline copy. Choose a new filename each time. Counts cover all foreground jobs in the cache. `--limit 20` shows 20 recent jobs or sets the live page size. Dashboard views read local records. The live dashboard also reads the provider quota every 3 minutes, without tokens. Change the interval or turn it off with **Check automatically** in the **Usage** tab.
 
 The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
 

@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.19.0
+
+- The extension includes runner 1.22.0.
+- Relay now reads the quota of each provider every 3 minutes while VS Code or the dashboard is open. A check costs no tokens.
+- **Check automatically** in the usage report changes the interval or turns the checks off. **Check quota now** always works. The dashboard settings and the new **Relay: Quota Check Minutes** setting have the interval too.
+- The quota now shows the used part of each window, not the part that is left. The line on the bar shows how much of the time is gone.
+
 ## 1.18.0
 
 - The extension includes runner 1.21.0.
