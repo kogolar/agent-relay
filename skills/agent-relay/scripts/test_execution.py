@@ -64,7 +64,11 @@ if "stop" in sys.argv[-1]:
     print("Rate limit exceeded, try again in 15 minutes", file=sys.stderr)
     sys.exit(1)
 Path("app.py").write_text(level)
-print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":0.2, "result":"done",
+# Claude Code reports the cost of the whole session, so a resumed run adds to the earlier runs.
+total = Path(__file__).with_name("cost-" + Path.cwd().name)
+cost = 0.2 + (float(total.read_text()) if "--resume" in sys.argv and total.exists() else 0)
+total.write_text(str(cost))
+print(json.dumps({"session_id":"local", "num_turns":2, "total_cost_usd":cost, "result":"done",
                   "usage":{"input_tokens":10,"cache_read_input_tokens":5,"output_tokens":3}}))
 """, encoding="utf-8")
         fake.chmod(0o700)
@@ -668,6 +672,23 @@ class ExecutionTests(ExecutionFixture):
             result = self.cli("route", "--outside-antigravity", "--task-type", "ui_prototype")
         self.assertEqual(result["fallback_chain"][0]["quota"]["status"], "exhausted")
         self.assertEqual(result["selected"]["provider"], "claude")
+
+    def test_resumed_run_saves_only_its_own_cost(self) -> None:
+        # Like Claude Code, this worker reports the cost of the whole session.
+        (self.repo.parent / "claude").write_text("#!" + sys.executable + """
+import json, sys
+print(json.dumps({"type": "result", "session_id": "local", "result": "done", "total_cost_usd": float(sys.argv[-1]),
+                  "usage": {"input_tokens": 10, "cache_read_input_tokens": 5, "output_tokens": 3}}))
+""")
+        common = ["--provider", "claude", "--cwd", str(self.repo), "--compact"]
+        results = [self.cli("run", *common, "--prompt", "1.5"), self.cli("resume", "local", *common, "--prompt", "2.0"),
+                   self.cli("resume", "local", *common, "--prompt", "2.75")]
+        self.assertEqual([row["total_cost_usd"] for row in results], [1.5, 0.5, 0.75])
+        saved = [oj.load_job(row["job_id"])["attempts"][0] for row in results]
+        self.assertEqual([row["cost_usd"] for row in saved], [1.5, 0.5, 0.75])
+        self.assertEqual([row.get("usage_scope") for row in saved], [None, "run", "run"])
+        self.assertNotIn("session_totals", results[0])
+        self.assertEqual(sum(oj.job_totals(row)["cost_usd"] for row in oj.recent_jobs()), 2.75)
 
     def test_isolated_changes_and_resume(self) -> None:
         result = self.cli("run", "--provider", "claude", "--cwd", str(self.repo), "--model",

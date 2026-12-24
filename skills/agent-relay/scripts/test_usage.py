@@ -21,6 +21,7 @@ from job_state import Job
 import orchestrator_job as oj
 from provider_quota import ProviderQuota, QuotaWindow
 import quota_history
+from session_usage import run_usage, with_run_usage
 from quota_history import history_path, latest_quota, pace, read_history, record_quota
 from usage_stats import compact_usage, forecast, job_totals, project_root, usage_report
 from verification import require_check_command
@@ -90,6 +91,60 @@ class CachedInputCostTests(unittest.TestCase):
         parsed = parse_agy_json(json.dumps({"status": "SUCCESS", "response": "ok", "usage": {
             "input_tokens": 1000, "output_tokens": 50, "cache_read_tokens": 9000}}))
         self.assertEqual(parsed["usage"]["total_input_tokens"], 10_000)
+
+
+class SessionUsageTests(unittest.TestCase):
+    """A CLI counts from the start of the session, so each run must get only its own part (ADR-0048)."""
+
+    def costs(self, *jobs: dict[str, Any]) -> list[float | None]:
+        rows = with_run_usage(list(jobs))
+        return [job_totals(row)["cost_usd"] for row in rows]
+
+    def test_resumed_claude_runs_share_one_running_cost(self) -> None:
+        runs = [job(attempt(cost_usd=cost, resumed=index > 0), days_ago=3 - index, session_id="s")
+                for index, cost in enumerate((6.5, 11.75, 15.0))]
+        self.assertEqual(self.costs(*reversed(runs)), [3.25, 5.25, 6.5])
+        # Claude counts the tokens for each run, so they stay.
+        self.assertEqual({row["attempts"][0]["input_tokens"] for row in with_run_usage(runs)}, {1000})
+        self.assertEqual(runs[2]["attempts"][0]["cost_usd"], 15.0)
+
+    def test_resumed_codex_and_gemini_runs_share_running_token_counts(self) -> None:
+        for provider, model in (("codex", "gpt-6.3-astra"), ("gemini", "gemini-4-neon")):
+            with self.subTest(provider=provider):
+                def run(scale: int, provider: str = provider, model: str = model, **fields: Any) -> dict[str, Any]:
+                    row = attempt(provider=provider, model=model, cost_usd=None, input_tokens=1000 * scale,
+                                  cache_read_tokens=900 * scale, output_tokens=10 * scale, thinking_tokens=scale, **fields)
+                    return {**row, **cost_estimate(row)}
+                first, second = with_run_usage([job(run(1), days_ago=1, session_id="s"),
+                                                job(run(4, resumed=True), session_id="s")])
+                self.assertEqual([second["attempts"][0][key] for key in ("input_tokens", "cache_read_tokens", "output_tokens",
+                                                                        "thinking_tokens")], [3000, 2700, 30, 3])
+                self.assertAlmostEqual(job_totals(second)["cost_usd"], 3 * job_totals(first)["cost_usd"])
+
+    def test_retries_in_one_job_and_other_sessions(self) -> None:
+        retried = job(attempt(cost_usd=2.0), attempt(cost_usd=3.0, resumed=True), session_id="a")
+        other = job(attempt(cost_usd=4.0), session_id="b")
+        fresh = job(attempt(cost_usd=1.0), attempt(cost_usd=2.0, resumed=False), days_ago=1, session_id="c")
+        self.assertEqual(self.costs(retried, other, fresh), [3.0, 4.0, 3.0])
+
+    def test_new_records_stay_and_help_to_correct_an_old_one(self) -> None:
+        jobs = [job(attempt(cost_usd=2.0), days_ago=2, session_id="s"),
+                job(attempt(cost_usd=1.0, resumed=True, usage_scope="run"), days_ago=1, session_id="s"),
+                job(attempt(cost_usd=3.5, resumed=True), session_id="s")]
+        self.assertEqual(self.costs(*jobs), [2.0, 1.0, 0.5])
+
+    def test_missing_earlier_run_makes_the_cost_unknown(self) -> None:
+        self.assertEqual(self.costs(job(attempt(cost_usd=9.0, resumed=True), session_id="s")), [None])
+
+    def test_lower_total_starts_a_new_count(self) -> None:
+        self.assertEqual(run_usage("claude", None, 0.5, {"cost_usd": 2.0}), (None, 0.5, {"cost_usd": 0.5}))
+
+    def test_run_without_a_count_keeps_the_session_totals(self) -> None:
+        before = {"input_tokens": 100, "output_tokens": 10}
+        self.assertEqual(run_usage("codex", None, None, before), (None, None, before))
+        usage, _, totals = run_usage("codex", {"input_tokens": 150, "output_tokens": 30}, None, before)
+        self.assertEqual((usage, totals), ({"input_tokens": 50, "output_tokens": 20},
+                                           {"input_tokens": 150, "output_tokens": 30}))
 
 
 class UsageReportTests(CacheTestCase):

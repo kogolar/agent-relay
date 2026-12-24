@@ -11,7 +11,7 @@ def _rate(value: object) -> bool:
     return type(value) in (int, float) and math.isfinite(value) and value >= 0
 
 
-def _price(attempt: dict[str, Any], rates: dict[str, float]) -> dict[str, Any]:
+def price(attempt: dict[str, Any], rates: dict[str, float]) -> dict[str, Any]:
     """Price an attempt whose input and output counts are known. Input includes the cached part."""
     input_tokens, output_tokens = attempt["input_tokens"], attempt["output_tokens"]
     cached = attempt.get("cache_read_tokens")
@@ -42,7 +42,7 @@ def _saved_estimate(attempt: dict[str, Any], catalog: dict[str, Any] | None) -> 
             # A changed input rate means that the catalog discount belongs to other prices.
             or catalog.get("input_per_1m") != rates["input_per_1m"] or not _has_counts(attempt)):
         return saved
-    return _price(attempt, {**rates, "cached_input_per_1m": catalog["cached_input_per_1m"]})
+    return price(attempt, {**rates, "cached_input_per_1m": catalog["cached_input_per_1m"]})
 
 
 def cost_estimate(attempt: dict[str, Any]) -> dict[str, Any]:
@@ -64,7 +64,7 @@ def cost_estimate(attempt: dict[str, Any]) -> dict[str, Any]:
     if not _has_counts(attempt) or not all(_rate(catalog.get(key)) for key in ("input_per_1m", "output_per_1m")):
         return result
     keys = ("input_per_1m", "output_per_1m", "cached_input_per_1m")
-    return _price(attempt, {key: catalog[key] for key in keys if _rate(catalog.get(key))})
+    return price(attempt, {key: catalog[key] for key in keys if _rate(catalog.get(key))})
 
 
 def cache_savings(attempt: dict[str, Any]) -> float | None:

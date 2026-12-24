@@ -13,6 +13,7 @@ from typing import Any
 from costs import cost_totals
 from job_state import ACTIVE, SKIPPED, load_job
 from runtime_state import get_cache_dir
+from session_usage import with_run_usage
 
 
 def recent_jobs(*, skipped_records: list[str] | None = None) -> list[dict[str, Any]]:
@@ -34,7 +35,7 @@ def recent_jobs(*, skipped_records: list[str] | None = None) -> list[dict[str, A
         skipped_records.extend(skipped)
     elif skipped:
         print("Warning: Skipped unreadable or invalid job records: " + ", ".join(skipped), file=sys.stderr)
-    return sorted(jobs, key=lambda row: row["started_at"], reverse=True)
+    return sorted(with_run_usage(jobs), key=lambda row: row["started_at"], reverse=True)
 
 
 def performance(jobs: list[dict[str, Any]]) -> list[dict[str, Any]]:

@@ -21,7 +21,11 @@ base = Path(os.environ["REVIEW_TEST_DIR"])
 run = len(list(base.glob("worker-*"))) + 1
 (base / f"worker-{run}").write_text(sys.argv[-1])
 exec((base / "worker.py").read_text())
-print(json.dumps({"session_id": "local", "num_turns": 2, "total_cost_usd": 0.2, "result": "done",
+# Claude Code reports the cost of the whole session, so a resumed run adds to the earlier runs.
+total = Path(__file__).with_name("cost-" + Path.cwd().name)
+cost = 0.2 + (float(total.read_text()) if "--resume" in sys.argv and total.exists() else 0)
+total.write_text(str(cost))
+print(json.dumps({"session_id": "local", "num_turns": 2, "total_cost_usd": cost, "result": "done",
                   "usage": {"input_tokens": 10, "output_tokens": 3}}))
 """
 REVIEWER = """

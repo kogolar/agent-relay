@@ -132,6 +132,8 @@ def attempt_record(worker: dict[str, Any], check: dict[str, Any] | None) -> dict
     }
     if worker["provider"] == "gemini" and (tools := denied_tools(worker.get("permission_denials") or [])):
         record["denied_tools"] = tools
+    if worker.get("usage_scope"):
+        record["usage_scope"] = worker["usage_scope"]
     return {**record, **cost_estimate({**worker, **record})}
 
 

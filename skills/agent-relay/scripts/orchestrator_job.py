@@ -57,6 +57,7 @@ from provider_quota import (
     HostQuotaBlocked, HostReserve, ProviderQuota, QuotaExhausted, read_provider_quota, require_quota,
 )
 from quota_history import QUOTA_PROVIDERS, record_quota
+from session_usage import RUN, run_usage, saved_totals
 from shared_skills import discover_skills, resolve_skills_for_injection
 from worker_output import (
     _find_pattern_match, detect_auth_error, detect_budget_exceeded, detect_rate_limit,
@@ -1132,7 +1133,7 @@ PUBLIC_PRODUCER_FIELDS: tuple[str, ...] = (
     "partial_work", "failure_stage", "verification_expected", "verified", "snapshot_commit", "check_cwd",
     "upstream_checks", "facts_chars", "unmentioned_files", "manual_checks", "approval", "attempts",
     "session_id", "resumable", "resumed", "blocked", "dirty_files", "handoff_file", "stdout_file", "stderr_file",
-    "usage", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
+    "usage", "usage_scope", "num_turns", "total_cost_usd", "estimated_cost_usd", "estimate_rates",
     "rate_limited", "auth_error", "budget_exceeded", "host_quota_blocked", "reset_at", "reset_in_minutes",
     "recommended_action", "suggested_fallbacks", "attached_skills", "skill_warnings",
     "workflow_budget_usd", "workflow_budget_reservation_usd", "workflow_budget_charge_usd", "path_guard",
@@ -1173,6 +1174,7 @@ def extract_run_diagnostics(
     plain_text: bool = False,
     producer: bool = False,
     risk: str = "standard", policy: str = "balanced", required: list[str] | None = None,
+    resumed: bool = False, resume: str | None = None,
 ) -> dict[str, Any]:
     """Normalize diagnostics across Claude and Codex runs, recording cooldowns and Handoff Packets."""
     rate_info = detect_rate_limit(parsed, ok=ok, stdout=stdout, stderr=stderr, producer=producer)
@@ -1238,6 +1240,10 @@ def extract_run_diagnostics(
                 )
                 if block_hit:
                     denials = [{"reason": block_hit}]
+
+    # Before the checks below: the cost of an earlier run does not show that this run did any work.
+    before = saved_totals(provider, session_id or resume) if resumed else None
+    usage, total_cost_usd, session_totals = run_usage(provider, usage, total_cost_usd, before)
 
     blocked = len(denials) > 0
     if provider == "gemini" and response.get("permission_denials"):
@@ -1353,6 +1359,8 @@ def extract_run_diagnostics(
         "num_turns": num_turns,
         "models_used": models_used,
         "usage": usage,
+        **({"usage_scope": RUN} if before is not None else {}),
+        "session_totals": session_totals,
         "partial_work": partial_work,
         "failure_stage": failure_stage,
         "reset_at": reset_at,
@@ -1827,7 +1835,9 @@ def execute_single_run(
             producer=result_schema,
             risk=risk, policy=policy, required=required,
             restricted=restricted or sandbox == "read-only",
+            resumed=bool(resume or continue_last), resume=resume,
         )
+        session_totals = diag.pop("session_totals")
         if diag["resumable"] and persist_state:
             atomic_json(session_file(prov, diag["session_id"]), {
                 **policy_fields(host_reserve, allowed),
@@ -1835,6 +1845,7 @@ def execute_single_run(
                 "task": task or "", "author": author or "", "complexity": complexity,
                 "risk": risk, "routing_policy": policy, "required": required,
                 "restricted": "yes" if restricted or sandbox == "read-only" else "no",
+                **({"usage_totals": session_totals} if session_totals else {}),
             })
         effective_ok = bool(diag.pop("effective_ok"))
 
@@ -4641,6 +4652,7 @@ def cmd_review(args: argparse.Namespace) -> int:
                                        ok=res["ok"], stdout=res["stdout"], stderr=res["stderr"],
                                        timed_out=res["timed_out"], host_reserve=args.host_reserve,
                                        task="review", author=args.author_provider, allowed=[prov])
+        diag.pop("session_totals")
         res.update(ok=diag["effective_ok"], job_id=job.key)
         row = {**res, **diag, "parsed": parsed}
         res["outcome"] = outcome(row)
