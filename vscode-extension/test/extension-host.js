@@ -9,7 +9,7 @@ const { dispatchArgs, follow, run: invoke } = require('../runner');
 const { validPlan } = require('../model');
 
 const COMMANDS = ['preview', 'runWithSelection', 'runForFile', 'runFromEditor', 'refresh', 'details', 'logs',
-    'openChange', 'openWorktree', 'showChanges', 'applyWorktree', 'cancel', 'acceptJob', 'rejectJob', 'dashboard'];
+    'openChange', 'openWorktree', 'showChanges', 'applyWorktree', 'cancel', 'acceptJob', 'rejectJob', 'dashboard', 'orchestratorActivity'];
 
 async function checkWorkflow(extension) {
     const subscriptions = [];
@@ -22,6 +22,7 @@ async function checkWorkflow(extension) {
     const worktreeCommands = [];
     const modalAnswers = [];
     const diffs = [];
+    const links = [];
     let diffProvider;
     let answer;
     let details;
@@ -72,6 +73,7 @@ async function checkWorkflow(extension) {
             async showErrorMessage(message) { refused.push(message); },
             async showWarningMessage(message) { warnings.push(message); return answer; },
         }),
+        env: override(vscode.env, { async openExternal(uri) { links.push(uri.toString()); return true; } }),
         workspace: override(vscode.workspace, {
             registerTextDocumentContentProvider(scheme, provider) {
                 assert.equal(scheme, 'relay-worktree');
@@ -106,6 +108,15 @@ async function checkWorkflow(extension) {
         const workspaceState = { get: key => stored.get(key), update: async (key, value) => { stored.set(key, value); } };
         entry.exports.activate({ extension, extensionPath: extension.extensionPath, subscriptions, workspaceState });
         await ready;
+        const chat = tree.getChildren().find(item => item.kind === 'orchestrator');
+        const chatItem = tree.getTreeItem(chat);
+        assert.deepEqual([chatItem.label, chatItem.description, chatItem.contextValue],
+            ['Orchestrator · claude', '1 job', 'orchestrator']);
+        const [planner] = tree.getChildren(chat);
+        assert.equal(tree.getTreeItem(planner).label, 'planner · 44444444');
+        assert.equal(tree.getParent(planner), chat);
+        await handlers.get('agentRelay.orchestratorActivity')(chat);
+        assert.match(links[0] ?? '', new RegExp(`^http://127\\.0\\.0\\.1:\\d+/#orchestrator(=|%3D)${'4'.repeat(32)}$`));
         const element = tree.getChildren().find(item => item.id === '1'.repeat(32));
         assert.ok(element, 'Show the worktree step in its original workspace.');
         const item = tree.getTreeItem(element);

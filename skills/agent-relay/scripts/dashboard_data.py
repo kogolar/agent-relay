@@ -10,6 +10,7 @@ import sys
 from typing import Any
 
 from costs import cost_estimate, cost_totals
+from host_session import host_chat_key
 from job_state import ACTIVE, job_path
 from job_text import TEXT_LIMIT, capped, load_job_text
 from job_trace import read_trace
@@ -188,6 +189,13 @@ def job_handoff(job: dict[str, Any]) -> dict[str, Any]:
 
 def job_trace(job: dict[str, Any]) -> dict[str, Any]:
     return read_trace(job.get("provider"), job.get("session_id"))
+
+
+def host_trace(job: dict[str, Any]) -> dict[str, Any]:
+    """The latest activity of the chat that started this job."""
+    if host_chat_key(job) is None:
+        return {"available": False, "reason": "This job has no link to the chat that started it."}
+    return read_trace(job["host_provider"], job["host_session_id"], latest=True)
 
 
 def stored_files(cache: Path, folder: str, pattern: str) -> list[Path]:

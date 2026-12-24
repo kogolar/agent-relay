@@ -255,6 +255,8 @@ The view title bar has three buttons:
 | Refresh | **Relay: Refresh Jobs** | Reads the job records again. |
 | Dashboard | **Relay: Open Dashboard** | Starts the live dashboard and opens it in your browser. |
 
+The view puts the jobs of one chat under an **Orchestrator** row. Select the button on this row to open the activity of the chat in the dashboard.
+
 ### Four ways to start a job
 
 | Start from | Command | Relay sends to the agent |
@@ -514,7 +516,11 @@ The four cards at the top filter the list:
 | Needs review | Finished jobs that wait for your decision. |
 | Decided | Approved or rejected jobs. |
 
-Use **Search jobs** to find a job by job ID, workflow, step, task, model, provider, status, or stop reason. Use **Status** to show one status. Use **Previous** and **Next** to change the page. `--limit` sets the number of jobs on each page.
+Jobs that one chat started are together under an **Orchestrator** row. The orchestrator is your chat in Claude Code, Codex, or Antigravity. A job has no orchestrator if you started it from the dashboard or the extension, if it has no host provider, or if it is from an older version of Relay.
+
+Select the **Orchestrator** row to see its jobs. Open **Activity** to load the latest messages and tool calls of the chat. Relay reads them from the session file of the host and does not save a copy. It does not show your own messages or the reasoning text. Select **Reload activity** to read the file again.
+
+Use **Search jobs** to find a job by job ID, workflow, step, role, task, model, provider, status, or stop reason. Use **Status** to show one status. Use **Previous** and **Next** to change the page. `--limit` sets the number of jobs on each page.
 
 Select a job to see its details on the right. The details have these sections:
 
@@ -528,7 +534,7 @@ Select a job to see its details on the right. The details have these sections:
 | Changed files | The files that the job changed, with their Git status. |
 | Activity log | Each status change, with the time, the phase, and the model. Older jobs can have only one entry. |
 | Attempts and verification | Each attempt: provider, effort, worker result, check exit code, failure, tokens, time, and cost. It also shows the baseline check, if you used `--baseline`. |
-| Work trace | Loads when you open it. The model's messages and each tool call with its input and output, from the Claude or Codex session of the last attempt. The providers hide the reasoning text, so the trace shows only the number of hidden reasoning steps. Gemini sessions cannot be read. |
+| Work trace | Loads when you open it. The model's messages and each tool call with its input and output, from the session of the last attempt. The trace shows the number of reasoning steps, but not their text. |
 | Handoff packet | Only for a job with a handoff file. Loads when you open it. The original prompt, the changed files, the diff, and the suggested fallbacks. |
 | Routing decisions | The routing policy, the risk, the complexity, the host provider and reserve, the allowed providers, the limits, the planned attempts, the candidate models, and the skipped attempts. |
 | Related records | The benchmark, the handoff file, the stdout and stderr files of `parallel --out-dir`, and the parent job. |

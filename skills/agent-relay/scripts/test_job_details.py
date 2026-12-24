@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import dashboard
 import dashboard_data
+from host_session import host_chat_key, host_session_id, without_host_session
 from job_state import Job
 import job_text
 from job_text import load_job_text, save_job_text, text_path
@@ -24,6 +25,7 @@ import test_execution
 import test_workflows
 
 CLAUDE_SESSION = "11111111-2222-4333-8444-555555555555"
+GEMINI_SESSION = "22222222-3333-4444-8555-666666666666"
 CODEX_SESSION = "01a283af-1bf1-76b2-92fb-8430afb1d261"
 
 
@@ -45,6 +47,20 @@ def claude_transcript(home: Path) -> None:
             {"type": "tool_result", "tool_use_id": "t2", "content": [{"type": "text", "text": "print(1)"}]}]}},
         {"type": "assistant", "isSidechain": True, "message": {"content": [{"type": "text", "text": "subagent"}]}},
     ], tail='{"type": "assistant", "mess')
+
+
+def gemini_transcript(home: Path, folder: str = "antigravity-cli") -> None:
+    logs = home / ".gemini" / folder / "brain" / GEMINI_SESSION / ".system_generated" / "logs"
+    header = "Created At: 2026-12-24T10:00:00Z\nCompleted At: 2026-12-24T10:00:01Z\n"
+    write_lines(logs / "transcript.jsonl", [
+        {"type": "USER_INPUT", "source": "USER_EXPLICIT", "status": "DONE", "content": "user text"},
+        {"type": "PLANNER_RESPONSE", "source": "MODEL", "status": "DONE", "thinking": "secret reasoning",
+         "content": "I will look.", "tool_calls": [
+             {"name": "run_command", "args": {"CommandLine": "\"rg -n \\\"x\\\"\"", "WaitMsBeforeAsync": "1"}},
+             {"name": "read_file", "args": {"Path": "/repo/app.py"}}]},
+        {"type": "GENERIC", "source": "MODEL", "status": "DONE", "exit_code": 1, "content": header + "no match"},
+        {"type": "GENERIC", "source": "MODEL", "status": "DONE", "content": header + "print(1)"},
+    ])
 
 
 def codex_transcript(home: Path) -> None:
@@ -179,7 +195,7 @@ class WorkTraceTests(unittest.TestCase):
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
         env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.base / "claude"),
-                                      "CODEX_HOME": str(self.base / "codex")})
+                                      "CODEX_HOME": str(self.base / "codex"), "HOME": str(self.base)})
         env.start()
         self.addCleanup(env.stop)
 
@@ -200,22 +216,71 @@ class WorkTraceTests(unittest.TestCase):
         self.assertEqual([(step["kind"], step.get("name"), step.get("output")) for step in trace["steps"]],
                          [("message", None, None), ("tool", "exec", "print(1)"), ("tool", "shell", "app.py")])
 
+    def test_gemini_trace_pairs_results_by_order_and_hides_reasoning(self) -> None:
+        gemini_transcript(self.base)
+        trace = read_trace("gemini", GEMINI_SESSION)
+        self.assertEqual(trace["steps"], [
+            {"kind": "message", "text": "I will look."},
+            {"kind": "tool", "name": "run_command", "input": 'rg -n "x"', "output": "no match", "error": True},
+            {"kind": "tool", "name": "read_file", "input": "/repo/app.py", "output": "print(1)", "error": False},
+        ])
+        self.assertEqual(trace["hidden_reasoning"], 1)
+        self.assertNotIn("secret reasoning", json.dumps(trace))
+
+    def test_latest_keeps_the_last_steps(self) -> None:
+        claude_transcript(self.base / "claude")
+        with patch("job_trace.MAX_STEPS", 1):
+            first = read_trace("claude", CLAUDE_SESSION)
+            last = read_trace("claude", CLAUDE_SESSION, latest=True)
+        self.assertEqual(first["steps"][0]["kind"], "message")
+        self.assertEqual(last["steps"][0]["name"], "Read")
+        self.assertTrue(first["truncated"] and last["truncated"])
+
     def test_unreadable_cases_give_a_reason(self) -> None:
-        self.assertIn("Gemini", read_trace("gemini", CLAUDE_SESSION)["reason"])
+        self.assertIn("not on this computer", read_trace("gemini", GEMINI_SESSION)["reason"])
+        self.assertFalse(read_trace("gemini", "*")["available"])
         self.assertFalse(read_trace("claude", None)["available"])
         self.assertFalse(read_trace("claude", "*")["available"])
         self.assertIn("not on this computer", read_trace("claude", CLAUDE_SESSION)["reason"])
 
 
+class HostSessionTests(unittest.TestCase):
+    def test_only_the_variable_of_the_host_counts(self) -> None:
+        env = {"CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION, "CODEX_THREAD_ID": CODEX_SESSION,
+               "ANTIGRAVITY_CONVERSATION_ID": CLAUDE_SESSION, "ANTIGRAVITY_ROOT_CONVERSATION_ID": GEMINI_SESSION}
+        self.assertEqual(host_session_id("claude", env), CLAUDE_SESSION)
+        self.assertEqual(host_session_id("codex", env), CODEX_SESSION)
+        self.assertEqual(host_session_id("gemini", env), GEMINI_SESSION)
+        self.assertIsNone(host_session_id(None, env))
+        self.assertIsNone(host_session_id("claude", {"CLAUDE_CODE_SESSION_ID": "../*"}))
+        self.assertEqual(without_host_session({**env, "PATH": "/bin"}), {"PATH": "/bin"})
+
+    def test_chat_key_ignores_hand_edited_values(self) -> None:
+        job = {"host_provider": "claude", "host_session_id": CLAUDE_SESSION}
+        self.assertRegex(host_chat_key(job) or "", r"^[a-f0-9]{16}$")
+        self.assertNotEqual(host_chat_key(job), host_chat_key({**job, "host_provider": "codex"}))
+        for change in ({"host_provider": []}, {"host_provider": "other"}, {"host_session_id": 7},
+                       {"host_session_id": "*"}):
+            self.assertIsNone(host_chat_key({**job, **change}))
+
+
 class DashboardExtraTests(test_execution.ExecutionFixture):
     def setUp(self) -> None:
         super().setUp()
-        env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.repo.parent / "claude-home")})
+        env = patch.dict(os.environ, {"CLAUDE_CONFIG_DIR": str(self.repo.parent / "claude-home"),
+                                      "CLAUDE_CODE_SESSION_ID": CLAUDE_SESSION})
         env.start()
         self.addCleanup(env.stop)
 
+    def test_a_run_saves_the_chat_of_its_host(self) -> None:
+        args = ("run", "--provider", "claude", "--cwd", str(self.repo), "--compact", "--prompt", "x")
+        with patch.dict(os.environ, {"CODEX_THREAD_ID": CODEX_SESSION}):
+            linked = self.cli(*args, "--host-provider", "codex")["job_id"]
+        self.assertEqual(oj.load_job(linked)["host_session_id"], CODEX_SESSION)
+        self.assertNotIn("host_session_id", oj.load_job(self.cli(*args)["job_id"]))
+
     def finished_job(self, **fields: object) -> Job:
-        job = Job(task="coding")
+        job = Job(task="coding", host_provider="claude")
         with job.track():
             job.update("awaiting_acceptance", provider="claude", **fields)
         return job
@@ -260,6 +325,13 @@ class DashboardExtraTests(test_execution.ExecutionFixture):
                 status, body = get(f"/api/job-extra?job={job.key}&part=trace")
                 self.assertEqual(status, 200)
                 self.assertEqual(json.loads(body)["steps"][1]["name"], "Bash")
+                status, body = get(f"/api/job-extra?job={job.key}&part=host-trace")
+                self.assertEqual((status, json.loads(body)["latest"]), (200, True))
+                self.assertEqual(get(f"/api/job-extra?job={job.key}&part=host-trace",
+                                     **{"Sec-Fetch-Site": "cross-site"})[0], 403)
+                listing = get("/api/dashboard")[1]
+                self.assertRegex(json.loads(listing)["history"][0]["host_chat"], r"^[a-f0-9]{16}$")
+                self.assertNotIn(CLAUDE_SESSION, listing)
                 status, body = get(f"/api/job-extra?job={job.key}&part=handoff")
                 self.assertEqual(json.loads(body)["original_prompt"], "handoff task")
                 self.assertEqual(get(f"/api/job-extra?job={job.key}&part=prompt")[0], 404)

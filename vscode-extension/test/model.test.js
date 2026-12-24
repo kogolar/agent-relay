@@ -73,6 +73,18 @@ test('titles start with the step id', () => {
     assert.equal(model.jobTitle(job({ step_id: 7, task: 'tests_fast' })), 'tests fast · aaaaaaaa');
 });
 
+test('groups the jobs of one chat and keeps other jobs single', () => {
+    const session = '11111111-2222-4333-8444-555555555555';
+    const ids = ['a', 'b', 'c', 'd'].map(letter => letter.repeat(32));
+    const chat = { host_provider: 'claude', host_session_id: session };
+    const groups = model.groupByOrchestrator([
+        job({ job_id: ids[0], ...chat }), job({ job_id: ids[1] }), job({ job_id: ids[2], ...chat }),
+        job({ job_id: ids[3], host_provider: 7, host_session_id: session }),
+    ]);
+    assert.deepEqual(groups.map(group => [group.provider, group.jobs.map(item => item.job_id)]),
+        [['claude', [ids[0], ids[2]]], ['', [ids[1]]], ['', [ids[3]]]]);
+});
+
 test('titles show the role of a job in place of its task', () => {
     assert.equal(model.jobTitle(job({ role: 'planner', task: 'run' })), 'planner · aaaaaaaa');
     assert.equal(model.jobTitle(job({ role: 7, task: 'run' })), 'run · aaaaaaaa');

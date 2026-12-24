@@ -111,6 +111,8 @@ tbody tr{transition:background .12s}
 tbody tr:hover td{background:var(--sunken)}
 tbody tr[data-selected="true"] td{background:var(--accent-bg)}
 tbody tr[data-selected="true"] td:first-child{box-shadow:inset 3px 0 0 var(--accent)}
+tbody tr.chat-row td{background:var(--sunken)}
+tbody tr.chat-job td:first-child{padding-left:2.2rem}
 .job-button{border:0;background:transparent;padding:.05rem 0;color:var(--accent);font-weight:650;text-align:left}
 .job-button:hover:not(:disabled){background:transparent;text-decoration:underline}
 .sub,.muted,time{color:var(--muted);font-size:.83rem}
@@ -461,7 +463,8 @@ const fieldNames = {
  cost_per_verified_job_usd:'Reported cost per verified job'
 };
 const dollars = new Intl.NumberFormat(undefined,{style:'currency',currency:'USD',maximumFractionDigits:8});
-let dashboard, page = 0, group = 'all', selected = '';
+// `selected` is always a job ID. With `chatOpen`, the detail panel shows the chat that started this job.
+let dashboard, page = 0, group = 'all', selected = '', chatOpen = false;
 let pollTimer, pollRequest, renderedDetail = '', renderedJobs = '';
 let pendingJob = false, commandsTimer, catalogue = [], prepared = null, renderedRuns = '', formRevision = 0;
 
@@ -534,7 +537,8 @@ function jobButton(title, id) {
 }
 function jobRow(job) {
  const row = node('tr');
- row.dataset.selected = String(job.id === selected);
+ row.dataset.selected = String(!chatOpen && job.id === selected);
+ if (job.host_chat) row.className = 'chat-job';
  const title = jobButton(jobName(job), job.id);
  title.setAttribute('aria-label', jobName(job) + ' job ' + job.id);
  const name = node('td');
@@ -543,6 +547,39 @@ function jobRow(job) {
  status.append(pill(job.status, job.active));
  row.append(name, status, node('td', time(job.started_at), 'optional'), node('td', job.elapsed, 'mono'));
  return row;
+}
+function chatJobs(key) {
+ return key ? dashboard.history.filter(job => job.host_chat === key) : [];
+}
+function chatOf(id) {
+ return dashboard.history.find(job => job.id === id)?.host_chat;
+}
+function chatSummary(jobs) {
+ const active = jobs.filter(job => job.active).length;
+ return jobs.length + (jobs.length === 1 ? ' job' : ' jobs') + (active ? ' · ' + active + ' active' : '');
+}
+function chatRow(job) {
+ const row = node('tr', undefined, 'chat-row');
+ row.dataset.selected = String(chatOpen && chatOf(selected) === job.host_chat);
+ const cell = node('td');
+ cell.colSpan = 4;
+ const button = node('button', 'Orchestrator · ' + label(job.host_provider), 'job-button');
+ button.type = 'button';
+ button.setAttribute('aria-label', 'Orchestrator ' + label(job.host_provider) + ' chat ' + job.host_chat);
+ button.addEventListener('click', () => selectChat(job.id));
+ cell.append(button, node('span', chatSummary(chatJobs(job.host_chat)), 'sub'));
+ row.append(cell);
+ return row;
+}
+// Keep the jobs of one chat together, at the place of its first job in the list.
+function groupByChat(jobs) {
+ const groups = new Map();
+ for (const job of jobs) {
+  const key = job.host_chat || job.id;
+  if (!groups.has(key)) groups.set(key, []);
+  groups.get(key).push(job);
+ }
+ return [...groups.values()].flat();
 }
 function drawJobs() {
  if (!dashboard) return;
@@ -555,17 +592,18 @@ function drawJobs() {
   if (statuses.includes(oldStatus)) statusFilter.value = oldStatus;
  }
  const queries = search.value.toLowerCase().trim().split(/\s+/).filter(Boolean);
- const matches = jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
+ const matches = groupByChat(jobs.filter(job => groupMatches(job) && (!statusFilter.value || job.status === statusFilter.value)
   && queries.every(query => [job.id,job.workflow_id,job.step_id,job.role,job.task,label(job.task),job.model,job.provider,
-   job.status,label(job.status),job.reason]
-   .join(' ').toLowerCase().includes(query)));
+   job.status,label(job.status),job.reason,job.host_chat && 'orchestrator ' + job.host_provider]
+   .join(' ').toLowerCase().includes(query))));
  const lastPage = Math.max(0, Math.ceil(matches.length / size) - 1);
  page = Math.min(page, lastPage);
  const visible = matches.slice(page * size, (page + 1) * size);
- const fingerprint = JSON.stringify([visible, selected]);
+ const fingerprint = JSON.stringify([visible, selected, chatOpen, visible.map(job => chatSummary(chatJobs(job.host_chat)))]);
  if (fingerprint !== renderedJobs) {
   const focused = list.contains(document.activeElement) ? document.activeElement.getAttribute('aria-label') : null;
-  list.replaceChildren(...visible.map(jobRow));
+  list.replaceChildren(...visible.flatMap((job, index) =>
+   job.host_chat && job.host_chat !== visible[index - 1]?.host_chat ? [chatRow(job), jobRow(job)] : [jobRow(job)]));
   if (focused) [...list.querySelectorAll('button')].find(button => button.getAttribute('aria-label') === focused)?.focus();
   renderedJobs = fingerprint;
  }
@@ -645,7 +683,38 @@ function upstreamChecks(checks) {
   return `${check.step}: ${check.passed ? 'passed' : 'failed'}${details ? ' (' + details + ')' : ''}`;
  });
 }
+function drawChat() {
+ const jobs = chatJobs(chatOf(selected)).sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)));
+ const fingerprint = JSON.stringify(['chat', selected, jobs.map(job => [job.id, job.status])]);
+ if (renderedDetail === fingerprint) return;
+ const open = detailPanel.dataset.job === 'chat-' + selected && Boolean(detailPanel.querySelector('details')?.open);
+ renderedDetail = fingerprint;
+ detailPanel.dataset.job = 'chat-' + selected;
+ if (!jobs.length) {
+  detailPanel.replaceChildren(node('p', 'This job has no link to the chat that started it.', 'empty'));
+  return;
+ }
+ const provider = label(jobs[0].host_provider);
+ const header = node('div', undefined, 'detail-top');
+ header.append(node('h2', 'Orchestrator · ' + provider), node('p', 'The ' + provider + ' chat that started these jobs.', 'muted'));
+ const body = node('div', undefined, 'detail-body');
+ body.append(factList([['Jobs', chatSummary(jobs)], ['First job', time(jobs[0].started_at)], ['Last job', time(jobs.at(-1).started_at)]]));
+ const started = node('ol', undefined, 'timeline');
+ for (const job of [...jobs].reverse()) {
+  const item = node('li');
+  item.append(jobButton(jobName(job), job.id), node('span',
+   [label(job.status), time(job.started_at), job.model].filter(Boolean).join(' · '), 'sub'));
+  started.append(item);
+ }
+ body.append(node('h3', 'Jobs, newest first'), started,
+  extraSection('Activity', {job_id: selected, updated_at: 'chat'}, 'host-trace', renderTrace, open, 'Reload activity'));
+ detailPanel.replaceChildren(header, body);
+}
 function drawDetail(job) {
+ if (chatOpen) {
+  drawChat();
+  return;
+ }
  // Oldest first, because the map keeps the last entry: a repeated step ID links to its newest job.
  const workflowJobs = job?.workflow_id ? dashboard.history.filter(item => item.workflow_id === job.workflow_id)
   .sort((a, b) => String(a.started_at).localeCompare(String(b.started_at)))
@@ -813,14 +882,21 @@ function changedFiles(lines) {
 }
 // Trace and handoff text can be large, so the browser asks for it only when its section is open.
 const extras = new Map();
-function extraSection(title, job, part, render, open) {
+function extraSection(title, job, part, render, open, reloadLabel) {
  const content = node('div');
  content.append(node('p', 'Open this section to load it.', 'muted'));
  const section = disclosure(title, content, open);
  const prefix = job.job_id + ':' + part + ':';
  // A running job changes its trace, so a new record version loads it again.
  const key = prefix + job.updated_at;
- const show = entry => content.replaceChildren(entry.data ? render(entry.data) : node('p', entry.error, 'muted'));
+ const show = entry => {
+  content.replaceChildren(entry.data ? render(entry.data) : node('p', entry.error, 'muted'));
+  if (!reloadLabel) return;
+  const reload = node('button', reloadLabel);
+  reload.type = 'button';
+  reload.addEventListener('click', () => { extras.delete(key); load(); });
+  content.prepend(reload);
+ };
  const load = () => {
   let entry = extras.get(key);
   if (!entry) {
@@ -845,8 +921,9 @@ function renderTrace(trace) {
   box.append(node('p', trace.reason, 'muted'));
   return box;
  }
- box.append(node('p', 'From the ' + label(trace.provider) + ' session of the last attempt.' + (trace.hidden_reasoning ?
-  ' The provider hides the text of ' + trace.hidden_reasoning + ' reasoning steps.' : ''), 'muted'));
+ box.append(node('p', (trace.latest ? 'From the ' + label(trace.provider) + ' chat, oldest step first.' :
+  'From the ' + label(trace.provider) + ' session of the last attempt.') + (trace.hidden_reasoning ?
+  ' Relay does not show ' + trace.hidden_reasoning + ' reasoning steps.' : ''), 'muted'));
  if (!trace.steps.length) box.append(node('p', 'The transcript has no steps.', 'muted'));
  for (const step of trace.steps) {
   const item = node('div', undefined, 'trace-step');
@@ -858,7 +935,7 @@ function renderTrace(trace) {
   }
   box.append(item);
  }
- if (trace.truncated) box.append(node('p', 'Only the first ' + trace.steps.length + ' steps are shown.', 'muted'));
+ if (trace.truncated) box.append(node('p', 'Only the ' + (trace.latest ? 'last ' : 'first ') + trace.steps.length + ' steps are shown.', 'muted'));
  return box;
 }
 function renderHandoff(packet) {
@@ -961,10 +1038,13 @@ async function refreshJobs() {
   if (pollRequest === requestState) pollTimer = setTimeout(refreshJobs,2000);
  }
 }
-function selectJob(id) {
+function selectJob(id) { openDetail(id, false); }
+function selectChat(id) { openDetail(id, true); }
+function openDetail(id, chat) {
  if (!jobIdPattern.test(id)) return;
  selected = id;
- history.replaceState(null,'','#job=' + id);
+ chatOpen = chat;
+ history.replaceState(null,'',(chat ? '#orchestrator=' : '#job=') + id);
  switchView('jobs');
  byId('job-feedback').textContent = '';
  drawJobs();
@@ -1483,8 +1563,9 @@ byId('copy-command').addEventListener('click', async () => {
   byId('command-message').textContent = 'Select and copy the command from the text box.';
  }
 });
-const linkedJob = /^#job=([a-f0-9]{32})$/.exec(location.hash);
-if (linkedJob) selected = linkedJob[1];
+// VS Code writes the "=" of the link as "%3D".
+const linkedJob = /^#(job|orchestrator)(?:=|%3D)([a-f0-9]{32})$/i.exec(location.hash);
+if (linkedJob) [chatOpen, selected] = [linkedJob[1] === 'orchestrator', linkedJob[2]];
 refreshJobs();
 </script>
 </body>
