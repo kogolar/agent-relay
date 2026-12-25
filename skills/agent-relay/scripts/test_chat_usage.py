@@ -108,7 +108,8 @@ class ChatUsageTests(unittest.TestCase):
         self.assertEqual({row.model: row.cost for row in self.rows()}, {"claude-next": None, "claude-fable-5-2": None})
 
     def test_relay_workers_are_not_chats(self) -> None:
-        job = {"provider": "claude", "session_id": "known", "cwd": "/work", "started_at": stamp(-1), "updated_at": stamp(1), "attempts": []}
+        job = {"provider": "claude", "session_id": "known", "cwd": "/work", "attempts": [],
+               "started_at": (NOW - timedelta(hours=1)).isoformat(), "updated_at": (NOW + timedelta(hours=1)).isoformat()}
         codex = {**job, "provider": "codex", "session_id": "parent"}
         self.claude(claude_line("m1", session="known", output_tokens=1), name="known")
         # A stopped worker has no session in its record. Only the folder and the time show what it was.
