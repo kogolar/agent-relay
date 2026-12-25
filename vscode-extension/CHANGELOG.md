@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.20.0
+
+- The extension includes runner 1.23.0.
+- The usage report and the **Overview** view now also show your Claude Code and Codex chats outside Relay. Relay reads the times, models, token counts, session IDs and folders from the local logs of these CLIs. It does not save prompts or answers, and it sends nothing to a server.
+- To turn this off, set **Count chats outside Relay** to off in the dashboard settings.
+- Each view now says which jobs or chats an amount includes, and that it is a value at API prices.
+- The Codex quota windows now have the names "5-hour window" and "weekly window", the same as Claude and Gemini.
+
 ## 1.19.0
 
 - The extension includes runner 1.22.0.
