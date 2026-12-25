@@ -110,7 +110,7 @@ The buttons on a job:
 
 ![The Relay output channel that follows a running job](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/logs.png)
 
-The status bar shows the active jobs, the jobs that need your decision, and the cost of today for all projects. A notification shows the result and the cost when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
+The status bar shows the active jobs, the jobs that need your decision, and the cost of today for the Relay jobs of all projects. Point at it to see your other Claude Code and Codex chats too. A notification shows the result and the cost when a job finishes. To turn it off, clear **Relay: Notify On Finish**.
 
 A file with an **R** mark in the Explorer was changed by a job in the last 24 hours, and the result waits for your review.
 
@@ -118,7 +118,7 @@ A file with an **R** mark in the Explorer was changed by a job in the last 24 ho
 
 ![The usage report with the cost, tokens, and results, and advice to pay less. The data is a demo.](https://raw.githubusercontent.com/kogolar/agent-relay/main/docs/assets/vscode/usage.png)
 
-The **Overview** view shows the cost of today and of the last 30 days, a chart, the used quota, and one piece of advice. Relay reads the quota every 3 minutes. This costs no tokens. To change the interval, use **Check automatically** in the full report or the **Quota Check Minutes** setting. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
+The **Overview** view shows the cost of today and of the last 30 days for Relay jobs and your other Claude Code and Codex chats, a chart, the used quota, and one piece of advice. Relay reads the quota every 3 minutes. This costs no tokens. To change the interval, use **Check automatically** in the full report or the **Quota Check Minutes** setting. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
 
 The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
 

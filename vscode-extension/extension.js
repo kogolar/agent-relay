@@ -619,8 +619,7 @@ function activate(context) {
         status.text = text;
         status.tooltip = [
             `${active} active and ${waiting} waiting in this workspace`,
-            ...(usageReport ? [`All projects: ${model.money(usageReport.today.cost_usd)} today, ` +
-                `${model.money(usageReport.totals.cost_usd)} in ${usageReport.days} days`] : []),
+            ...(usageReport ? model.spendLines(usageReport) : []),
         ].join('\n');
         status.command = waiting ? `${SETTINGS}.attention.focus` : active ? `${SETTINGS}.jobs.focus` : `${SETTINGS}.usage`;
         status.show();

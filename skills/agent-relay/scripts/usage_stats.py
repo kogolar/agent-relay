@@ -15,6 +15,7 @@ from statistics import median
 from typing import Any, NamedTuple
 
 from attention import attention_by_job, parse_time
+from chat_usage import ChatLog, chat_report
 from costs import cache_savings, cost_estimate
 from job_state import ACTIVE, SKIPPED
 import orchestrator_settings
@@ -32,6 +33,7 @@ FILTERS = ("provider", "task", "project", "host")
 STOPPED = {"failed", "timed_out", "interrupted", "cancelled", "rejected", "waiting_for_approval",
            "authentication_required", "quota_blocked", "budget_blocked"}
 NO_HOST = "none"
+SCOPE = "Relay jobs at API prices. With a subscription, this is not the amount that you pay."
 
 
 class Attempt(NamedTuple):
@@ -337,7 +339,7 @@ def quota_checks() -> dict[str, Any]:
 
 
 def usage_report(jobs: list[dict[str, Any]], *, days: int | None = 30, filters: dict[str, str] | None = None,
-                 now: datetime | None = None) -> dict[str, Any]:
+                 now: datetime | None = None, chats: ChatLog | None = None) -> dict[str, Any]:
     from usage_insights import insights  # It uses the types of this module.
 
     filters = {name: value for name, value in (filters or {}).items() if value}
@@ -355,14 +357,20 @@ def usage_report(jobs: list[dict[str, Any]], *, days: int | None = 30, filters: 
     if days:
         earlier = [entry for entry in everything if first - timedelta(days=days) <= entry.at.date() < first]
         previous = summarize(_filtered(earlier, filters)) if earlier else None
+    series = _series(selected, first, today)
+    # A chat has no task or host, and its log is not a project record, so these filters leave no chat to show.
+    shown = chats if not set(filters) - {"provider"} else None
     return {
+        "scope": SCOPE,
         "generated_at": now.isoformat(), "days": days, "from": first.isoformat(), "to": today.isoformat(),
         "filters": filters, "excluded_jobs": excluded,
         "options": {name: sorted({row.provider for entry in in_range for row in entry.attempts} if name == "provider"
                                  else {getattr(entry, name) for entry in in_range}) for name in FILTERS},
         "totals": summarize(selected), "previous": previous,
         "today": summarize(_filtered([entry for entry in everything if entry.at.date() == today], filters)),
-        "series": _series(selected, first, today),
+        "series": series,
+        "chats": chat_report(shown, [date.fromisoformat(point["start"]) for point in series["points"]], first, today,
+                             filters.get("provider")) if shown else None,
         "groups": {field: _groups(selected, field) for field in ("provider", "model", "effort", "task", "project", "host")},
         "matrix": _matrix(selected), "hours": _hours(selected), "outcomes": _outcomes(selected),
         "top_jobs": [_job_row(entry) for entry in sorted(
@@ -387,7 +395,10 @@ def job_totals(job: dict[str, Any]) -> dict[str, Any]:
 def compact_usage(report: dict[str, Any]) -> dict[str, Any]:
     """The parts that answer a question about cost, so the report does not fill the context of an agent."""
     fields = ("key", "jobs", "cost_usd", "unknown_cost_attempts", "cache_share", "checked", "first_pass")
-    return {**{key: report[key] for key in ("from", "to", "filters", "totals")},
+    chats = report["chats"]
+    return {**{key: report[key] for key in ("scope", "from", "to", "filters", "totals")},
+            "today_cost_usd": report["today"]["cost_usd"],
+            "chats_outside_relay": chats and {key: chats[key] for key in ("today", "totals", "models", "not_counted")},
             "models": [{key: row[key] for key in fields} for row in report["groups"]["model"]],
             "tasks": [{key: row[key] for key in fields} for row in report["groups"]["task"]],
             "attention": report["attention"]["counts"],

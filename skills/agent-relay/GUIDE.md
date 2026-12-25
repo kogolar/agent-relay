@@ -348,10 +348,10 @@ These views need runner 1.18.0 or later.
 
 | Part | What it shows |
 | --- | --- |
-| **Overview** view | The cost of today and of the last 30 days, a chart of the last 14 days, the used quota of each provider, and one piece of advice. It includes all projects. |
+| **Overview** view | The cost of today and of the last 30 days for Relay jobs and your [other chats](#chats-outside-relay), a chart of the last 14 days, the used quota of each provider, and one piece of advice. It includes all projects. |
 | **Needs Action** view | The jobs of this workspace that need your decision, with the most urgent job first. The icon in the Activity Bar shows their number. |
 | **Relay: Show Usage Insights** | The full usage report in an editor tab. It is the same report as the [Usage tab](#usage-tab) of the dashboard. |
-| Status bar | The number of active jobs, the number of jobs that need your decision, and the cost of today for all projects. |
+| Status bar | The number of active jobs, the number of jobs that need your decision, and the cost of today for the Relay jobs of all projects. Point at it to see your other chats too. |
 | **R** mark in the Explorer | A job changed this file in the last 24 hours, and the result waits for your review. |
 
 A job needs your decision in three cases:
@@ -585,11 +585,14 @@ A cost marked "(includes estimates)" uses the local price list for attempts with
 
 The **Usage** tab shows where your money and your tokens go. It reads the job records of all projects. It makes no model requests. Select the time range, and filter by provider, task, project, or host.
 
+All amounts are values at API prices. With a subscription, they are not the amount that you pay.
+
 | Section | Shows |
 | --- | --- |
-| Numbers at the top | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
+| All spend for each day | The cost of Relay jobs and of your other Claude Code and Codex chats. See [Chats outside Relay](#chats-outside-relay). |
+| Relay numbers | The cost, the cost of today, the tokens, the part of the input that came from the cache, the jobs, the part of the jobs that passed the first check, the cost of a job, and the worker time. |
 | Advice | Tips from fixed rules, for example a cheaper model that passed the same type of check. Select **Show jobs** to see the jobs behind a tip. |
-| Cost for each day | The cost or the tokens of each provider over time. |
+| Relay cost for each day | The cost or the tokens of the Relay jobs of each provider over time. |
 | Provider quota | The used part of each quota window of Claude, Codex and Gemini, with its history. The line on the bar shows how much of the time is gone. Set **Check automatically**, or select **Check quota now**. See [Quota checks](#quota-checks). |
 | Token mix | New input, cached input, and output tokens. |
 | Where the money goes | The cost, jobs, tokens, check results, approvals, and time by model, task, project, provider, effort, or host. Select **Export CSV** to save the table. |
@@ -600,6 +603,17 @@ The **Usage** tab shows where your money and your tokens go. It reads the job re
 "+?" next to a cost means that some attempts have no known cost. The real cost is higher. Costs are not the same as your subscription charges.
 
 In the terminal, use `usage`, for example `usage --days 7 --task coding`. Add `--compact` for a short result that an agent can read.
+
+#### Chats outside Relay
+
+The section **All spend for each day** also counts the chats that you had without Relay. Relay reads them from the local logs of Claude Code and Codex.
+
+- **What Relay reads:** the times, models, token counts, session IDs and folders. It does not save prompts or answers. It sends nothing to a server.
+- **What is not included:** Gemini chats, because agy does not report their tokens in a log. Requests to a model without a known price are not in the cost. The report shows their number.
+- **Relay workers:** their sessions are not counted again. The other sections, the filters for task, project and host, and **Relay: Daily Spend Alert Usd** use only Relay jobs.
+- **Deleted logs:** Relay keeps the counts when a CLI deletes an old log.
+
+To turn this off, set **Count chats outside Relay** to off in the **Settings** tab. To delete the saved counts, delete `chat-usage.json` from the cache folder.
 
 #### Quota checks
 

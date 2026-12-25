@@ -63,6 +63,12 @@ from quota_history import record_quota
 now = datetime.now(timezone.utc)
 for minutes, left in ((30, 90), (0, 70)):
     record_quota('claude', ProviderQuota((QuotaWindow('5-hour window', left, now + timedelta(hours=3)),)), now=now - timedelta(minutes=minutes))
+import os
+from pathlib import Path
+log = Path(os.environ['CLAUDE_CONFIG_DIR']) / 'projects' / 'work' / 'chat.jsonl'
+log.parent.mkdir(parents=True)
+log.write_text(json.dumps({'type': 'assistant', 'sessionId': 'chat', 'entrypoint': 'cli', 'timestamp': now.isoformat(), 'message': {
+    'id': 'm1', 'model': 'claude-opus-5-6', 'usage': {'output_tokens': 100000}}}) + '\\n')
 with live_server(10, dict) as server:
     print(json.dumps({'port': server.server_port, 'producer': producer.key,
                       'consumer': consumer.key, 'skipped': skipped.key, 'rejected': rejected.key,
@@ -75,7 +81,7 @@ async function startDashboard(t) {
     const cache = await fs.mkdtemp(path.join(os.tmpdir(), 'relay-dashboard-test-'));
     const server = spawn('python3', ['-u', '-c', fixture], {
         cwd: scripts,
-        env: { ...process.env, AGY_ORCHESTRATOR_CACHE_DIR: cache, CLAUDE_CONFIG_DIR: path.join(cache, 'claude-home') },
+        env: { ...process.env, AGY_ORCHESTRATOR_CACHE_DIR: cache, CLAUDE_CONFIG_DIR: path.join(cache, 'claude-home'), CODEX_HOME: path.join(cache, 'codex-home') },
         stdio: ['ignore', 'pipe', 'pipe'],
     });
     let stderr = '';
@@ -218,6 +224,8 @@ test('the Usage tab shows cost and tokens, filters them, and lists open decision
     for (const title of ['Where the money goes', 'Token mix', 'Which model does which task', 'Most expensive jobs']) {
         await usage.getByRole('heading', { name: title }).waitFor({ state: 'visible' });
     }
+    await usage.getByText('Relay jobs $1.56, other chats $2.00').first().waitFor({ state: 'visible' });
+    await usage.getByText('$3.56').first().waitFor({ state: 'visible' });
     const filtered = page.waitForResponse(response => response.url().includes('/api/usage') && response.url().includes('task=review'));
     await usage.locator('select').filter({ has: page.locator('option[value="review"]') }).selectOption('review');
     assert.equal((await filtered).status(), 200);

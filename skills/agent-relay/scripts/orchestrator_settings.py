@@ -34,6 +34,7 @@ DEFAULT_PARALLEL_WORKERS = 2
 DEFAULT_RECORD_METRICS = True
 DEFAULT_RECORD_JOB_TEXT = True
 DEFAULT_FAILURE_OUTPUT = True
+DEFAULT_COUNT_CHATS = True
 DEFAULT_QUOTA_CHECK_MINUTES = 3
 MAX_QUOTA_CHECK_MINUTES = 24 * 60
 CHOICE_FLAGS = ("--record-metrics", "--record-job-text", "--failure-output", "--diagnose-failures")
@@ -42,6 +43,7 @@ REVIEW_ATTEMPTS = 3
 REVIEW_PROVIDERS = 2
 
 QUOTA_CHECK_FIELD = "--quota-check-minutes"
+COUNT_CHATS_FIELD = "--count-chats"
 
 # Keep the form and command defaults on the same schema.
 FIELDS = (
@@ -75,6 +77,8 @@ FIELDS = (
     ("--strict-gates", "Require checks between steps", "choice", ("on", "off"), ()),
     # The dashboard and the extension use this for their timers. No job command reads it.
     (QUOTA_CHECK_FIELD, "Quota check interval (minutes)", "integer", (0, MAX_QUOTA_CHECK_MINUTES), ()),
+    # Only the usage report reads this.
+    (COUNT_CHATS_FIELD, "Count chats outside Relay", "choice", ("on", "off"), ()),
 )
 COMMANDS = frozenset(command for *_, commands in FIELDS for command in commands)
 
@@ -167,6 +171,7 @@ def view() -> dict[str, Any]:
         "--record-job-text": "On" if DEFAULT_RECORD_JOB_TEXT else "Off",
         "--strict-gates": "Off",
         QUOTA_CHECK_FIELD: str(DEFAULT_QUOTA_CHECK_MINUTES),
+        COUNT_CHATS_FIELD: "On" if DEFAULT_COUNT_CHATS else "Off",
     }
     descriptions = {
         "--host-provider": "The provider of the agent that you use yourself. Relay protects its quota. Balanced routing prefers other providers for workers. To choose a worker, use Allowed providers, Task roles or Pinned dispatch model. The terminal environment can override this setting.",
@@ -191,6 +196,8 @@ def view() -> dict[str, Any]:
                           "the --strict-gates flag takes precedence.",
         QUOTA_CHECK_FIELD: "How often the dashboard and VS Code read the quota of each provider while they are open. "
                            "Set 0 to check only when you select Check quota now. A check costs no tokens.",
+        COUNT_CHATS_FIELD: "Show your other Claude Code and Codex chats in the usage report. Relay reads the times, models, "
+                           "token counts, session IDs and folders from their local logs. It does not save prompts or answers.",
     }
     for provider, (model, effort) in WORKER_MODEL_FIELDS.items():
         descriptions[model] = "Use this model when a new direct worker command for this provider leaves the model empty."
@@ -238,6 +245,10 @@ def saved_strict_gates() -> bool | None:
 
 def quota_check_minutes() -> int:
     return load().get(QUOTA_CHECK_FIELD, DEFAULT_QUOTA_CHECK_MINUTES)
+
+
+def count_chats() -> bool:
+    return load().get(COUNT_CHATS_FIELD, "on" if DEFAULT_COUNT_CHATS else "off") == "on"
 
 
 def save_quota_check_minutes(minutes: object) -> None:

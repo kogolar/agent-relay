@@ -54,6 +54,7 @@ body.vscode-dark .u,body.vscode-high-contrast:not(.vscode-high-contrast-light) .
 .u [data-series="fresh"]{background:var(--u-fresh)}
 .u [data-series="cached"]{background:var(--u-cached)}
 .u [data-series="output"]{background:var(--u-output)}
+.u [data-series="relay"]{background:var(--u-fresh)}
 .u [data-series="plain"]{background:var(--u-accent)}
 .u-swatch{display:inline-block;flex:none;width:.65rem;height:.65rem;border-radius:3px;background:var(--u-muted)}
 .u-legend{display:flex;flex-wrap:wrap;gap:.3rem 1.1rem;margin:0;padding:0;list-style:none;font-size:.85rem}

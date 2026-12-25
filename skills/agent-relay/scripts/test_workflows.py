@@ -3080,7 +3080,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                     "--max-workers": "2",
                     "--record-metrics": "On",
                     "--record-job-text": "On",
-                    "--strict-gates": "Off", "--quota-check-minutes": "3",
+                    "--strict-gates": "Off", "--quota-check-minutes": "3", "--count-chats": "On",
                 })
                 with patch.dict("os.environ", {"AGY_ORCHESTRATOR_HOST_PROVIDER": "codex"}):
                     host_view = send("/api/settings", saved)[1]
@@ -3115,7 +3115,7 @@ class WorkflowTests(test_execution.ExecutionFixture):
                 page = (Path(dashboard.__file__).parent / "dashboard_live.html").read_text(encoding="utf-8")
                 execution = re.search(r"const EXECUTION_FIELDS = \[([^\]]*)\]", page).group(1)
                 for name in ("--max-workers", "--record-metrics", "--record-job-text", "--strict-gates",
-                             "--quota-check-minutes"):
+                             "--quota-check-minutes", "--count-chats"):
                     self.assertIn(f"'{name}'", execution)
                 self.assertIn("EXECUTION_FIELDS.includes(field.name)) group = 'execution'", page)
             finally:

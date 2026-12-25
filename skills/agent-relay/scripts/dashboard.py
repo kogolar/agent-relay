@@ -25,6 +25,7 @@ from host_session import host_chat_key
 from job_state import ACTIVE, STEP_DECISIONS, control, load_job
 from performance import recent_jobs
 from usage_stats import FILTERS, usage_report
+from chat_usage import read_chats
 
 # How often the dashboard looks if a quota check is due. The interval itself is a setting.
 QUOTA_TIMER_SECONDS = 15
@@ -317,7 +318,8 @@ def live_server(limit: int, load_cooldowns: Callable[[], dict[str, dict[str, Any
                 elif is_records:
                     view = records(load_cooldowns)
                 elif usage:
-                    view = usage_report(recent_jobs(), **usage)
+                    jobs = recent_jobs()
+                    view = usage_report(jobs, chats=read_chats(jobs), **usage)
                 else:
                     view = snapshot(limit, load_cooldowns(), live=True, selected=api[1] if api else None)
                 body = json.dumps(view, allow_nan=False)

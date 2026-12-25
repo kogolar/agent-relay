@@ -7,6 +7,7 @@ const RelayUsage = (() => {
  const MEASURES = {cost:'Cost', tokens:'Tokens'};
  const GROUPS = {model:'Model', task:'Task', project:'Project', provider:'Provider', effort:'Effort', host:'Host'};
  const RANGES = [['7', '7 days'], ['30', '30 days'], ['90', '90 days'], ['all', 'All']];
+ const SPEND = {relay:'Relay jobs', claude:'Other Claude chats', codex:'Other Codex chats'};
  const TOKENS = [['fresh_input_tokens', 'New input', 'fresh'], ['cache_read_tokens', 'Cached input', 'cached'],
   ['output_tokens', 'Output', 'output']];
  const LEVELS = {save:['↓', 'Save'], warn:['!', 'Check'], info:['i', 'Note']};
@@ -219,13 +220,54 @@ const RelayUsage = (() => {
   return el('div', 'u-tile', el('span', 'u-tile-name', title), el('strong', '', value),
    ...notes.filter(Boolean).map(note => el('span', 'u-note', note)));
  }
+ // An older report has no chats. A filter or the user can also turn them off.
+ function allToday(report) { return report.today.cost_usd + (report.chats ? report.chats.today.cost_usd : 0); }
+ function spendParts(report) {
+  const chats = new Map((report.chats?.points || []).map(point => [point.start, point]));
+  return point => Object.keys(SPEND).map(name => [name, name === 'relay' ? point.cost_usd : chats.get(point.start)?.providers[name] || 0]);
+ }
+ function spendLines(report) {
+  const parts = spendParts(report);
+  return point => {
+   const used = parts(point).filter(([, value]) => value > 0);
+   return [dayTitle(report, point), ...used.map(([name, value]) => [SPEND[name], money(value), name]),
+    ['Total', money(used.reduce((sum, [, value]) => sum + value, 0))]];
+  };
+ }
+ function chatNote(chats) {
+  return [chats.totals.unpriced_requests ? plural(chats.totals.unpriced_requests, 'request') + ' without a known price ' +
+    (chats.totals.unpriced_requests === 1 ? 'is' : 'are') + ' not in the cost.' : '',
+   chats.unreadable_logs ? 'Relay could not read ' + plural(chats.unreadable_logs, 'log') + '.' : '',
+   chats.not_counted.length ? chats.not_counted.map(words).join(', ') + ' chats are not included, because that CLI does not report their tokens.' : '',
+  ].filter(Boolean).join(' ');
+ }
+ function spendCard(report, state, draw, tip) {
+  const chats = report.chats;
+  if (!chats) return null;
+  const parts = spendParts(report), points = report.series.points;
+  const sums = Object.keys(SPEND).map((name, index) => [name, points.reduce((sum, point) => sum + parts(point)[index][1], 0)]);
+  const all = report.totals.cost_usd + chats.totals.cost_usd;
+  const body = state.spendTable ? table([[words(report.series.bucket), point => day(point.start)],
+   ...Object.keys(SPEND).map((name, index) => [SPEND[name], point => money(parts(point)[index][1]), true]),
+   ['Total', point => money(parts(point).reduce((sum, [, value]) => sum + value, 0)), true]],
+   points.filter(point => parts(point).some(([, value]) => value > 0)).reverse(), 'All spend over time') :
+   columns(points, parts, money, spendLines(report), tip, 'All spend over time');
+  return card('All spend for each ' + report.series.bucket,
+   'Relay jobs and your other chats at API prices. With a subscription, this is not the amount that you pay.',
+   button(state.spendTable ? 'Show chart' : 'Show table', () => draw({spendTable:!state.spendTable})),
+   el('div', 'u-tiles', tile('Today', money(allToday(report)), 'Relay jobs ' + money(report.today.cost_usd) + ', other chats ' +
+     money(chats.today.cost_usd)), tile(report.days === null ? 'All days' : report.days + ' days', money(all), 'Relay jobs ' +
+     money(report.totals.cost_usd) + ', other chats ' + money(chats.totals.cost_usd))),
+   state.spendTable ? null : legend(sums.filter(([, value]) => value > 0).map(([name, value]) => [name, SPEND[name], money(value)])), body,
+   el('p', 'u-note', chatNote(chats)));
+ }
  function tiles(report) {
   const now = report.totals, before = report.previous, all = now.input_tokens + now.output_tokens;
   const change = (value, old) => before ? delta(value, old, report.days) : null;
   return el('div', 'u-tiles',
-   tile('Spend', money(now.cost_usd), change(now.cost_usd, before?.cost_usd),
+   tile('Relay spend', money(now.cost_usd), change(now.cost_usd, before?.cost_usd),
     now.unknown_cost_attempts ? 'Without ' + plural(now.unknown_cost_attempts, 'attempt') + ' of unknown cost' : null),
-   tile('Spend today', money(report.today.cost_usd), plural(report.today.jobs, 'job')),
+   tile('Relay spend today', money(report.today.cost_usd), plural(report.today.jobs, 'job')),
    tile('Tokens', tokens(all), change(all, before && before.input_tokens + before.output_tokens)),
    tile('Cached input', percent(now.cache_share), now.cache_savings_usd > 0 ? 'Saved about ' + money(now.cache_savings_usd) : null),
    tile('Jobs', whole.format(now.jobs), change(now.jobs, before?.jobs), now.active ? plural(now.active, 'job') + ' active' : null),
@@ -330,7 +372,7 @@ const RelayUsage = (() => {
    ...TOKENS.map(([key, title]) => [title, point => tokens(point[key]), true])],
    report.series.points.filter(point => point.jobs).reverse(), 'Use over time') :
    columns(report.series.points, providerParts(measure), format, pointLines(report, measure), tip, MEASURES[measure] + ' over time');
-  return card(MEASURES[measure] + ' for each ' + report.series.bucket, null, controls,
+  return card('Relay ' + MEASURES[measure].toLowerCase() + ' for each ' + report.series.bucket, report.scope || null, controls,
    state.seriesTable ? null : legend(used.map(provider => {
     const sum = report.groups.provider.find(row => row.key === provider);
     return [provider, words(provider), measure === 'cost' ? total(sum) : tokens(sum.input_tokens + sum.output_tokens)];
@@ -488,7 +530,7 @@ const RelayUsage = (() => {
  // The full report. Handlers: query, openJob, openJobs, checkQuota, setQuotaInterval and saveCsv.
  function full(root, options) {
   const handlers = {...options, filters:{provider:1, task:1, project:1, host:1}};
-  let report, state = {measure:'cost', group:'model', seriesTable:false, checking:false, problems:{}};
+  let report, state = {measure:'cost', group:'model', seriesTable:false, spendTable:false, checking:false, problems:{}};
   function draw(change) {
    state = {...state, ...change};
    if (!report) return;
@@ -497,10 +539,13 @@ const RelayUsage = (() => {
    root.replaceChildren();
    const tip = tooltip(root);
    root.append(filterBar(report, handlers));
+   const spend = spendCard(report, state, draw, tip);
    if (!report.totals.jobs) {
+    if (report.chats?.totals.requests) root.append(spend);
     root.append(quotaCard(report, state, handlers), el('p', 'u-empty', 'No jobs match this time range and these filters.'));
     return;
    }
+   if (spend) root.append(spend);
    root.append(tiles(report));
    if (report.insights.length) root.append(card('Advice', 'Fixed rules read your local records. No model runs.', null, adviceList(report, handlers)));
    root.append(trendCard(report, state, draw, tip),
@@ -524,11 +569,14 @@ const RelayUsage = (() => {
    root.replaceChildren();
    const tip = tooltip(root), recent = {...report, series:{...report.series, points:report.series.points.slice(-14)}};
    const waiting = report.attention.total;
-   root.append(el('div', 'u-tiles', tile('Today', money(report.today.cost_usd), plural(report.today.jobs, 'job')),
-     tile(report.days + ' days', money(report.totals.cost_usd), plural(report.totals.jobs, 'job'))),
-    columns(recent.series.points, providerParts('cost'), money, pointLines(recent, 'cost'), tip, 'Cost in the last 14 days', true),
-    legend(PROVIDERS.filter(provider => report.groups.provider.some(row => row.key === provider)).map(provider =>
-     [provider, words(provider)])));
+   const chats = report.chats, note = (jobs, other) => [plural(jobs.jobs, 'Relay job') + ' ' + money(jobs.cost_usd),
+    chats ? 'Other chats ' + money(other.cost_usd) : null];
+   root.append(el('div', 'u-tiles', tile('Today', money(allToday(report)), ...note(report.today, chats?.today)),
+     tile(report.days + ' days', money(report.totals.cost_usd + (chats ? chats.totals.cost_usd : 0)), ...note(report.totals, chats?.totals))),
+    columns(recent.series.points, chats ? spendParts(report) : providerParts('cost'), money, chats ? spendLines(report) : pointLines(recent, 'cost'),
+     tip, 'Cost in the last 14 days', true),
+    chats ? legend(Object.entries(SPEND)) : legend(PROVIDERS.filter(provider => report.groups.provider.some(row => row.key === provider)).map(provider =>
+     [provider, words(provider)])), el('p', 'u-note', 'At API prices. With a subscription, this is not the amount that you pay.'));
    if (report.quota.length) root.append(el('h2', '', 'Quota'), quotaList({quota_checks:report.quota_checks, quota:report.quota.map(entry => ({...entry, history:[]}))}, new Date()));
    if (waiting) root.append(button(plural(waiting, 'job') + ' need' + (waiting === 1 ? 's' : '') + ' your decision', handlers.review, 'u-wide'));
    if (report.insights.length) root.append(el('h2', '', 'Advice'), adviceList(report, {}, 1));

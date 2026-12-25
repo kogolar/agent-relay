@@ -637,6 +637,19 @@ function usageArgs(query) {
     return args;
 }
 
+/**
+ * Name what each amount covers. An older runner does not count the other chats.
+ * @param {any} report
+ */
+function spendLines(report) {
+    const relay = `Relay jobs in all projects: ${money(report.today.cost_usd)} today, ` +
+        `${money(report.totals.cost_usd)} in ${report.days} days`;
+    const chats = isAmount(report.chats?.today?.cost_usd) && isAmount(report.chats?.totals?.cost_usd)
+        ? [`Other Claude and Codex chats: ${money(report.chats.today.cost_usd)} today, ` +
+            `${money(report.chats.totals.cost_usd)} in ${report.days} days`] : [];
+    return [relay, ...chats, 'At API prices. With a subscription, this is not the amount that you pay.'];
+}
+
 /** @param {any} report */
 function validUsage(report) {
     return isAmount(report?.today?.cost_usd) && isAmount(report?.totals?.cost_usd) && Array.isArray(report?.series?.points) &&
@@ -694,6 +707,6 @@ module.exports = {
     ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT, attentionJobs, attentionText,
     changeCountText, changeEntries, changePath, choiceText, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
     formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, planRetries, pollDelay, quotaDelay,
-    reviewPossible, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validQuotaInterval, validUsage,
+    reviewPossible, spendLines, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validQuotaInterval, validUsage,
     verification, workflowFacts,
 };

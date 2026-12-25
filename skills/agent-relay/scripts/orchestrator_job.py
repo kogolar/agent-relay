@@ -73,6 +73,7 @@ from workflow_facts import (FACTS_LIMIT, BaseFacts, parse_path_rules, path_guard
 from verification import (attempt_record, metrics_report, require_check_command, save_metrics,
                           verification_arguments, verification_command)
 from performance import evidence, performance, rank, recent_jobs
+from chat_usage import read_chats
 from usage_stats import FILTERS, compact_usage, forecast, job_totals, quota_report, usage_report
 from routing import (
     CAPABILITIES, POLICIES, REVIEWS, RISKS, capabilities, require_features,
@@ -4199,7 +4200,8 @@ def cmd_performance(args: argparse.Namespace) -> int:
 
 def cmd_usage(args: argparse.Namespace) -> int:
     enforce_not_nested_worker()
-    report = usage_report(recent_jobs(), days=None if args.all else args.days,
+    jobs = recent_jobs()
+    report = usage_report(jobs, days=None if args.all else args.days, chats=read_chats(jobs),
                           filters={name: getattr(args, name) for name in FILTERS})
     print(json.dumps(compact_usage(report)) if args.compact else json.dumps(report, indent=2))
     return 0

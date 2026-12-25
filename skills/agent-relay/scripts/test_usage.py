@@ -52,7 +52,8 @@ class CacheTestCase(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.base = Path(tmp.name)
-        env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.base / "cache")})
+        env = patch.dict(os.environ, {"AGY_ORCHESTRATOR_CACHE_DIR": str(self.base / "cache"), "CODEX_HOME": str(self.base / "codex"),
+                                      "CLAUDE_CONFIG_DIR": str(self.base / "claude")})
         env.start()
         self.addCleanup(env.stop)
         os.environ.pop(oj.WORKER_ENV_FLAG, None)

@@ -406,6 +406,14 @@ test('says what an open decision needs and how much time is left', () => {
     assert.equal(text({ kind: 'approve_step', expires_at: '2026-05-20T09:00:00Z' }), 'approve or reject · the wait ends now');
 });
 
+test('the status bar names what each amount covers', () => {
+    const report = { days: 30, today: { cost_usd: 1 }, totals: { cost_usd: 2 } };
+    assert.deepEqual(model.spendLines(report).slice(0, -1), ['Relay jobs in all projects: $1.00 today, $2.00 in 30 days']);
+    const lines = model.spendLines({ ...report, chats: { today: { cost_usd: 3 }, totals: { cost_usd: 4 } } });
+    assert.equal(lines[1], 'Other Claude and Codex chats: $3.00 today, $4.00 in 30 days');
+    assert.match(lines[2], /API prices/);
+});
+
 test('the status bar shows only what is known', () => {
     assert.equal(model.statusText({ active: 0, waiting: 0, today: undefined }), '');
     assert.equal(model.statusText({ active: 0, waiting: 0, today: 0 }), 'Relay $(graph) $0.00 today');
