@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.21.0
+
+- The extension includes runner 1.23.0.
+- The new setting **Relay: Daily Spend Alert Includes Chats** also counts your Claude Code and Codex chats outside Relay for the daily spend alert. The warning shows both amounts. The setting is off by default.
+- If the cost of the chats is not available, the alert counts only Relay jobs and says so.
+
 ## 1.20.0
 
 - The extension includes runner 1.23.0.
