@@ -600,7 +600,7 @@ All amounts are values at API prices. With a subscription, they are not the amou
 | When jobs start, How jobs end | The busy hours, and the results of the jobs. |
 | Most expensive jobs, Latest workflows | The jobs and workflows with the highest cost or the latest start. Select a job to open it. |
 
-"+?" next to a cost means that some attempts have no known cost. The real cost is higher. Costs are not the same as your subscription charges.
+"≥" before a cost means that the real cost is at least this amount, because some attempts have no known cost. Point to the cost to see how many. Costs are not the same as your subscription charges.
 
 In the terminal, use `usage`, for example `usage --days 7 --task coding`. Add `--compact` for a short result that an agent can read.
 

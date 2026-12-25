@@ -27,10 +27,17 @@ const RelayUsage = (() => {
   if (value > 0 && value < .01) return '<' + cents.format(.01);
   return (value >= 1000 ? dollars : cents).format(value);
  }
- // A sum leaves out unknown costs, so it never shows them as zero.
+ // A sum leaves out unknown costs, so it is a minimum and never shows them as zero.
  function total(row) {
   if (!row.unknown_cost_attempts) return money(row.cost_usd);
-  return row.cost_usd ? money(row.cost_usd) + ' +?' : 'Unknown';
+  if (!row.cost_usd) return 'Unknown';
+  return '≥\u00a0' + (row.cost_usd < .01 ? cents.format(0) : money(row.cost_usd));
+ }
+ function unknownCost(row) { return plural(row.unknown_cost_attempts, 'attempt') + ' without a known cost'; }
+ function totalCell(row) {
+  const result = el('span', '', total(row));
+  if (row.unknown_cost_attempts) result.title = unknownCost(row);
+  return result;
  }
  function tokens(value) { return compact.format(value); }
  function percent(value) { return value === null || value === undefined ? '—' : whole.format(100 * value) + '%'; }
@@ -207,7 +214,7 @@ const RelayUsage = (() => {
   return point => [dayTitle(report, point), ...providerParts(measure)(point).filter(([, value]) => value > 0)
    .map(([provider, value]) => [words(provider), format(value), provider]), [plural(point.jobs, 'job'), format(
     measure === 'cost' ? point.cost_usd : point.fresh_input_tokens + point.cache_read_tokens + point.output_tokens)],
-   ...(point.unknown_cost_attempts ? [plural(point.unknown_cost_attempts, 'attempt') + ' without a known cost'] : [])];
+   ...(point.unknown_cost_attempts ? [unknownCost(point)] : [])];
  }
 
  function delta(current, before, days) {
@@ -375,7 +382,7 @@ const RelayUsage = (() => {
   return card('Relay ' + MEASURES[measure].toLowerCase() + ' for each ' + report.series.bucket, report.scope || null, controls,
    state.seriesTable ? null : legend(used.map(provider => {
     const sum = report.groups.provider.find(row => row.key === provider);
-    return [provider, words(provider), measure === 'cost' ? total(sum) : tokens(sum.input_tokens + sum.output_tokens)];
+    return [provider, words(provider), measure === 'cost' ? totalCell(sum) : tokens(sum.input_tokens + sum.output_tokens)];
    })), body);
  }
  function mixCard(report, tip) {
@@ -407,7 +414,7 @@ const RelayUsage = (() => {
     const bar = el('i');
     bar.style.width = (most ? 100 * row.cost_usd / most : 0) + '%';
     bar.dataset.series = row.provider || (field === 'provider' ? row.key : 'plain');
-    return el('div', 'u-cost', el('div', 'u-cost-bar', bar), el('span', '', total(row)));
+    return el('div', 'u-cost', el('div', 'u-cost-bar', bar), totalCell(row));
    }],
    ['Jobs', row => whole.format(row.jobs), true],
    ['Median cost', row => money(row.median_cost_usd), true],
@@ -421,7 +428,7 @@ const RelayUsage = (() => {
  function groupCard(report, state, draw, handlers) {
   const rows = report.groups[state.group];
   const unknown = rows.some(row => row.unknown_cost_attempts);
-  return card('Where the money goes', unknown ? '“+?” means that some attempts have no known cost.' : null, el('div', 'u-controls',
+  return card('Where the money goes', unknown ? '“≥” means that the real cost is at least this amount. Some attempts have no known cost.' : null, el('div', 'u-controls',
    segmented('Group by', Object.entries(GROUPS), state.group, value => draw({group:value})),
    handlers.saveCsv ? button('Export CSV', () => handlers.saveCsv(csv(state.group, rows), 'relay-usage-' + state.group + '.csv')) : null),
    table(groupColumns(state.group, rows, handlers), rows, 'Use by ' + GROUPS[state.group].toLowerCase()));
@@ -457,7 +464,8 @@ const RelayUsage = (() => {
     if (!found) continue;
     cell.textContent = total(found);
     shade(cell, found.cost_usd, most);
-    tip(cell, () => [words(task), model, plural(found.jobs, 'job') + ' · ' + total(found)]);
+    tip(cell, () => [words(task), model, plural(found.jobs, 'job') + ' · ' + total(found),
+     ...(found.unknown_cost_attempts ? [unknownCost(found)] : [])]);
    }
   }
   return card('Which model does which task', 'A stronger color means a higher cost.', null, el('div', 'u-scroll', grid));
@@ -491,7 +499,7 @@ const RelayUsage = (() => {
     bar.style.width = (most ? 100 * row.jobs / most : 0) + '%';
     return el('div', 'u-cost', el('div', 'u-cost-bar', bar), el('span', '', whole.format(row.jobs)));
    }],
-   ['Cost', total, true], ['Worker time', row => duration(row.seconds), true]], report.outcomes, 'Job results'));
+   ['Cost', totalCell, true], ['Worker time', row => duration(row.seconds), true]], report.outcomes, 'Job results'));
  }
  function jobLink(row, handlers, name) {
   return handlers.openJob ? button(name, () => handlers.openJob(row.job_id), 'u-link') : el('span', '', name);

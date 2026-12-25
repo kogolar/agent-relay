@@ -120,7 +120,7 @@ A file with an **R** mark in the Explorer was changed by a job in the last 24 ho
 
 The **Overview** view shows the cost of today and of the last 30 days for Relay jobs and your other Claude Code and Codex chats, a chart, the used quota, and one piece of advice. Relay reads the quota every 3 minutes. This costs no tokens. To change the interval, use **Check automatically** in the full report or the **Quota Check Minutes** setting. Select **Open usage insights** for the full report. There you can filter by time, provider, task, project, and host, open the jobs behind each tip, and export a table as CSV.
 
-The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
+The report uses the job records on your computer. It makes no model requests. "≥" before a cost means that the real cost is at least this amount, because some attempts have no known cost. Costs are not the same as your subscription charges.
 
 To get one warning each day when your jobs cost more than an amount, set **Relay: Daily Spend Alert Usd**. To count your Claude Code and Codex chats outside Relay too, turn on **Relay: Daily Spend Alert Includes Chats**.
 

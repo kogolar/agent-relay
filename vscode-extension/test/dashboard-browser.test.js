@@ -260,6 +260,28 @@ test('the Usage tab shows cost and tokens, filters them, and lists open decision
             .screenshot({ path: process.env.RELAY_TEST_SCREENSHOT.replace(/\.png$/, '-quota.png') });
     }
 
+    // A sum without the unknown costs is a minimum.
+    await page.route('**/api/usage*', async route => {
+        const response = await route.fetch();
+        const report = await response.json();
+        report.groups.model.find(row => row.key === 'gpt-6.3-astra').unknown_cost_attempts = 2;
+        Object.assign(report.outcomes.find(row => row.status === 'awaiting_acceptance'), { cost_usd: 0.004, unknown_cost_attempts: 1 });
+        await route.fulfill({ response, json: report });
+    });
+    await page.goto('about:blank');
+    await page.goto(`http://127.0.0.1:${jobs.port}/#usage`);
+    const minimum = usage.getByText('≥ $1.56', { exact: true });
+    await minimum.waitFor({ state: 'visible' });
+    assert.equal(await minimum.getAttribute('title'), '2 attempts without a known cost');
+    await usage.getByText('≥ $0.00', { exact: true }).waitFor({ state: 'visible' });
+    await usage.getByText('Unknown', { exact: true }).first().waitFor({ state: 'visible' });
+    await usage.getByText('“≥” means that the real cost is at least this amount.').waitFor({ state: 'visible' });
+    if (process.env.RELAY_TEST_SCREENSHOT) {
+        await usage.locator('.u-card').filter({ has: page.getByRole('heading', { name: 'Where the money goes' }) })
+            .screenshot({ path: process.env.RELAY_TEST_SCREENSHOT.replace(/\.png$/, '-minimum.png') });
+    }
+    await page.unroute('**/api/usage*');
+
     await page.goto('about:blank');
     await page.goto(`http://127.0.0.1:${jobs.port}/`);
     await page.locator('[data-group="review"]').click();
