@@ -318,9 +318,9 @@ Use `dashboard --watch 5` for a terminal view or `dashboard --html jobs.html` fo
 
 The [live dashboard](skills/agent-relay/GUIDE.md#the-dashboard) updates **Jobs** every two seconds. Search the cache, inspect attempts, request cancellation or record a decision. Workflow details include step IDs, prerequisites, result status, base, input and snapshot commits, and skip reasons. The live view also shows upstream size, `base_from` and the origin folder.
 
-The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens and results by model, task and project. It also shows the used part of each quota window, and if you use it faster than the time passes. It gives advice from fixed rules and makes no model requests. `usage` prints the same report as JSON. See [quota checks](skills/agent-relay/GUIDE.md#quota-checks) for the interval.
+The [Usage tab](skills/agent-relay/GUIDE.md#usage-tab) shows cost, tokens and results by model, task and project. It also shows the used part of each quota window, and if you use it faster than the time passes. It gives advice from fixed rules and makes no model requests. **All spend for each day** adds your other Claude Code and Codex chats from their local logs. To turn this off, see [chats outside Relay](skills/agent-relay/GUIDE.md#chats-outside-relay). `usage` prints the same report as JSON. See [quota checks](skills/agent-relay/GUIDE.md#quota-checks) for the interval.
 
-![The Usage tab with the cost for each day, the cost of each model, and the used quota of Claude, Codex and Gemini. The data is a demo.](docs/assets/dashboard-usage.png)
+![The Usage tab with the Relay cost for each day, the cost of each model, and the used quota of Claude, Codex and Gemini. The data is a demo.](docs/assets/dashboard-usage.png)
 
 **Needs action** in the **Jobs** tab lists the workflow steps that wait for approval, the jobs that stopped in the last 3 days, and the results that wait for a review.
 
