@@ -28,6 +28,17 @@ class ProviderQuotaTests(unittest.TestCase):
         self.assertEqual([window.remaining_percent for window in quota.windows], [56, 25])
         self.assertEqual(quota.windows[1].resets_at, datetime.fromtimestamp(1800000000, timezone.utc))
 
+    def test_codex_windows_have_the_names_that_the_other_providers_use(self) -> None:
+        def names(primary: int, secondary: int) -> list[str]:
+            quota = parse_codex_quota({"rateLimits": {
+                "primary": {"usedPercent": 10, "windowDurationMins": primary},
+                "secondary": {"usedPercent": 10, "windowDurationMins": secondary},
+            }})
+            return [window.name for window in quota.windows]
+
+        self.assertEqual(names(300, 10080), ["5-hour window", "weekly window"])
+        self.assertEqual(names(60, 0), ["60-minute window", "secondary"])
+
     def test_codex_backend_denial_blocks_even_with_nonzero_usage_left(self) -> None:
         quota = parse_codex_quota({
             "ordinaryUsageAllowed": False,

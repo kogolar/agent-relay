@@ -16,14 +16,14 @@ import sys
 from typing import Any
 
 from attention import parse_time
-from provider_quota import ProviderQuota
+from provider_quota import WINDOW_NAMES, ProviderQuota, window_name
 from runtime_state import atomic_json, exclusive_file_lock, get_cache_dir
 
 # The providers that report quota to a command.
 QUOTA_PROVIDERS = ("claude", "codex", "gemini")
 MAX_READINGS = 6000
 KEEP_READINGS = 5000
-WINDOW_MINUTES = {"5-hour window": 300, "weekly window": 7 * 24 * 60}
+WINDOW_MINUTES = {name: minutes for minutes, name in WINDOW_NAMES.items()}
 # With less of the window behind us, one job looks like a very high rate.
 PACE_MIN_ELAPSED = 0.1
 
@@ -97,6 +97,12 @@ def record_quota(provider: str, quota: ProviderQuota, *, now: datetime | None = 
         print(f"Warning: cannot save the quota reading ({type(exc).__name__}).", file=sys.stderr)
 
 
+def _current_name(name: str) -> str:
+    """Runner 1.22.0 and older saved each Codex window with its minutes. One window must stay one line."""
+    minutes = window_minutes(name)
+    return window_name(minutes) if minutes else name
+
+
 def read_history(provider: str, since: datetime | None = None) -> list[dict[str, Any]]:
     path = history_path(provider)
     if path.is_symlink() or path.parent.is_symlink() or not path.is_file():
@@ -112,7 +118,8 @@ def read_history(provider: str, since: datetime | None = None) -> list[dict[str,
         at = parse_time(reading.get("at"))
         if at is None or (since is not None and at < since):
             continue
-        windows = [window for window in reading["windows"] if isinstance(window, dict)
+        windows = [{**window, "name": _current_name(window["name"])} for window in reading["windows"]
+                   if isinstance(window, dict)
                    and isinstance(window.get("name"), str)
                    and type(window.get("remaining_percent")) in (int, float)
                    and 0 <= window["remaining_percent"] <= 100]

@@ -16,6 +16,7 @@ AGY_QUOTA_TIMEOUT = 15
 CLAUDE_QUOTA_TIMEOUT = 15
 # Lean workers skip the user settings. A quota read must use the same login as the worker.
 CLAUDE_LEAN_SETTING_SOURCES = "project,local"
+WINDOW_NAMES = {300: "5-hour window", 7 * 24 * 60: "weekly window"}
 
 
 @dataclass(frozen=True)
@@ -102,6 +103,11 @@ def require_quota(provider: str, quota: ProviderQuota) -> None:
         raise QuotaExhausted(reason)
 
 
+def window_name(minutes: int) -> str:
+    """The same length has the same name for each provider."""
+    return WINDOW_NAMES.get(minutes, f"{minutes}-minute window")
+
+
 def _mapping(value: object) -> dict[str, object]:
     return value if isinstance(value, dict) else {}
 
@@ -140,7 +146,7 @@ def parse_codex_quota(result: object) -> ProviderQuota:
         used = _number(window.get("usedPercent"), 100)
         if used is not None:
             duration = window.get("windowDurationMins")
-            name = f"{duration}-minute window" if type(duration) is int and duration > 0 else key
+            name = window_name(duration) if type(duration) is int and duration > 0 else key
             windows.append(QuotaWindow(name, 100 - used, _reset_time(window.get("resetsAt"))))
     spend = _mapping(bucket.get("individualLimit"))
     remaining = _number(spend.get("remainingPercent"), 100)

@@ -335,6 +335,12 @@ class QuotaHistoryTests(CacheTestCase):
         self.assertEqual(found, [(timedelta(minutes=minutes), left)
                                  for minutes, left in ((0, 80), (9, 80), (12, 70), (15, 80))])
 
+    def test_old_codex_readings_continue_under_the_new_names(self) -> None:
+        old = ("300-minute window", "10080-minute window", "60-minute window", "spend limit")
+        record_quota("codex", ProviderQuota(tuple(QuotaWindow(name, 50, None) for name in old)), now=NOW)
+        self.assertEqual([window["name"] for window in read_history("codex")[0]["windows"]],
+                         ["5-hour window", "weekly window", "60-minute window", "spend limit"])
+
     def test_a_failed_save_only_warns(self) -> None:
         folder = self.base / "cache"
         folder.mkdir()
