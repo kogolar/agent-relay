@@ -1,5 +1,10 @@
 # Changelog
 
+## 1.21.1
+
+- The extension includes runner 1.23.1.
+- The usage report now shows "≥" before a cost when some attempts have no known cost. Before, it showed "+?" after the cost. Point to the cost to see how many attempts have no known cost.
+
 ## 1.21.0
 
 - The extension includes runner 1.23.0.
