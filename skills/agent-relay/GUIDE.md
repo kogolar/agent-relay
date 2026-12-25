@@ -610,7 +610,7 @@ The section **All spend for each day** also counts the chats that you had withou
 
 - **What Relay reads:** the times, models, token counts, session IDs and folders. It does not save prompts or answers. It sends nothing to a server.
 - **What is not included:** Gemini chats, because agy does not report their tokens in a log. Requests to a model without a known price are not in the cost. The report shows their number.
-- **Relay workers:** their sessions are not counted again. The other sections, the filters for task, project and host, and **Relay: Daily Spend Alert Usd** use only Relay jobs.
+- **Relay workers:** their sessions are not counted again. The other sections and the filters for task, project and host use only Relay jobs. **Relay: Daily Spend Alert Usd** also uses only Relay jobs, unless you turn on **Relay: Daily Spend Alert Includes Chats**.
 - **Deleted logs:** Relay keeps the counts when a CLI deletes an old log.
 
 To turn this off, set **Count chats outside Relay** to off in the **Settings** tab. To delete the saved counts, delete `chat-usage.json` from the cache folder.
@@ -893,6 +893,12 @@ The runner does not use these settings.
 
 - Type: a number larger than 0, or empty. Default: empty.
 - Shows one warning each day when the jobs of all projects cost this amount. It does not stop jobs. To set a limit for a job, use **Max Job Cost Usd**.
+
+#### agentRelay.dailySpendAlertIncludesChats
+
+- Type: on or off. Default: off.
+- Also counts your Claude Code and Codex [chats outside Relay](#chats-outside-relay) for **Daily Spend Alert Usd**. The warning shows both amounts.
+- This needs runner 1.23.0 or later, and **Count chats outside Relay** must be on. If the cost of the chats is not available, the alert counts only Relay jobs, and the tooltip of the status bar says so.
 
 ## Which setting wins
 

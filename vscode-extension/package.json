@@ -252,6 +252,12 @@
           "exclusiveMinimum": 0,
           "scope": "application",
           "markdownDescription": "Show one warning each day when the jobs of all projects cost this amount, in US dollars. Relay does not stop jobs at this amount. Use **Max Job Cost Usd** for a limit. Leave it empty for no warning."
+        },
+        "agentRelay.dailySpendAlertIncludesChats": {
+          "type": "boolean",
+          "default": false,
+          "scope": "application",
+          "markdownDescription": "Also count your Claude Code and Codex chats outside Relay for **Daily Spend Alert Usd**. The amounts are values at API prices. This needs Relay runner 1.23.0 or later, and **Count chats outside Relay** in the dashboard settings must be on."
         }
       }
     }

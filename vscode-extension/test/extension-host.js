@@ -155,7 +155,10 @@ async function checkWorkflow(extension) {
         assert.ok(log.some(line => line.endsWith(skip)));
         assert.deepEqual(errors, []);
         assert.deepEqual(refused, []);
-        assert.deepEqual(warnings, []);
+        // The smoke test has one chat outside Relay, and no Relay job has a cost today.
+        await until(() => warnings.length);
+        assert.equal(warnings.length, 1);
+        assert.match(warnings.pop(), /^Relay jobs and your other chats cost \$2\.00 today \(\$0\.00 and \$2\.00\)\. Your alert is set to \$1\.00\./);
         const worktree = await fs.realpath(path.join(process.env.AGY_ORCHESTRATOR_CACHE_DIR, 'worktrees/check_API'));
         await handlers.get('agentRelay.openWorktree')(element);
         assert.equal(opened.length, 1, 'Open the worktree of a workflow step in a new window.');

@@ -18,6 +18,8 @@ test_dir, repo = map(Path, sys.argv[1:])
 settings = {
     # A regular check would contact the real providers.
     "agentRelay.quotaCheckMinutes": 0,
+    "agentRelay.dailySpendAlertUsd": 1,
+    "agentRelay.dailySpendAlertIncludesChats": True,
     "agentRelay.runnerPath": str(repo / "skills/agent-relay/scripts/orchestrator_job.py"),
     "agentRelay.pythonPath": sys.executable,
     "telemetry.telemetryLevel": "off",
@@ -47,8 +49,12 @@ export AGY_ORCHESTRATOR_HOST_PROVIDER=
 export CLAUDE_BIN="$test_dir/claude"
 export CODEX_BIN="$test_dir/codex-unavailable"
 export AGY_BIN="$test_dir/agy-unavailable"
+# The usage report must read the chats of the test, not the real ones.
+export CLAUDE_CONFIG_DIR="$test_dir/claude-home"
+export CODEX_HOME="$test_dir/codex-home"
 
 python3 - "$test_dir" <<'PY'
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import subprocess
@@ -94,6 +100,11 @@ linked = {"version": 1, "job_id": linked_id, "task": "run", "role": "planner", "
           "cwd": str(workspace), "started_at": started, "attempts": [], "host_provider": "claude",
           "host_session_id": "11111111-2222-4333-8444-555555555555"}
 (jobs / f"{linked_id}.json").write_text(json.dumps(linked), encoding="utf-8")
+chats = test_dir / "claude-home/projects/work"
+chats.mkdir(parents=True)
+(chats / "chat.jsonl").write_text(json.dumps({
+    "type": "assistant", "sessionId": "chat", "entrypoint": "cli", "timestamp": datetime.now(timezone.utc).isoformat(),
+    "message": {"id": "m1", "model": "claude-opus-5-6", "usage": {"output_tokens": 100_000}}}) + "\n", encoding="utf-8")
 PY
 
 for phase in restricted start cancel; do

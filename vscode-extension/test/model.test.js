@@ -414,6 +414,28 @@ test('the status bar names what each amount covers', () => {
     assert.match(lines[2], /API prices/);
 });
 
+test('the spend alert counts other chats only when the user wants it', () => {
+    const report = { to: '2026-12-25', today: { cost_usd: 4 }, chats: { today: { cost_usd: 7 } } };
+    assert.equal(model.spendAlert(report, 10, false), undefined);
+    assert.deepEqual(model.spendAlert(report, 4, false), { mark: '2026-12-25/4',
+        message: 'Relay jobs cost $4.00 today. Your alert is set to $4.00. Relay does not stop jobs at this limit.' });
+    const all = model.spendAlert(report, 10, true);
+    assert.match(all.message, /^Relay jobs and your other chats cost \$11\.00 today \(\$4\.00 and \$7\.00\)\. Your alert is set to \$10\.00\./);
+    assert.equal(all.mark, model.spendAlert({ ...report, chats: { today: { cost_usd: 90 } } }, 10, true).mark);
+    assert.notEqual(all.mark, model.spendAlert({ ...report, today: { cost_usd: 10 } }, 10, false).mark);
+    assert.ok(model.spendAlert({ ...report, today: { cost_usd: 0 } }, 7, true), 'Other chats alone can reach the limit.');
+});
+
+test('the spend alert says when the other chats are missing', () => {
+    for (const chats of [undefined, null]) {
+        const report = { to: '2026-12-25', today: { cost_usd: 4 }, chats };
+        assert.equal(model.spendAlert(report, 10, true), undefined);
+        assert.match(model.spendAlert(report, 4, true).message, /^Relay jobs cost \$4\.00 today\. The cost of your other chats is not available/);
+    }
+    for (const limit of [null, undefined, 0, -1, NaN, '5']) assert.equal(model.spendAlert({ today: { cost_usd: 9 } }, limit, false), undefined);
+    assert.equal(model.spendAlert(undefined, 5, true), undefined);
+});
+
 test('the status bar shows only what is known', () => {
     assert.equal(model.statusText({ active: 0, waiting: 0, today: undefined }), '');
     assert.equal(model.statusText({ active: 0, waiting: 0, today: 0 }), 'Relay $(graph) $0.00 today');

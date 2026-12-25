@@ -122,7 +122,7 @@ The **Overview** view shows the cost of today and of the last 30 days for Relay 
 
 The report uses the job records on your computer. It makes no model requests. A cost with "+?" is higher than the number, because some attempts have no known cost. Costs are not the same as your subscription charges.
 
-To get one warning each day when your jobs cost more than an amount, set **Relay: Daily Spend Alert Usd**.
+To get one warning each day when your jobs cost more than an amount, set **Relay: Daily Spend Alert Usd**. To count your Claude Code and Codex chats outside Relay too, turn on **Relay: Daily Spend Alert Includes Chats**.
 
 A job continues when you close VS Code. Open the same folder again to see its current state.
 
@@ -171,6 +171,7 @@ Open the settings with **Preferences: Open Settings (UI)** and search for **Rela
 | **Show Status Bar** | on | Show the active jobs, the jobs that need your decision, and the cost of today. |
 | **Mark Changed Files** | on | Mark files in the Explorer when a job changed them and the result waits for your review. |
 | **Daily Spend Alert Usd** | empty | Show one warning each day at this cost. It does not stop jobs. |
+| **Daily Spend Alert Includes Chats** | off | Also count your Claude Code and Codex chats outside Relay for the alert. |
 | **Python Path** | `python3` | The Python 3.10+ program that runs Relay. |
 | **Runner Path** | empty | Leave it empty. Set it only to use a runner from a source checkout. |
 

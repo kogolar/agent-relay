@@ -608,6 +608,11 @@ function activate(context) {
         return runner;
     }
 
+    function spendSettings() {
+        const settings = vscode.workspace.getConfiguration(SETTINGS);
+        return { limit: settings.get('dailySpendAlertUsd'), withChats: settings.get('dailySpendAlertIncludesChats') === true };
+    }
+
     function updateStatus() {
         const active = jobs.filter(job => ACTIVE.has(job.status)).length;
         const waiting = attentionElements.length;
@@ -620,6 +625,7 @@ function activate(context) {
         status.tooltip = [
             `${active} active and ${waiting} waiting in this workspace`,
             ...(usageReport ? model.spendLines(usageReport) : []),
+            ...(usageReport && !usageReport.chats && spendSettings().limit && spendSettings().withChats ? [model.CHATS_MISSING] : []),
         ].join('\n');
         status.command = waiting ? `${SETTINGS}.attention.focus` : active ? `${SETTINGS}.jobs.focus` : `${SETTINGS}.usage`;
         status.show();
@@ -634,14 +640,11 @@ function activate(context) {
 
     /** Warn once for each day when the spend of all projects passes the limit of the user. */
     async function checkSpend() {
-        const limit = vscode.workspace.getConfiguration(SETTINGS).get('dailySpendAlertUsd');
-        const today = usageReport?.today.cost_usd;
-        if (typeof limit !== 'number' || !(limit > 0) || !(today >= limit)) return;
-        const mark = `${usageReport.to}/${limit}`;
-        if (context.globalState.get('spendAlert') === mark) return;
-        await context.globalState.update('spendAlert', mark);
-        const choice = await vscode.window.showWarningMessage(
-            `Relay jobs cost ${model.money(today)} today. Your alert is set to ${model.money(limit)}. Relay does not stop jobs at this limit.`, 'Show Usage');
+        const { limit, withChats } = spendSettings();
+        const alert = model.spendAlert(usageReport, limit, withChats);
+        if (!alert || context.globalState.get('spendAlert') === alert.mark) return;
+        await context.globalState.update('spendAlert', alert.mark);
+        const choice = await vscode.window.showWarningMessage(alert.message, 'Show Usage');
         if (choice) await usage.open();
     }
 
@@ -1289,7 +1292,7 @@ function activate(context) {
             void refresh();
         }),
         vscode.workspace.onDidChangeConfiguration(event => {
-            if (['runnerPath', 'pythonPath', 'showStatusBar', 'markChangedFiles', 'dailySpendAlertUsd']
+            if (['runnerPath', 'pythonPath', 'showStatusBar', 'markChangedFiles', 'dailySpendAlertUsd', 'dailySpendAlertIncludesChats']
                 .some(name => event.affectsConfiguration(`${SETTINGS}.${name}`))) void refresh();
             if (event.affectsConfiguration(`${SETTINGS}.quotaCheckMinutes`)) void usage.refresh(true);
         }),

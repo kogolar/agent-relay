@@ -15,7 +15,7 @@ The usage report showed only Relay jobs, but the views did not say so. A user wh
 2. `chat_usage.py` reads the logs of Claude Code and Codex. It keeps only times, models, token counts, session IDs and folders. The report holds only totals for each day and model.
 3. An index, `chat-usage.json` in the cache, saves the counts and the position in each log. A later report reads only new lines. The counts stay when a CLI deletes a log.
 4. Each request gets its own price, because a long or fast request costs more. The base prices come from `models.json`. The factors for the cache and for long requests are in `chat_usage.py`, with links to the price pages.
-5. Chats are a separate section. They never change the totals, the advice or the spend alert of Relay jobs.
+5. Chats are a separate section. They never change the totals or the advice of Relay jobs. The daily spend alert of the extension includes them only if the user turns this on ([Issue #70](https://github.com/kogolar/agent-relay/issues/70)).
 6. A session is a Relay worker if a job record, a session file or its parent session names it. A headless session also counts as a worker if it ran in a Relay worktree, or in the folder of a job during that job.
 7. The setting **Count chats outside Relay** is on by default. With off, Relay does not open the logs.
 

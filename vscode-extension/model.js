@@ -559,6 +559,7 @@ function describeOptions(options) {
 
 const USAGE_FILTERS = /** @type {const} */ (['provider', 'task', 'project', 'host']);
 const FILTER_LIMIT = 1024;
+const CHATS_MISSING = 'The cost of your other chats is not available, so the alert counts only Relay jobs.';
 
 /** @param {unknown} value @returns {value is number} */
 function isAmount(value) {
@@ -650,6 +651,26 @@ function spendLines(report) {
     return [relay, ...chats, 'At API prices. With a subscription, this is not the amount that you pay.'];
 }
 
+/**
+ * The warning for the daily limit, or undefined while the cost is lower. `mark` is the same for the whole day,
+ * so the warning shows one time for each day and setting.
+ * @param {any} report @param {unknown} limit @param {boolean} withChats
+ */
+function spendAlert(report, limit, withChats) {
+    if (!isAmount(limit) || limit === 0 || !isAmount(report?.today?.cost_usd)) return undefined;
+    const jobs = report.today.cost_usd;
+    const chats = withChats && isAmount(report.chats?.today?.cost_usd) ? report.chats.today.cost_usd : undefined;
+    const today = jobs + (chats ?? 0);
+    if (today < limit) return undefined;
+    const cost = chats === undefined ? `Relay jobs cost ${money(today)} today.`
+        : `Relay jobs and your other chats cost ${money(today)} today (${money(jobs)} and ${money(chats)}).`;
+    return {
+        mark: `${report.to}/${limit}${withChats ? '/chats' : ''}`,
+        message: `${cost}${withChats && chats === undefined ? ` ${CHATS_MISSING}` : ''} Your alert is set to ${money(limit)}. ` +
+            'Relay does not stop jobs at this limit.',
+    };
+}
+
 /** @param {any} report */
 function validUsage(report) {
     return isAmount(report?.today?.cost_usd) && isAmount(report?.totals?.cost_usd) && Array.isArray(report?.series?.points) &&
@@ -707,6 +728,6 @@ module.exports = {
     ACTIVE, AWAITING_STEP_APPROVAL, EFFORTS, JOB_ID, PROVIDERS, SELECTION_LIMIT, attentionJobs, attentionText,
     changeCountText, changeEntries, changePath, choiceText, contextPrompt, describeOptions, editorPrompt, finishedSince, forecastText, formatActivity,
     formatAttempt, groupByOrchestrator, isAntigravityEditor, jobTitle, jobWorkspace, label, money, normalizeOptions, passed, planHost, planRetries, pollDelay, quotaDelay,
-    reviewPossible, spendLines, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validQuotaInterval, validUsage,
+    reviewPossible, CHATS_MISSING, spendAlert, spendLines, statusIcon, statusText, suggestVerifiers, taskTypeItems, totalsText, traceDocument, usageArgs, validJob, validPlan, validQuotaInterval, validUsage,
     verification, workflowFacts,
 };
